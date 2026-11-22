@@ -12,6 +12,8 @@ section .plx_hdr
 section .text
 global _start
 _start:
+    pop rdi            ; argc
+    pop rsi            ; argv
     call main
     mov rdi, rax       ; код возврата main -> SYS_EXIT
     xor eax, eax

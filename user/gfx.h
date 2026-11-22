@@ -96,6 +96,19 @@ static inline void drawRect(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
     if (!user_fb || x >= 1920 || y >= 1080 || w == 0 || h == 0 || a == 0) return;
     if (x + w > 1920) w = 1920 - x;
     if (y + h > 1080) h = 1080 - y;
+
+    if (a == 255) {
+        uint32_t col = ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+        uint32_t* fb32 = (uint32_t*)user_fb;
+        for (uint32_t i = 0; i < h; i++) {
+            uint32_t* row = fb32 + (y + i) * 1920 + x;
+            for (uint32_t j = 0; j < w; j++) {
+                row[j] = col;
+            }
+        }
+        return;
+    }
+
     for (uint32_t i = 0; i < h; i++) {
         for (uint32_t j = 0; j < w; j++) {
             drawPoint(x + j, y + i, r, g, b, a);
@@ -181,29 +194,34 @@ static inline void draw_taskbar(uint32_t x, uint32_t y, uint32_t w, uint32_t h, 
     fillRoundedRect((int)x, (int)y, (int)w, (int)h, (int)rad, (int)rad, QT_ABSOLUTE_SIZE, r, g, b, a);
 }
 
-static inline void drawChar(char c, uint32_t start_x, uint32_t start_y,
+static inline void drawChar(char c, int32_t start_x, int32_t start_y,
                             uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
     GlyphMetrics glyph = get_glyph_metrics(c);
     if (glyph.width == 0 || glyph.rows == 0 || !font_bitmaps) return;
-    uint32_t gx = start_x + glyph.bitmap_left;
-    uint32_t gy = start_y - glyph.bitmap_top;
+    int32_t gx = start_x + glyph.bitmap_left;
+    int32_t gy = start_y - glyph.bitmap_top;
+    if (gx + glyph.width <= 0 || gx >= 1920 || gy + glyph.rows <= 0 || gy >= 1080) return;
     for (int row = 0; row < glyph.rows; row++) {
+        int32_t py = gy + row;
+        if (py < 0 || py >= 1080) continue;
         for (int col = 0; col < glyph.width; col++) {
+            int32_t px = gx + col;
+            if (px < 0 || px >= 1920) continue;
             uint32_t idx = glyph.pixel_offset + (uint32_t)(row * glyph.width + col);
             if (idx >= font_hdr->bitmap_size) continue;
             uint8_t alpha = font_bitmaps[idx];
             if (alpha > 0) {
                 uint8_t fa = (uint8_t)(((uint32_t)alpha * (uint32_t)a) / 255);
-                if (fa > 0) drawPoint(gx + (uint32_t)col, gy + (uint32_t)row, r, g, b, fa);
+                if (fa > 0) drawPoint((uint32_t)px, (uint32_t)py, r, g, b, fa);
             }
         }
     }
 }
 
-static inline void drawText(const char* str, uint32_t start_x, uint32_t start_y,
+static inline void drawText(const char* str, int32_t start_x, int32_t start_y,
                             uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
     if (!str) return;
-    uint32_t cx = start_x;
+    int32_t cx = start_x;
     for (int i = 0; str[i] != '\0'; i++) {
         drawChar(str[i], cx, start_y, r, g, b, a);
         cx += get_glyph_metrics(str[i]).advance_x;

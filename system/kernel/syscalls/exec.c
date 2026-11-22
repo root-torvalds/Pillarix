@@ -5,6 +5,7 @@
 #define USER_STACK  (64 * 1024)         /* 64 КБ стек программы       */
 #define TASK_SLOT_SIZE (PX_MAX + USER_STACK)
 #define USER_SLOTS  16
+#define MAX_CMD_ARGS 16
 
 static uint8_t user_slots[USER_SLOTS][TASK_SLOT_SIZE] __attribute__((aligned(4096)));
 static uint8_t user_slot_used[USER_SLOTS];
@@ -101,6 +102,60 @@ static void free_user_slot(int slot) {
     spin_unlock_irqrestore(&vm_lock, flags);
 }
 
+/* Раскладывает argc и argv в верхней части пользовательского стека.
+ * На вершине стека (RSP) оказываются argc и указатель argv для pop rdi / pop rsi в crt0.asm. */
+static uint64_t setup_user_args(uint8_t* mem, const char* prog_name, const char* args) {
+    uint64_t top = (uint64_t)(mem + TASK_SLOT_SIZE);
+    char* str_area = (char*)(top - 512);
+    int str_pos = 0;
+    uint64_t argv_ptrs[MAX_CMD_ARGS + 1];
+    int argc = 0;
+
+    /* argv[0] = имя программы */
+    argv_ptrs[argc++] = (uint64_t)(str_area + str_pos);
+    for (int i = 0; prog_name && prog_name[i] && str_pos < 500; i++) {
+        str_area[str_pos++] = prog_name[i];
+    }
+    str_area[str_pos++] = '\0';
+
+    /* Разбор остальных аргументов через пробелы/кавычки */
+    if (args) {
+        int i = 0;
+        while (args[i] && argc < MAX_CMD_ARGS && str_pos < 500) {
+            while (args[i] == ' ' || args[i] == '\t') i++;
+            if (!args[i]) break;
+            argv_ptrs[argc++] = (uint64_t)(str_area + str_pos);
+            if (args[i] == '"') {
+                i++;
+                while (args[i] && args[i] != '"' && str_pos < 500) {
+                    str_area[str_pos++] = args[i++];
+                }
+                if (args[i] == '"') i++;
+            } else {
+                while (args[i] && args[i] != ' ' && args[i] != '\t' && str_pos < 500) {
+                    str_area[str_pos++] = args[i++];
+                }
+            }
+            str_area[str_pos++] = '\0';
+        }
+    }
+    argv_ptrs[argc] = 0;
+
+    /* Кладём массив указателей argv[] ниже строковой области */
+    uint64_t sp = (uint64_t)str_area;
+    sp -= (uint64_t)(argc + 1) * sizeof(uint64_t);
+    sp &= ~15ULL;
+    uint64_t* argv_arr = (uint64_t*)sp;
+    for (int i = 0; i <= argc; i++) argv_arr[i] = argv_ptrs[i];
+
+    /* Кладём argc и argv_arr на вершину стека (для pop rdi, pop rsi -> стек выровнен на 16) */
+    sp -= 16;
+    uint64_t* frame = (uint64_t*)sp;
+    frame[0] = (uint64_t)argc;
+    frame[1] = (uint64_t)argv_arr;
+    return sp;
+}
+
 static int px_err(const char* msg, int x, int y) {
     printf(msg, x, y, 255, 80, 80, 255);
     return 1;
@@ -138,11 +193,13 @@ int px_run_mode(const char* name, int x, int y, int background) {
         return px_err("./: cannot map user memory", x, y);
     }
 
+    uint64_t user_rsp = setup_user_args(mem, path, 0);
+
     if (!background) sys_out_begin(x, y);
 
     int tid = sched_spawn_user(name,
                                (uint64_t)(mem + h->entry),
-                               (uint64_t)(mem + TASK_SLOT_SIZE),
+                               user_rsp,
                                (uint64_t)mem,
                                TASK_SLOT_SIZE);
     if (tid < 0) {
@@ -173,7 +230,7 @@ int px_run(const char* name, int x, int y) {
 
 static int tid_to_slot_plus1[MAX_TASKS];
 
-int px_spawn(const char* name) {
+int px_spawn_args(const char* name, const char* args) {
     if (!name || name[0] == '\0') return -1;
 
     int slot = alloc_user_slot();
@@ -205,15 +262,21 @@ int px_spawn(const char* name) {
         return -5;
     }
 
+    uint64_t user_rsp = setup_user_args(mem, path, args);
+
     int tid = sched_spawn_user(name,
                                (uint64_t)(mem + h->entry),
-                               (uint64_t)(mem + TASK_SLOT_SIZE),
+                               user_rsp,
                                (uint64_t)mem,
                                TASK_SLOT_SIZE);
     if (tid < 0) { free_user_slot(slot); return -6; }
 
     if (tid < MAX_TASKS) tid_to_slot_plus1[tid] = slot + 1;
     return tid;
+}
+
+int px_spawn(const char* name) {
+    return px_spawn_args(name, 0);
 }
 
 uint64_t px_wait(int tid) {

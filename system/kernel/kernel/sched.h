@@ -9,6 +9,12 @@ typedef enum {
     TASK_ZOMBIE
 } task_state_t;
 
+typedef enum {
+    PRIO_INTERACTIVE = 0,
+    PRIO_NORMAL      = 1,
+    PRIO_BATCH       = 2
+} task_prio_t;
+
 typedef struct {
     int id;
     int cpu_id;

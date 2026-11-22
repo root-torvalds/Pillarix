@@ -1,0 +1,80 @@
+use core::ffi::c_void;
+
+#[repr(C)]
+pub struct SpinlockC {
+    _opaque: [u8; 8],
+}
+
+extern "C" {
+    // Диск (ahci.c)
+    pub fn ahci_read_sector(lba: u64, target_buffer: *mut u8) -> bool;
+    pub fn ahci_write_sector(lba: u64, source_buffer: *const u8) -> bool;
+
+    // Экран и графика (screen.c / print.c / qt.c)
+    pub fn printf(s: *const u8, x: i32, y: i32, r: u8, g: u8, b: u8, a: u8);
+    pub fn measure_text(s: *const u8) -> u64;
+    pub fn swapBuffers(arg: i32);
+    pub fn fillScreen(r: u8, g: u8, b: u8, a: u8);
+    pub fn drawRect(x: u32, y: u32, w: u32, h: u32, r: u8, g: u8, b: u8, a: u8);
+    pub fn drawLine(x1: i32, y1: i32, x2: i32, y2: i32, r: u8, g: u8, b: u8, a: u8);
+    pub fn drawEllipse(x: i32, y: i32, w: i32, h: i32, r: u8, g: u8, b: u8, a: u8);
+    pub fn fillEllipse(x: i32, y: i32, w: i32, h: i32, r: u8, g: u8, b: u8, a: u8);
+    pub fn drawRoundedRect(
+        x: i32, y: i32, w: i32, h: i32, xr: i32, yr: i32, mode: i32, r: u8, g: u8, b: u8, a: u8,
+    );
+    pub fn fillRoundedRect(
+        x: i32, y: i32, w: i32, h: i32, xr: i32, yr: i32, mode: i32, r: u8, g: u8, b: u8, a: u8,
+    );
+    pub fn drawArc(
+        x: i32, y: i32, w: i32, h: i32, start: i32, span: i32, r: u8, g: u8, b: u8, a: u8,
+    );
+    pub fn drawPie(
+        x: i32, y: i32, w: i32, h: i32, start: i32, span: i32, r: u8, g: u8, b: u8, a: u8,
+    );
+    pub fn drawChord(
+        x: i32, y: i32, w: i32, h: i32, start: i32, span: i32, r: u8, g: u8, b: u8, a: u8,
+    );
+
+    // Память, планировщик, процессы, питание
+    pub fn user_ptr_ok(ptr: u64, size: u64) -> i32;
+    pub fn vm_map_user(addr: *mut u8, size: u64, flags: i32) -> i32;
+    pub fn kbd_wait_char() -> i32;
+    pub fn sched_yield();
+    pub fn sched_get_total_ticks() -> u64;
+    pub fn sched_snapshot_tasks(out: *mut c_void, max_tasks: i32) -> i32;
+    pub fn sched_get_cpu_task_count(cpu: i32) -> i32;
+    pub fn sched_get_cpu_ticks(cpu: i32) -> u64;
+    pub fn smp_cpu_count() -> i32;
+    pub fn px_spawn(path: *const u8) -> i32;
+    pub fn px_spawn_args(path: *const u8, args: *const u8) -> i32;
+    pub fn px_wait(tid: i32) -> u64;
+    pub fn sys_reset();
+    pub fn sys_shutdown();
+
+    // Спинлок для C-глобалей (kbd_lock)
+    pub fn rs_spin_lock_irqsave(lock: *mut SpinlockC) -> u64;
+    pub fn rs_spin_unlock_irqrestore(lock: *mut SpinlockC, flags: u64);
+
+    // Глобальные переменные C-ядра
+    pub static mut mouse_x: i32;
+    pub static mut mouse_y: i32;
+    pub static mut mouse_buttons: i32;
+    pub static mut mouse_click_event: i32;
+    pub static mut virtual_framebuffer: *mut u8;
+    pub static kbd_ring_buffer: [u8; 256];
+    pub static mut kbd_head: i32;
+    pub static mut kbd_tail: i32;
+    pub static mut kbd_lock: SpinlockC;
+}
+
+/// Безопасный вывод NUL-terminated строки на экран через C-функцию `printf`.
+pub fn kprint_str(s: &str, x: i32, y: i32, r: u8, g: u8, b: u8, a: u8) {
+    let mut buf = [0u8; 260];
+    let bytes = s.as_bytes();
+    let len = bytes.len().min(buf.len() - 1);
+    buf[..len].copy_from_slice(&bytes[..len]);
+    buf[len] = 0;
+    unsafe {
+        printf(buf.as_ptr(), x, y, r, g, b, a);
+    }
+}

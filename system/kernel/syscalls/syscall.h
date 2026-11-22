@@ -39,6 +39,7 @@
 #define SYS_FB_FLUSH        34
 #define SYS_SHM_ALLOC       35
 #define SYS_SHM_MAP         36
+#define SYS_OUT_BEGIN       37
 
 #define SYSCALL_VECTOR 0x80
 #define PLX_MAGIC 0x30584C50u
@@ -58,6 +59,7 @@ int      user_ptr_ok(uint64_t ptr, uint64_t len);
 int      px_run(const char* name, int x, int y);
 int      px_run_mode(const char* name, int x, int y, int background);
 int      px_spawn(const char* name);
+int      px_spawn_args(const char* name, const char* args);
 uint64_t px_wait(int tid);
 int      vm_map_user(void* addr, uint64_t len, int exec);
 

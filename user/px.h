@@ -91,11 +91,13 @@ static inline int fs_is_dir(const char* p) { return (int)syscall3(23, (uint64_t)
 static inline int fs_list(const char* p, PxDirEntry* out, uint64_t max) { return (int)syscall3(24, (uint64_t)p, (uint64_t)out, max); }
 static inline void fs_mkfs(void) { syscall3(25, 0, 0, 0); }
 static inline int sys_spawn(const char* p) { return (int)syscall3(26, (uint64_t)p, 0, 0); }
+static inline int sys_spawn_args(const char* p, const char* args) { return (int)syscall3(26, (uint64_t)p, (uint64_t)args, 0); }
 static inline uint64_t sys_wait(int tid) { return (uint64_t)syscall3(27, (uint64_t)tid, 0, 0); }
 static inline int sys_ps(PxTaskInfo* out, uint64_t max) { return (int)syscall3(28, (uint64_t)out, max, 0); }
 static inline int sys_cores(PxCpuInfo* out, uint64_t max) { return (int)syscall3(29, (uint64_t)out, max, 0); }
 static inline void sys_reboot(void) { syscall3(30, 0, 0, 0); }
 static inline void sys_shutdown(void) { syscall3(31, 0, 0, 0); }
+static inline void sys_out_begin(int x, int y) { syscall3(3, 1, (uint64_t)x, (uint64_t)y); }
 static inline int fs_remove(const char* p) { return (int)syscall3(32, (uint64_t)p, 0, 0); }
 static inline uint32_t* sys_map_fb(void) { return (uint32_t*)syscall3(33, 0, 0, 0); }
 static inline void sys_fb_flush(void) { syscall3(34, 0, 0, 0); }

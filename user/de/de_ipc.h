@@ -1,0 +1,59 @@
+#pragma once
+#include <stdint.h>
+
+#define DE_IPC_MAGIC    0x50584950u /* "PXIP" */
+#define DE_IPC_SHM_SIZE 65536
+#define DE_IPC_MAX_CMDS 512
+
+typedef enum {
+    IPC_CMD_RECT = 0,
+    IPC_CMD_TEXT = 1
+} DeIpcCmdType;
+
+typedef struct {
+    uint8_t  type;
+    uint8_t  r, g, b;
+    int16_t  x, y, w, h;
+    char     text[64];
+} DeIpcCmd;
+
+typedef struct {
+    volatile uint32_t magic;
+    volatile int32_t  win_w;
+    volatile int32_t  win_h;
+
+    /* Ввод от композитора DE -> приложению */
+    volatile int32_t  mouse_x;
+    volatile int32_t  mouse_y;
+    volatile uint32_t mouse_buttons;
+    volatile uint32_t mouse_seq;
+
+    volatile int32_t  key_scancode;
+    volatile uint32_t key_seq;
+
+    volatile uint32_t close_req;
+
+    /* Текущая тема от DE -> приложению */
+    volatile uint32_t theme_id;
+    volatile uint32_t accent_rgb;
+
+    /* Ответ от приложения -> композитору DE */
+    volatile uint32_t frame_seq;
+    volatile uint32_t req_theme_id;
+    volatile uint32_t theme_req_seq;
+
+    volatile uint32_t cmd_count;
+    DeIpcCmd cmds[DE_IPC_MAX_CMDS];
+} DeWindowIpc;
+
+static inline int de_atoi(const char* s) {
+    int v = 0;
+    if (!s) return -1;
+    while (*s == ' ') s++;
+    if (*s < '0' || *s > '9') return -1;
+    while (*s >= '0' && *s <= '9') {
+        v = v * 10 + (*s - '0');
+        s++;
+    }
+    return v;
+}

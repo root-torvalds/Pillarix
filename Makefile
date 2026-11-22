@@ -7,7 +7,6 @@ CFLAGS = -ffreestanding -nostdlib -mno-red-zone -fno-builtin -fno-strict-aliasin
          -Isystem
 
 CXXFLAGS = $(CFLAGS) -fno-exceptions -fno-rtti
-
 ASMFLAGS = -f elf64
 
 LDFLAGS = -Wl,--subsystem,10 \
@@ -15,6 +14,10 @@ LDFLAGS = -Wl,--subsystem,10 \
           -Wl,--dll \
           -s
 
+RUST_LIB = rust/target/x86_64-unknown-uefi/release/libpillarix_rs.a
+
+# Убраны system/drivers/fs/ext4_*.c и system/kernel/syscalls/syscall.c —
+# теперь они собираются из Rust-крейта rust/ (pillarix_rs).
 C_SRCS = boot/bootloader.c \
          system/kernel/kernel/kernel.c \
          system/kernel/kernel/smp.c \
@@ -27,15 +30,6 @@ C_SRCS = boot/bootloader.c \
          system/kernel/idt/ahci.c \
          system/graphic/print.c \
          system/kernel/alloc/allocate.c \
-         system/drivers/fs/ext4_io.c \
-         system/drivers/fs/ext4_balloc.c \
-         system/drivers/fs/ext4_ialloc.c \
-         system/drivers/fs/ext4_inode.c \
-         system/drivers/fs/ext4_dir.c \
-         system/drivers/fs/ext4_namei.c \
-         system/drivers/fs/ext4_file.c \
-         system/drivers/fs/ext4_journal.c \
-         system/drivers/fs/ext4_mkfs.c \
          system/drivers/virtio/virtio_pci.c \
          system/drivers/virtio/virtio_gpu.c \
          system/drivers/virtio/virtio_gpu_proto.c \
@@ -44,7 +38,6 @@ C_SRCS = boot/bootloader.c \
          system/drivers/idt/hda.c \
          system/graphic/display_manager.c \
          system/kernel/syscalls/gdt.c \
-         system/kernel/syscalls/syscall.c \
          system/kernel/syscalls/exec.c \
          system/graphic/qt.c
 
@@ -63,8 +56,11 @@ vpath %.asm system/kernel/idt
 
 all: clean build run
 
-build: | build_dir $(OBJS)
-	$(CXX) $(CXXFLAGS) $(LDFLAGS) -o BOOTX64.EFI $(OBJS)
+$(RUST_LIB):
+	cargo build --manifest-path rust/Cargo.toml --target x86_64-unknown-uefi --release
+
+build: | build_dir $(OBJS) $(RUST_LIB)
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) -o BOOTX64.EFI $(OBJS) $(RUST_LIB)
 
 	mkdir -p iso_root/EFI/BOOT
 	cp BOOTX64.EFI iso_root/EFI/BOOT/BOOTX64.EFI
@@ -118,16 +114,61 @@ run:
 APP ?= app
 DEST ?= /$(APP)
 
-app:
+app: | build_dir
 	nasm -f elf64 user/crt0.asm -o build/crt0.o
 	gcc -ffreestanding -nostdlib -mno-red-zone -fPIE -fvisibility=hidden -Os -fno-asynchronous-unwind-tables -I. -Iuser -c user/$(APP).c -o build/$(APP).o
 	ld -z max-page-size=0x10 -T user/user.ld -o build/$(APP).elf build/crt0.o build/$(APP).o
 	objcopy -O binary build/$(APP).elf build/$(APP).plx
 	python3 utils/put_plx.py disk.img build/$(APP).plx $(DEST)
 
+# Графическая оболочка + изолированные процессы приложений
+DE_SRCS = user/de/main.c \
+          user/de/de_gfx.c \
+          user/de/de_wm.c \
+          user/de/de_panel.c \
+          user/de/de_dock.c \
+          user/de/de_launcher.c \
+          user/de/de_apps.c
+
+DE_OBJS = $(patsubst user/de/%.c,build/de_%.o,$(DE_SRCS))
+DE_CFLAGS = -ffreestanding -nostdlib -mno-red-zone -fPIE -fvisibility=hidden -Os -fno-asynchronous-unwind-tables -I. -Iuser -Iuser/de
+
+build/de_%.o: user/de/%.c | build_dir
+	gcc $(DE_CFLAGS) -c $< -o $@
+
+build/de_app_%.o: user/de/apps/app_%.c | build_dir
+	gcc $(DE_CFLAGS) -Iuser/de/apps -c $< -o $@
+
+de: | build_dir $(DE_OBJS) build/de_app_files.o build/de_app_mon.o build/de_app_term.o build/de_app_settings.o build/de_app_about.o
+	nasm -f elf64 user/crt0.asm -o build/crt0.o
+	ld -z max-page-size=0x10 -T user/user.ld -o build/de.elf build/crt0.o $(DE_OBJS)
+	objcopy -O binary build/de.elf build/de.plx
+	python3 utils/put_plx.py disk.img build/de.plx /de
+
+	ld -z max-page-size=0x10 -T user/user.ld -o build/de_files.elf build/crt0.o build/de_app_files.o
+	objcopy -O binary build/de_files.elf build/de_files.plx
+	python3 utils/put_plx.py disk.img build/de_files.plx /de_files
+
+	ld -z max-page-size=0x10 -T user/user.ld -o build/de_mon.elf build/crt0.o build/de_app_mon.o
+	objcopy -O binary build/de_mon.elf build/de_mon.plx
+	python3 utils/put_plx.py disk.img build/de_mon.plx /de_mon
+
+	ld -z max-page-size=0x10 -T user/user.ld -o build/de_term.elf build/crt0.o build/de_app_term.o
+	objcopy -O binary build/de_term.elf build/de_term.plx
+	python3 utils/put_plx.py disk.img build/de_term.plx /de_term
+
+	ld -z max-page-size=0x10 -T user/user.ld -o build/de_settings.elf build/crt0.o build/de_app_settings.o
+	objcopy -O binary build/de_settings.elf build/de_settings.plx
+	python3 utils/put_plx.py disk.img build/de_settings.plx /de_settings
+
+	ld -z max-page-size=0x10 -T user/user.ld -o build/de_about.elf build/crt0.o build/de_app_about.o
+	objcopy -O binary build/de_about.elf build/de_about.plx
+	python3 utils/put_plx.py disk.img build/de_about.plx /de_about
+
 clean:
 	rm -f BOOTX64.EFI pillarix.iso
 	rm -rf iso_root
 	rm -rf build
+	cargo clean --manifest-path rust/Cargo.toml
 
-.PHONY: all build run clean build_dir
+.PHONY: all build run clean build_dir app de

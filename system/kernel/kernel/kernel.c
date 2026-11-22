@@ -223,3 +223,6 @@ void __attribute__((ms_abi)) kernel_main(BootInfo* info) {
         }
     }
 }
+
+uint64_t rs_spin_lock_irqsave(spinlock_t* lock) { return spin_lock_irqsave(lock); }
+void rs_spin_unlock_irqrestore(spinlock_t* lock, uint64_t flags) { spin_unlock_irqrestore(lock, flags); }

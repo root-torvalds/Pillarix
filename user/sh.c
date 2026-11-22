@@ -5,7 +5,6 @@
 #define MAX_LINES     50
 #define HISTORY_MAX   16
 #define CMD_MAX_LEN   512
-#define EDIT_MAX      4096
 #define MAX_TOKENS    16
 
 static char current_dir[256] = "/";
@@ -162,179 +161,51 @@ static void resolve_path(const char* input, char* out, int max_len) {
     out[o] = '\0';
 }
 
-/* ---------------- math parser ---------------- */
-typedef struct { const char* p; int err; } MathParser;
-static void math_skip(MathParser* m) { while (*m->p == ' ' || *m->p == '\t') m->p++; }
-static double math_expr(MathParser* m);
-
-static double math_primary(MathParser* m) {
-    math_skip(m);
-    if (*m->p == '(') {
-        m->p++;
-        double v = math_expr(m);
-        math_skip(m);
-        if (*m->p != ')') { if (!m->err) m->err = 1; return 0; }
-        m->p++;
-        return v;
-    }
-    if ((*m->p >= '0' && *m->p <= '9') || *m->p == '.') {
-        double v = 0; int digits = 0;
-        while (*m->p >= '0' && *m->p <= '9') { v = v * 10.0 + (*m->p - '0'); m->p++; digits++; }
-        if (*m->p == '.') {
-            m->p++;
-            double scale = 0.1;
-            while (*m->p >= '0' && *m->p <= '9') { v += (*m->p - '0') * scale; scale /= 10.0; m->p++; digits++; }
-        }
-        if (digits == 0) { if (!m->err) m->err = 1; return 0; }
-        return v;
-    }
-    if (!m->err) m->err = 1;
-    return 0;
-}
-
-static double math_unary(MathParser* m) {
-    math_skip(m);
-    if (*m->p == '-') { m->p++; return -math_unary(m); }
-    if (*m->p == '+') { m->p++; return math_unary(m); }
-    return math_primary(m);
-}
-
-static double math_term(MathParser* m) {
-    double v = math_unary(m);
-    for (;;) {
-        math_skip(m);
-        if (*m->p == '*') { m->p++; v *= math_unary(m); }
-        else if (*m->p == '/') {
-            m->p++;
-            double d = math_unary(m);
-            if (d == 0.0) { if (!m->err) m->err = 2; return 0; }
-            v /= d;
-        } else break;
-    }
-    return v;
-}
-
-static double math_expr(MathParser* m) {
-    double v = math_term(m);
-    for (;;) {
-        math_skip(m);
-        if (*m->p == '+') { m->p++; v += math_term(m); }
-        else if (*m->p == '-') { m->p++; v -= math_term(m); }
-        else break;
-    }
-    return v;
-}
-
-static void math_format(double v, char* out) {
-    int n = 0;
-    if (v != v) { str_copy(out, "nan", 16); return; }
-    if (v < 0) { out[n++] = '-'; v = -v; }
-    if (v >= 1e18) { str_copy(out, "overflow", 16); return; }
-    uint64_t ip = (uint64_t)v;
-    uint64_t f = (uint64_t)((v - (double)ip) * 100000000.0 + 0.5);
-    if (f >= 100000000ULL) { ip++; f -= 100000000ULL; }
-    char tmp[24]; int t = 0;
-    if (ip == 0) tmp[t++] = '0';
-    while (ip > 0) { tmp[t++] = '0' + (int)(ip % 10); ip /= 10; }
-    while (t > 0) out[n++] = tmp[--t];
-    if (f > 0) {
-        char fd[8];
-        for (int i = 7; i >= 0; i--) { fd[i] = '0' + (int)(f % 10); f /= 10; }
-        int last = 7;
-        while (last >= 0 && fd[last] == '0') last--;
-        out[n++] = '.';
-        for (int i = 0; i <= last; i++) out[n++] = fd[i];
-    }
-    out[n] = '\0';
-}
-
-/* ---------------- встроенный текстовый редактор ---------------- */
-static void run_editor(const char* path, int* line_out) {
-    static char edit_buf[EDIT_MAX + 1];
-    int len = 0;
-    int r = fs_read(path, edit_buf, EDIT_MAX);
-    if (r > 0) len = r;
-    edit_buf[len] = '\0';
-
-    int lshift = 0, rshift = 0;
-    for (;;) {
-        fillScreen(0, 0, 0, 255);
-        drawText("--- EDIT (RShift+Enter = save & exit, ESC = cancel) ---", 0, 20, 200, 200, 0, 255);
-        drawText(path, 600, 20, 100, 200, 255, 255);
-
-        int cx = 0, cy = 50;
-        for (int i = 0; i < len; i++) {
-            if (edit_buf[i] == '\n') { cx = 0; cy += LINE_HEIGHT; }
-            else {
-                char s[2] = { edit_buf[i], '\0' };
-                drawText(s, cx, cy, 255, 255, 255, 255);
-                cx += CHAR_W;
-                if (cx > 1880) { cx = 0; cy += LINE_HEIGHT; }
-            }
-        }
-        drawText("_", cx, cy, 0, 255, 255, 255);
-        swapBuffers();
-
-        int sc = get_scancode(1);
-        if (sc == 0x2A) { lshift = 1; continue; }
-        if (sc == 0xAA) { lshift = 0; continue; }
-        if (sc == 0x36) { rshift = 1; continue; }
-        if (sc == 0xB6) { rshift = 0; continue; }
-        if (sc == 0x01) { /* ESC */
-            fillScreen(0, 0, 0, 255);
-            *line_out = 1;
-            drawText("Edit cancelled.", 15, LINE_HEIGHT, 255, 255, 0, 255);
-            (*line_out) += 2;
-            return;
-        }
-        if (sc == 0x1C) {
-            if (rshift) {
-                int wres = fs_write(path, edit_buf, (uint64_t)len);
-                fillScreen(0, 0, 0, 255);
-                *line_out = 1;
-                if (wres == 0) drawText("File saved successfully.", 15, LINE_HEIGHT, 0, 255, 0, 255);
-                else           drawText("Error saving file.", 15, LINE_HEIGHT, 255, 80, 80, 255);
-                (*line_out) += 2;
-                return;
-            } else if (len < EDIT_MAX) {
-                edit_buf[len++] = '\n';
-                edit_buf[len] = '\0';
-            }
-        } else if (sc == 0x0E) {
-            if (len > 0) edit_buf[--len] = '\0';
-        } else if (sc < 128) {
-            char c = (sc == 0x39) ? ' ' : ((lshift || rshift) ? kbd_make_shift[sc] : kbd_make_normal[sc]);
-            if (c != 0 && len < EDIT_MAX) {
-                edit_buf[len++] = c;
-                edit_buf[len] = '\0';
-            }
-        }
-    }
-}
-
 static void redraw_prompt(int line, const char* cmd, int len, int cur_pos, int show_cursor) {
     int y = line * LINE_HEIGHT;
     drawRect(0, y - 15, 1920, 24, 0, 0, 0, 255);
 
-    int dir_len = str_len(current_dir);
     drawText(current_dir, 0, y, 100, 200, 255, 255);
-    drawText(">", dir_len * CHAR_W, y, 255, 255, 255, 255);
+    int x = (int)measureText(current_dir);
+    drawText(">", x, y, 255, 255, 255, 255);
+    x += (int)get_glyph_metrics('>').advance_x + 4;
 
-    int offset = (dir_len * CHAR_W) + 12;
+    int cur_x = x;
     for (int idx = 0; idx < len; idx++) {
-        char s[2] = { cmd[idx], '\0' };
-        drawText(s, offset + idx * CHAR_W, y, 255, 255, 255, 255);
+        if (idx == cur_pos) cur_x = x;
+        drawChar(cmd[idx], x, y, 255, 255, 255, 255);
+        x += get_glyph_metrics(cmd[idx]).advance_x;
     }
+    if (cur_pos >= len) cur_x = x;
     if (show_cursor) {
-        drawText("_", offset + cur_pos * CHAR_W, y, 0, 255, 255, 255);
+        drawText("_", cur_x, y, 0, 255, 255, 255);
     }
     swapBuffers();
+}
+
+static void build_args_string(char* argv[], int start, int end, char* out, int max_len) {
+    int p = 0;
+    for (int i = start; i < end; i++) {
+        if (i > start && p < max_len - 1) out[p++] = ' ';
+        for (int k = 0; argv[i][k] && p < max_len - 1; k++) {
+            out[p++] = argv[i][k];
+        }
+    }
+    out[p] = '\0';
+}
+
+static int spawn_core_app(const char* p1, const char* p2, const char* p3, const char* args) {
+    int tid = sys_spawn_args(p1, args);
+    if (tid < 0 && p2) tid = sys_spawn_args(p2, args);
+    if (tid < 0 && p3) tid = sys_spawn_args(p3, args);
+    return tid;
 }
 
 static int exec_command(char* cmd, int* line_ptr) {
     int o = *line_ptr;
     int out_x = 15;
     int out_y = (o + 1) * LINE_HEIGHT;
+    if (out_y < 40) out_y = 40;
 
     char* argv[MAX_TOKENS];
     int argc = tokenize(cmd, argv, MAX_TOKENS);
@@ -352,14 +223,15 @@ static int exec_command(char* cmd, int* line_ptr) {
         drawText("  mkdir    - Create a new directory",              out_x, out_y + LINE_HEIGHT * 8,  150, 150, 150, 255);
         drawText("  cat      - Display file contents",               out_x, out_y + LINE_HEIGHT * 9,  150, 150, 150, 255);
         drawText("  touch    - Create an empty file",                out_x, out_y + LINE_HEIGHT * 10, 150, 150, 150, 255);
-        drawText("  edit     - Edit file (RShift+Enter to save)",    out_x, out_y + LINE_HEIGHT * 11, 150, 150, 150, 255);
-        drawText("  rm       - Remove file or empty directory",      out_x, out_y + LINE_HEIGHT * 12, 150, 150, 150, 255);
-        drawText("  install  - Format disk and install OS",          out_x, out_y + LINE_HEIGHT * 13, 150, 150, 150, 255);
-        drawText("  math     - Calculator: math 2*(3+4)",            out_x, out_y + LINE_HEIGHT * 14, 150, 150, 150, 255);
-        drawText("  ./name   - Run program (add & for background)",  out_x, out_y + LINE_HEIGHT * 15, 150, 150, 150, 255);
-        drawText("  cores    - Show SMP cores and load",             out_x, out_y + LINE_HEIGHT * 16, 150, 150, 150, 255);
-        drawText("  ps       - Show running tasks",                  out_x, out_y + LINE_HEIGHT * 17, 150, 150, 150, 255);
-        return 18;
+        drawText("  edit     - Code editor (/apps/core/edit)",       out_x, out_y + LINE_HEIGHT * 11, 150, 150, 150, 255);
+        drawText("  cc       - C compiler (/apps/core/cc)",          out_x, out_y + LINE_HEIGHT * 12, 150, 150, 150, 255);
+        drawText("  rm       - Remove file or empty directory",      out_x, out_y + LINE_HEIGHT * 13, 150, 150, 150, 255);
+        drawText("  install  - Format disk and install OS",          out_x, out_y + LINE_HEIGHT * 14, 150, 150, 150, 255);
+        drawText("  math     - Calculator (/apps/core/math)",        out_x, out_y + LINE_HEIGHT * 15, 150, 150, 150, 255);
+        drawText("  ./name   - Run program (add & for background)",  out_x, out_y + LINE_HEIGHT * 16, 150, 150, 150, 255);
+        drawText("  cores    - Show SMP cores and load",             out_x, out_y + LINE_HEIGHT * 17, 150, 150, 150, 255);
+        drawText("  ps       - Show running tasks",                  out_x, out_y + LINE_HEIGHT * 18, 150, 150, 150, 255);
+        return 19;
     } else if (str_cmp(argv[0], "ver") == 0) {
         drawText("Pillarix OS v4L-RC (User Space Shell)", out_x, out_y, 0, 255, 100, 255);
         return 1;
@@ -449,8 +321,57 @@ static int exec_command(char* cmd, int* line_ptr) {
         if (argc < 2) { drawText("Usage: edit <file>", out_x, out_y, 255, 80, 80, 255); return 1; }
         char resolved[300];
         resolve_path(argv[1], resolved, sizeof(resolved));
-        run_editor(resolved, line_ptr);
+        int tid = spawn_core_app("/apps/core/edit", "/edit.plx", "/edit", resolved);
+        if (tid < 0) {
+            drawText("edit: /apps/core/edit not found", out_x, out_y, 255, 80, 80, 255);
+            return 1;
+        }
+        uint64_t code = sys_wait(tid);
+        fillScreen(0, 0, 0, 255);
+        *line_ptr = 1;
+        if (code == 0)      drawText("File saved successfully.", out_x, LINE_HEIGHT, 0, 255, 0, 255);
+        else if (code == 2) drawText("Edit cancelled.", out_x, LINE_HEIGHT, 255, 255, 0, 255);
+        else                drawText("Error saving file.", out_x, LINE_HEIGHT, 255, 80, 80, 255);
+        *line_ptr += 2;
         return -1;
+    } else if (str_cmp(argv[0], "cc") == 0) {
+        if (argc < 2) { drawText("Usage: cc <source.c> [out]", out_x, out_y, 255, 80, 80, 255); return 1; }
+        char src_res[300], out_res[300];
+        resolve_path(argv[1], src_res, sizeof(src_res));
+        if (argc >= 3) {
+            resolve_path(argv[2], out_res, sizeof(out_res));
+        } else {
+            str_copy(out_res, src_res, sizeof(out_res));
+            int sl = str_len(out_res);
+            if (sl > 2 && out_res[sl - 2] == '.' && out_res[sl - 1] == 'c') out_res[sl - 2] = '\0';
+        }
+        char args[512];
+        int ap = 0;
+        for (int k = 0; src_res[k] && ap < 250; k++) args[ap++] = src_res[k];
+        args[ap++] = ' ';
+        for (int k = 0; out_res[k] && ap < 500; k++) args[ap++] = out_res[k];
+        args[ap] = '\0';
+
+        sys_out_begin(out_x, out_y);
+        int tid = spawn_core_app("/apps/core/cc", "/cc.plx", "/cc", args);
+        if (tid < 0) {
+            drawText("cc: /apps/core/cc not found", out_x, out_y, 255, 80, 80, 255);
+            return 1;
+        }
+        sys_wait(tid);
+        return 2;
+    } else if (str_cmp(argv[0], "math") == 0) {
+        if (argc < 2) { drawText("Usage: math <expr>", out_x, out_y, 255, 80, 80, 255); return 1; }
+        char args[512];
+        build_args_string(argv, 1, argc, args, sizeof(args));
+        sys_out_begin(out_x, out_y);
+        int tid = spawn_core_app("/apps/core/math", "/math.plx", "/math", args);
+        if (tid < 0) {
+            drawText("math: /apps/core/math not found", out_x, out_y, 255, 80, 80, 255);
+            return 1;
+        }
+        sys_wait(tid);
+        return 2;
     } else if (str_cmp(argv[0], "rm") == 0) {
         if (argc < 2) { drawText("Usage: rm <path>", out_x, out_y, 255, 80, 80, 255); return 1; }
         char resolved[300];
@@ -464,25 +385,6 @@ static int exec_command(char* cmd, int* line_ptr) {
         fs_mkfs();
         str_copy(current_dir, "/", sizeof(current_dir));
         drawText("Filesystem formatted.", out_x, out_y, 0, 255, 0, 255);
-        return 1;
-    } else if (str_cmp(argv[0], "math") == 0) {
-        if (argc < 2) { drawText("Usage: math <expr>", out_x, out_y, 255, 80, 80, 255); return 1; }
-        char expr[256]; int ei = 0;
-        for (int a = 1; a < argc; a++) {
-            for (int k = 0; argv[a][k] != '\0' && ei < 250; k++) expr[ei++] = argv[a][k];
-            if (ei < 250) expr[ei++] = ' ';
-        }
-        expr[ei] = '\0';
-        MathParser mp = { expr, 0 };
-        double res = math_expr(&mp);
-        math_skip(&mp);
-        if (!mp.err && *mp.p != '\0') mp.err = 1;
-        if (mp.err == 2) drawText("math: division by zero", out_x, out_y, 255, 80, 80, 255);
-        else if (mp.err) drawText("math: syntax error", out_x, out_y, 255, 80, 80, 255);
-        else {
-            char rb[48]; math_format(res, rb);
-            drawText(rb, out_x, out_y, 0, 255, 100, 255);
-        }
         return 1;
     } else if (str_cmp(argv[0], "cores") == 0) {
         PxCpuInfo cpus[16];
@@ -518,10 +420,16 @@ static int exec_command(char* cmd, int* line_ptr) {
         }
         return cnt;
     } else if (argv[0][0] == '.' && argv[0][1] == '/') {
-        int bg = (argc > 1 && str_cmp(argv[1], "&") == 0) ? 1 : 0;
+        int bg = (argc > 1 && str_cmp(argv[argc - 1], "&") == 0) ? 1 : 0;
+        int arg_end = bg ? (argc - 1) : argc;
+        char args[512];
+        args[0] = '\0';
+        if (arg_end > 1) build_args_string(argv, 1, arg_end, args, sizeof(args));
+
         char resolved[300];
         resolve_path(argv[0] + 2, resolved, sizeof(resolved));
-        int tid = sys_spawn(resolved);
+        if (!bg) sys_out_begin(out_x, out_y);
+        int tid = sys_spawn_args(resolved, args[0] ? args : 0);
         if (tid < 0) {
             drawText("./: failed to spawn program", out_x, out_y, 255, 80, 80, 255);
             return 1;

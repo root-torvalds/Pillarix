@@ -285,7 +285,7 @@ static inline void wm_render(WindowManager* wm) {
                     fillRoundedRect(win_x, win_y, win_w, th, 8, 8, QT_ABSOLUTE_SIZE, 24, 24, 28, 255);
                 }
 
-                if (w->x + 12 >= 0 && w->y + 20 >= 0) {
+                if (w->y + 20 >= 0) {
                     drawText(w->title, w->x + 12, w->y + 20, 230, 230, 235, 255);
                 }
 
@@ -310,7 +310,7 @@ static inline void wm_render(WindowManager* wm) {
             if (cmd->type == CMD_TEXT) {
                 int32_t tx = client_x + cmd->x;
                 int32_t ty = client_y + cmd->y;
-                if (cmd->x >= 0 && cmd->y >= 0 && cmd->y <= client_h && tx >= 0 && ty >= 0) {
+                if (cmd->x >= 0 && cmd->y >= 0 && cmd->y <= client_h && ty >= 0) {
                     drawText(cmd->text, tx, ty, cmd->color.r, cmd->color.g, cmd->color.b, cmd->color.a);
                 }
                 continue;
@@ -360,7 +360,7 @@ static inline void wm_render(WindowManager* wm) {
 
             fillRoundedRect(bx1, by1, bx2 - bx1, by2 - by1, 6, 6, QT_ABSOLUTE_SIZE, r, g, b, 255);
 
-            if (client_x + btn->x + 14 >= 0 && client_y + btn->y + (btn->h / 2) + 5 >= 0) {
+            if (client_y + btn->y + (btn->h / 2) + 5 >= 0) {
                 drawText(btn->label, client_x + btn->x + 14, client_y + btn->y + (btn->h / 2) + 5, 255, 255, 255, 255);
             }
         }
