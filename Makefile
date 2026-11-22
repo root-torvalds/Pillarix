@@ -16,8 +16,6 @@ LDFLAGS = -Wl,--subsystem,10 \
 
 RUST_LIB = rust/target/x86_64-unknown-uefi/release/libpillarix_rs.a
 
-# Убраны system/drivers/fs/ext4_*.c и system/kernel/syscalls/syscall.c —
-# теперь они собираются из Rust-крейта rust/ (pillarix_rs).
 C_SRCS = boot/bootloader.c \
          system/kernel/kernel/kernel.c \
          system/kernel/kernel/smp.c \
@@ -121,7 +119,6 @@ app: | build_dir
 	objcopy -O binary build/$(APP).elf build/$(APP).plx
 	python3 utils/put_plx.py disk.img build/$(APP).plx $(DEST)
 
-# Графическая оболочка + изолированные процессы приложений
 DE_SRCS = user/de/main.c \
           user/de/de_gfx.c \
           user/de/de_wm.c \
