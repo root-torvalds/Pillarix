@@ -1,5 +1,7 @@
 #include "app_gfx.h"
 
+PX_ICON("mon");
+
 static uint64_t prev_cpu_ticks[8];
 static uint64_t prev_busy_ticks[8];
 static int32_t  core_pct[8];
@@ -42,7 +44,6 @@ static void sample_cpu_load(PxCpuInfo* cpus, int ncpu, PxTaskInfo* tasks, int nt
         if (raw_pct < 2 && cpus[i].task_count > 0) raw_pct = 8;
         if (raw_pct > 100) raw_pct = 100;
 
-        /* Плавное сглаживание полоски (EMA) */
         core_pct[i] = (core_pct[i] * 2 + raw_pct) / 3;
         if (core_pct[i] < 2) core_pct[i] = 2;
         if (core_pct[i] > 100) core_pct[i] = 100;

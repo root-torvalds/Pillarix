@@ -3,6 +3,8 @@
 
 #define TASK_KSTACK_SIZE (16 * 1024)
 
+extern void posix_cleanup_task(int tid);
+
 /*
  * Коммерческий гибридный планировщик (EEVDF + Windows 11 Foreground Boost + SMP Work Stealing)
  */
@@ -15,6 +17,7 @@ typedef struct {
     uint64_t kstack_top;
     uint64_t user_mem_base;
     uint64_t user_mem_size;
+    uint64_t fs_base;
     uint64_t exit_code;
     uint64_t ticks_used;
     char name[32];
@@ -70,6 +73,7 @@ void init_scheduler(void) {
         tasks[i].id = i;
         tasks[i].state = TASK_FREE;
         tasks[i].kstack_top = (uint64_t)(task_kstacks[i] + TASK_KSTACK_SIZE);
+        tasks[i].fs_base = 0;
         tasks[i].vruntime = 0;
         tasks[i].weight = 1024;
         tasks[i].slice_left = 3;
@@ -123,13 +127,12 @@ static int pick_least_loaded_cpu_locked(void) {
     return best_cpu;
 }
 
-/* SMP Work Stealing: если текущее ядро простаивает, забираем задачу с самого загруженного ядра */
 static int steal_task_for_cpu_locked(int target_cpu) {
     int ncpus = smp_cpu_count();
     if (ncpus <= 1) return -1;
 
     int busiest_cpu = -1;
-    int max_cnt = 1; /* Крадём только если на чужом ядре > 1 задачи */
+    int max_cnt = 1;
     for (int c = 0; c < ncpus; c++) {
         if (c == target_cpu || !smp_is_cpu_online(c)) continue;
         int cnt = count_tasks_on_cpu_locked(c);
@@ -151,7 +154,6 @@ static int steal_task_for_cpu_locked(int target_cpu) {
     return -1;
 }
 
-/* EEVDF-выбор следующей задачи: минимальный vruntime (с учётом интерактивного буста) */
 static int pick_next_eevdf_locked(int cpu_id) {
     int best_tid = -1;
     uint64_t best_score = (uint64_t)-1;
@@ -161,7 +163,6 @@ static int pick_next_eevdf_locked(int cpu_id) {
         if (tasks[i].state != TASK_RUNNABLE || tasks[i].cpu_id != cpu_id) continue;
         if (tasks[i].vruntime < min_vr) min_vr = tasks[i].vruntime;
 
-        /* Интерактивный буст уменьшает эффективный vruntime (быстрый отклик UI) */
         uint64_t eff_vr = tasks[i].vruntime;
         if (tasks[i].boost_ticks > 0) {
             eff_vr = (eff_vr > 4096) ? (eff_vr - 4096) : 0;
@@ -195,12 +196,10 @@ static uint64_t sched_switch_internal(uint64_t current_rsp, int is_timer_tick) {
 
         if (is_timer_tick && cur->state == TASK_RUNNABLE) {
             cur->ticks_used++;
-            /* Масштабируем vruntime обратно пропорционально весу (EEVDF) */
             uint64_t delta = (1024ULL * 1024ULL) / (cur->weight ? cur->weight : 1024ULL);
             cur->vruntime += delta;
             if (cur->boost_ticks > 0) cur->boost_ticks--;
 
-            /* Если квант ещё не истёк и задача интерактивная/активная — продолжаем без лишнего переключения */
             if (cur->slice_left > 1) {
                 cur->slice_left--;
                 spin_unlock_irqrestore(&sched_lock, flags);
@@ -208,7 +207,6 @@ static uint64_t sched_switch_internal(uint64_t current_rsp, int is_timer_tick) {
             }
             cur->slice_left = cur->base_slice;
         } else if (!is_timer_tick && cur->state == TASK_RUNNABLE) {
-            /* Добровольный yield: задача ждёт ввода/IPC -> даём интерактивный буст */
             cur->boost_ticks = 3;
             cur->slice_left = cur->base_slice;
         }
@@ -221,10 +219,10 @@ static uint64_t sched_switch_internal(uint64_t current_rsp, int is_timer_tick) {
         next_tid = steal_task_for_cpu_locked(cpu);
     }
 
-    /* На CPU 0 периодически возвращаем управление в idle/kernel_main при полном круге */
     if (cpu == 0 && cur_tid >= 0 && !is_timer_tick && cpu_idle_rsp[0] != 0 && next_tid == cur_tid) {
         cpu_current_task[cpu] = -1;
         gdt_set_tss_rsp0(cpu, gdt_get_cpu_stack_top(cpu));
+        gdt_set_fs_base(0);
         uint64_t ret = cpu_idle_rsp[cpu];
         spin_unlock_irqrestore(&sched_lock, flags);
         return ret;
@@ -234,6 +232,7 @@ static uint64_t sched_switch_internal(uint64_t current_rsp, int is_timer_tick) {
         cpu_current_task[cpu] = next_tid;
         if (tasks[next_tid].slice_left == 0) tasks[next_tid].slice_left = tasks[next_tid].base_slice;
         gdt_set_tss_rsp0(cpu, tasks[next_tid].kstack_top);
+        gdt_set_fs_base(tasks[next_tid].fs_base);
         uint64_t ret = tasks[next_tid].rsp;
         spin_unlock_irqrestore(&sched_lock, flags);
         return ret;
@@ -242,6 +241,7 @@ static uint64_t sched_switch_internal(uint64_t current_rsp, int is_timer_tick) {
     if (cur_tid >= 0 && cpu_idle_rsp[cpu] != 0) {
         cpu_current_task[cpu] = -1;
         gdt_set_tss_rsp0(cpu, gdt_get_cpu_stack_top(cpu));
+        gdt_set_fs_base(0);
         uint64_t ret = cpu_idle_rsp[cpu];
         spin_unlock_irqrestore(&sched_lock, flags);
         return ret;
@@ -286,11 +286,11 @@ static int sched_create_task_internal(const char* name, int is_user,
     t->is_user = is_user;
     t->user_mem_base = mem_base;
     t->user_mem_size = mem_size;
+    t->fs_base = 0;
     t->exit_code = 0;
     t->ticks_used = 0;
     copy_name(t->name, name);
 
-    /* Автоопределение класса приоритета (DE / UI процессы получают Interactive) */
     if (name && (str_eq_prefix(name, "/de") || str_eq_prefix(name, "de"))) {
         t->prio = PRIO_INTERACTIVE;
         t->weight = 2048;
@@ -368,18 +368,50 @@ uint64_t sched_wait(int task_id) {
 
 void sched_exit_current(uint64_t code) {
     int cpu = smp_current_cpu();
+    int tid_to_clean = -1;
     uint64_t flags = spin_lock_irqsave(&sched_lock);
     int tid = (cpu >= 0 && cpu < MAX_CPUS) ? cpu_current_task[cpu] : -1;
     if (tid >= 0 && tid < MAX_TASKS) {
         tasks[tid].exit_code = code;
         tasks[tid].state = TASK_ZOMBIE;
+        tid_to_clean = tid;
     }
     spin_unlock_irqrestore(&sched_lock, flags);
+
+    if (tid_to_clean >= 0) {
+        posix_cleanup_task(tid_to_clean);
+    }
 
     while (1) {
         sched_yield();
         __asm__ volatile("sti; hlt");
     }
+}
+
+int sched_current_tid(void) {
+    int cpu = smp_current_cpu();
+    if (cpu < 0 || cpu >= MAX_CPUS) return -1;
+    return cpu_current_task[cpu];
+}
+
+void sched_set_current_fs_base(uint64_t base) {
+    int cpu = smp_current_cpu();
+    if (cpu < 0 || cpu >= MAX_CPUS) return;
+    int tid = cpu_current_task[cpu];
+    if (tid >= 0 && tid < MAX_TASKS) {
+        tasks[tid].fs_base = base;
+    }
+    gdt_set_fs_base(base);
+}
+
+uint64_t sched_get_current_fs_base(void) {
+    int cpu = smp_current_cpu();
+    if (cpu < 0 || cpu >= MAX_CPUS) return 0;
+    int tid = cpu_current_task[cpu];
+    if (tid >= 0 && tid < MAX_TASKS) {
+        return tasks[tid].fs_base;
+    }
+    return 0;
 }
 
 int sched_current_user_bounds(uint64_t* base_out, uint64_t* size_out) {

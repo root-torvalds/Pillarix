@@ -1,3 +1,6 @@
+#[path = "posix.rs"]
+pub mod posix;
+
 use core::ffi::c_void;
 use core::mem::size_of;
 
@@ -286,7 +289,7 @@ pub extern "C" fn sys_out_lines() -> i32 {
     out.line + i32::from(out.cx > out.x0)
 }
 
-fn sys_write(s_ptr: u64, n: u64) -> i64 {
+pub(crate) fn sys_write(s_ptr: u64, n: u64) -> i64 {
     let Some(bytes) = user_bytes_slice(s_ptr, n) else {
         return -1;
     };

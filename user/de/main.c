@@ -45,6 +45,7 @@ int main(int argc, char** argv) {
     de_wm_init(&g_wm);
     de_panel_init(&g_panel);
     de_launcher_init(&g_launcher);
+    de_dock_init();
 
     DeAppContext app_ctx = { cb_set_theme };
     de_apps_init(&app_ctx);

@@ -186,10 +186,56 @@ dummy_handler_asm:
     iretq
 
 ; ======================================================================
-; Ring 3: системные вызовы и исключения
+; Ring 3: системные вызовы (int 0x80 и Linux x86_64 syscall) и исключения
 ; ======================================================================
 extern syscall_dispatch
+extern posix_syscall_dispatch
 extern sched_exit_current
+
+global linux_syscall_entry_asm
+linux_syscall_entry_asm:
+    swapgs
+    mov [gs:8], rsp             ; сохраняем user_rsp
+    mov rsp, [gs:0]             ; переключаемся на kstack_top задачи (выровнен по 16)
+
+    push qword [gs:8]           ; user_rsp
+    push rcx                    ; user_rip
+    push r11                    ; user_rflags
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    push 0                      ; выравнивание стека на 16 байт (10 qwords)
+
+    sub rsp, 64                 ; 32 shadow space + 24 args (5..7) + pad
+    mov [rsp + 48], r9          ; arg7 = a6
+    mov [rsp + 40], r8          ; arg6 = a5
+    mov [rsp + 32], r10         ; arg5 = a4
+    mov r9, rdx                 ; arg4 = a3
+    mov r8, rsi                 ; arg3 = a2
+    mov rdx, rdi                ; arg2 = a1
+    mov rcx, rax                ; arg1 = Linux syscall num
+
+    sti
+    call posix_syscall_dispatch
+    cli
+
+    add rsp, 64
+    add rsp, 8                  ; убрать pad
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    pop r11                     ; user_rflags
+    pop rcx                     ; user_rip
+    pop qword [gs:8]            ; user_rsp
+    mov rsp, [gs:8]
+    swapgs
+    sysretq
 
 global syscall_handler_asm
 syscall_handler_asm:
@@ -229,6 +275,13 @@ syscall_handler_asm:
     iretq
 
 .exit:
+    push rdx
+    push rax
+    mov dx, 0x3F8
+    mov al, '!'
+    out dx, al
+    pop rax
+    pop rdx
     mov rcx, rdi                ; exit code -> arg1
     sub rsp, 32
     and rsp, ~0xF
@@ -339,23 +392,19 @@ ap_pm32:
     mov fs, ax
     mov gs, ax
 
-    ; Включаем PAE + SSE (CR4.PAE = bit 5, OSFXSR = bit 9, OSXMMEXCPT = bit 10)
     mov eax, cr4
     or eax, (1 << 5) | (1 << 9) | (1 << 10)
     mov cr4, eax
 
-    ; Загружаем CR3 от BSP
     mov eax, [0x8000 + (ap_data_cr3 - ap_trampoline_start)]
     mov cr3, eax
 
-    ; Настраиваем IA32_EFER (LME | NXE от BSP)
     mov ecx, 0xC0000080
     mov eax, [0x8000 + (ap_data_efer - ap_trampoline_start)]
     mov edx, [0x8000 + (ap_data_efer - ap_trampoline_start) + 4]
     or eax, (1 << 8)
     wrmsr
 
-    ; Включаем Paging, FPU/SSE (MP, NE) и кэш (сбрасываем CD, NW, EM)
     mov eax, cr0
     and eax, 0x9FFFFFFB
     or eax, 0x80000023

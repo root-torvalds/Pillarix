@@ -1,5 +1,7 @@
 #include "app_gfx.h"
 
+PX_ICON("settings");
+
 static void render(DeWindowIpc* ipc) {
     int32_t w = ipc->win_w;
     int32_t h = ipc->win_h;

@@ -7,6 +7,10 @@
 #define QT_ABSOLUTE_SIZE 0
 #define QT_RELATIVE_SIZE 1
 
+#define PX_ICON(icon_name) \
+    __attribute__((section(".plx_icon"), used, aligned(1))) \
+    static const struct { char magic[4]; char name[28]; } _px_icon_meta = { {'I','C','O','N'}, icon_name }
+
 typedef struct __attribute__((packed)) {
     uint32_t a, b, c, d;
     uint8_t  r, g, bl, al;

@@ -1,6 +1,6 @@
 SECTIONS {
     . = 0;
-    .text   : { *(.plx_hdr) *(.text*) }
+    .text   : { *(.plx_hdr) *(.plx_icon) *(.text*) }
     .rodata : ALIGN(16) { *(.rodata*) }
     .data   : ALIGN(16) { *(.data*) }
     .bss    : ALIGN(16) { *(.bss*) }

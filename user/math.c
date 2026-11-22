@@ -1,5 +1,7 @@
 #include "px.h"
 
+PX_ICON("math");
+
 typedef struct { const char* p; int err; } MathParser;
 
 static void math_skip(MathParser* m) {

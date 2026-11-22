@@ -24,4 +24,6 @@ void de_gfx_draw_text(const char* text, int32_t x, int32_t y, DeColor c);
 uint32_t de_gfx_measure_text(const char* text);
 
 void de_gfx_draw_icon(int icon_id, int32_t x, int32_t y, int32_t size, DeColor accent);
+void de_gfx_draw_icon_bin(const char* icon_name, int32_t x, int32_t y, int32_t size, DeColor fallback_accent);
+bool de_gfx_read_plx_icon(const char* plx_path, char* out_name, int max_len);
 void de_gfx_draw_cursor(int32_t mx, int32_t my);

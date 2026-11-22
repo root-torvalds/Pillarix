@@ -11,3 +11,5 @@ void init_gdt(void);
 void init_gdt_cpu(int cpu_id);
 void gdt_set_tss_rsp0(int cpu_id, uint64_t rsp0);
 uint64_t gdt_get_cpu_stack_top(int cpu_id);
+void gdt_set_fs_base(uint64_t base);
+uint64_t gdt_get_fs_base(void);

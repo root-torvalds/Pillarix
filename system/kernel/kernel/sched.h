@@ -40,6 +40,9 @@ int sched_spawn_user(const char* name, uint64_t entry, uint64_t user_rsp,
 uint64_t sched_wait(int task_id);
 void sched_exit_current(uint64_t code);
 
+int sched_current_tid(void);
+void sched_set_current_fs_base(uint64_t base);
+uint64_t sched_get_current_fs_base(void);
 int sched_current_user_bounds(uint64_t* base_out, uint64_t* size_out);
 uint64_t sched_get_total_ticks(void);
 int sched_get_cpu_task_count(int cpu_id);

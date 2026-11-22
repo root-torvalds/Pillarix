@@ -1,5 +1,7 @@
 #include "app_gfx.h"
 
+PX_ICON("files");
+
 static char fm_cwd[128] = "/";
 static PxDirEntry fm_entries[24];
 static int fm_count = 0;

@@ -1,5 +1,7 @@
 #include "app_gfx.h"
 
+PX_ICON("term");
+
 #define TERM_MAX_LINES 26
 #define TERM_LINE_LEN  80
 #define TERM_HIST_MAX  16

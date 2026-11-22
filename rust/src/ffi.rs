@@ -40,6 +40,11 @@ extern "C" {
     pub fn vm_map_user(addr: *mut u8, size: u64, flags: i32) -> i32;
     pub fn kbd_wait_char() -> i32;
     pub fn sched_yield();
+    pub fn sched_exit_current(code: u64);
+    pub fn sched_current_tid() -> i32;
+    pub fn sched_set_current_fs_base(base: u64);
+    pub fn sched_get_current_fs_base() -> u64;
+    pub fn sched_current_user_bounds(base_out: *mut u64, size_out: *mut u64) -> i32;
     pub fn sched_get_total_ticks() -> u64;
     pub fn sched_snapshot_tasks(out: *mut c_void, max_tasks: i32) -> i32;
     pub fn sched_get_cpu_task_count(cpu: i32) -> i32;
@@ -67,7 +72,6 @@ extern "C" {
     pub static mut kbd_lock: SpinlockC;
 }
 
-/// Безопасный вывод NUL-terminated строки на экран через C-функцию `printf`.
 pub fn kprint_str(s: &str, x: i32, y: i32, r: u8, g: u8, b: u8, a: u8) {
     let mut buf = [0u8; 260];
     let bytes = s.as_bytes();

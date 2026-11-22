@@ -9,6 +9,27 @@
 static const uint32_t pillarix_start_icon[1] = { 0 };
 #endif
 
+#define DE_ICON_MAGIC 0x4E434950u /* "PICN" */
+#define DE_ICON_MAX_DIM 64
+#define DE_ICON_CACHE_MAX 24
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint16_t width;
+    uint16_t height;
+} DeIconBinHeader;
+
+typedef struct {
+    bool     used;
+    bool     ok;
+    char     name[32];
+    uint16_t w;
+    uint16_t h;
+    uint32_t pixels[DE_ICON_MAX_DIM * DE_ICON_MAX_DIM];
+} DeIconCacheEntry;
+
+static DeIconCacheEntry g_icon_cache[DE_ICON_CACHE_MAX];
+
 static DeRect g_clip = { 0, 0, SCREEN_W, SCREEN_H };
 static DeColor g_wp_top;
 static DeColor g_wp_bot;
@@ -42,6 +63,7 @@ void de_gfx_init(const DeTheme* theme) {
     gfx_init();
     de_gfx_reset_clip();
     de_gfx_build_wallpaper(theme);
+    for (int i = 0; i < DE_ICON_CACHE_MAX; i++) g_icon_cache[i].used = false;
 }
 
 void de_gfx_build_wallpaper(const DeTheme* theme) {
@@ -183,18 +205,29 @@ void de_gfx_fill_round_rect(int32_t x, int32_t y, int32_t w, int32_t h, int32_t 
         de_gfx_fill_rect(x + rad, y + h - rad, w - 2 * rad, rad, c);
     }
 
-    int32_t r2 = rad * rad;
+    int32_t r_fp = rad * 256 - 128;
     int32_t cx_r = x + w - rad;
     int32_t cy_b = y + h - rad;
 
     for (int32_t dy = 0; dy < rad; dy++) {
+        int32_t oy = rad - 1 - dy;
+        int64_t oy2 = (int64_t)oy * oy;
         for (int32_t dx = 0; dx < rad; dx++) {
-            int32_t dist2 = (rad - 1 - dx) * (rad - 1 - dx) + (rad - 1 - dy) * (rad - 1 - dy);
-            if (dist2 <= r2) {
-                blend_pixel(x + dx, y + dy, c.r, c.g, c.b, c.a);
-                blend_pixel(cx_r + (rad - 1 - dx), y + dy, c.r, c.g, c.b, c.a);
-                blend_pixel(x + dx, cy_b + (rad - 1 - dy), c.r, c.g, c.b, c.a);
-                blend_pixel(cx_r + (rad - 1 - dx), cy_b + (rad - 1 - dy), c.r, c.g, c.b, c.a);
+            int32_t ox = rad - 1 - dx;
+            int32_t dist_fp = (int32_t)gfx_isqrt64(((uint64_t)ox * (uint64_t)ox + (uint64_t)oy2) << 16);
+            int32_t diff = dist_fp - r_fp;
+            uint8_t al = 0;
+            if (diff <= -128) {
+                al = c.a;
+            } else if (diff < 128) {
+                int32_t cov = 128 - diff;
+                al = (uint8_t)(((uint32_t)c.a * (uint32_t)cov) >> 8);
+            }
+            if (al > 0) {
+                blend_pixel(x + dx, y + dy, c.r, c.g, c.b, al);
+                blend_pixel(cx_r + ox, y + dy, c.r, c.g, c.b, al);
+                blend_pixel(x + dx, cy_b + oy, c.r, c.g, c.b, al);
+                blend_pixel(cx_r + ox, cy_b + oy, c.r, c.g, c.b, al);
             }
         }
     }
@@ -211,22 +244,26 @@ void de_gfx_stroke_round_rect(int32_t x, int32_t y, int32_t w, int32_t h, int32_
     de_gfx_fill_rect(x, y + rad, 1, h - 2 * rad, c);
     de_gfx_fill_rect(x + w - 1, y + rad, 1, h - 2 * rad, c);
 
-    int32_t r_out = rad * rad;
-    int32_t r_in = (rad - 2) * (rad - 2);
-    if (rad < 2) r_in = 0;
+    int32_t r_mid = (rad - 1) * 256;
     int32_t cx_r = x + w - rad;
     int32_t cy_b = y + h - rad;
 
     for (int32_t dy = 0; dy < rad; dy++) {
+        int32_t oy = rad - 1 - dy;
+        int64_t oy2 = (int64_t)oy * oy;
         for (int32_t dx = 0; dx < rad; dx++) {
             int32_t ox = rad - 1 - dx;
-            int32_t oy = rad - 1 - dy;
-            int32_t d2 = ox * ox + oy * oy;
-            if (d2 <= r_out && d2 >= r_in) {
-                blend_pixel(x + dx, y + dy, c.r, c.g, c.b, c.a);
-                blend_pixel(cx_r + ox, y + dy, c.r, c.g, c.b, c.a);
-                blend_pixel(x + dx, cy_b + oy, c.r, c.g, c.b, c.a);
-                blend_pixel(cx_r + ox, cy_b + oy, c.r, c.g, c.b, c.a);
+            int32_t dist_fp = (int32_t)gfx_isqrt64(((uint64_t)ox * (uint64_t)ox + (uint64_t)oy2) << 16);
+            int32_t diff = dist_fp - r_mid;
+            if (diff < 0) diff = -diff;
+            if (diff < 256) {
+                uint8_t al = (diff == 0) ? c.a : (uint8_t)(((uint32_t)c.a * (uint32_t)(256 - diff)) >> 8);
+                if (al > 0) {
+                    blend_pixel(x + dx, y + dy, c.r, c.g, c.b, al);
+                    blend_pixel(cx_r + ox, y + dy, c.r, c.g, c.b, al);
+                    blend_pixel(x + dx, cy_b + oy, c.r, c.g, c.b, al);
+                    blend_pixel(cx_r + ox, cy_b + oy, c.r, c.g, c.b, al);
+                }
             }
         }
     }
@@ -241,11 +278,18 @@ void de_gfx_draw_shadow(int32_t x, int32_t y, int32_t w, int32_t h, int32_t rad,
 
 void de_gfx_fill_circle(int32_t cx, int32_t cy, int32_t r, DeColor c) {
     if (r <= 0 || c.a == 0) return;
-    int32_t r2 = r * r;
+    int32_t r_fp = r * 256;
     for (int32_t dy = -r; dy <= r; dy++) {
+        int64_t dy2 = (int64_t)dy * dy;
         for (int32_t dx = -r; dx <= r; dx++) {
-            if (dx * dx + dy * dy <= r2) {
+            int32_t dist_fp = (int32_t)gfx_isqrt64(((uint64_t)dx * (uint64_t)dx + (uint64_t)dy2) << 16);
+            int32_t diff = dist_fp - r_fp;
+            if (diff <= -128) {
                 blend_pixel(cx + dx, cy + dy, c.r, c.g, c.b, c.a);
+            } else if (diff < 128) {
+                int32_t cov = 128 - diff;
+                uint8_t al = (uint8_t)(((uint32_t)c.a * (uint32_t)cov) >> 8);
+                if (al > 0) blend_pixel(cx + dx, cy + dy, c.r, c.g, c.b, al);
             }
         }
     }
@@ -292,28 +336,133 @@ uint32_t de_gfx_measure_text(const char* text) {
     return measureText(text);
 }
 
+static const DeIconCacheEntry* load_icon_cached(const char* icon_name) {
+    if (!icon_name || !icon_name[0]) return 0;
+
+    for (int i = 0; i < DE_ICON_CACHE_MAX; i++) {
+        if (g_icon_cache[i].used && de_strcmp(g_icon_cache[i].name, icon_name) == 0) {
+            return g_icon_cache[i].ok ? &g_icon_cache[i] : 0;
+        }
+    }
+
+    int slot = -1;
+    for (int i = 0; i < DE_ICON_CACHE_MAX; i++) {
+        if (!g_icon_cache[i].used) { slot = i; break; }
+    }
+    if (slot < 0) slot = 0;
+
+    DeIconCacheEntry* ent = &g_icon_cache[slot];
+    ent->used = true;
+    ent->ok = false;
+    de_strcpy(ent->name, icon_name, 32);
+
+    char path[72];
+    de_strcpy(path, "/system/bin/", 72);
+    de_strcat(path, icon_name, 72);
+    if (!de_ends_with(path, ".bin")) de_strcat(path, ".bin", 72);
+
+    static uint8_t raw[sizeof(DeIconBinHeader) + DE_ICON_MAX_DIM * DE_ICON_MAX_DIM * 4];
+    int n = fs_read(path, raw, sizeof(raw));
+    if (n < (int)sizeof(DeIconBinHeader)) return 0;
+
+    const DeIconBinHeader* hdr = (const DeIconBinHeader*)raw;
+    if (hdr->magic != DE_ICON_MAGIC || hdr->width == 0 || hdr->height == 0 ||
+        hdr->width > DE_ICON_MAX_DIM || hdr->height > DE_ICON_MAX_DIM) {
+        return 0;
+    }
+
+    int need = (int)sizeof(DeIconBinHeader) + (int)hdr->width * (int)hdr->height * 4;
+    if (n < need) return 0;
+
+    ent->w = hdr->width;
+    ent->h = hdr->height;
+    const uint32_t* px = (const uint32_t*)(raw + sizeof(DeIconBinHeader));
+    int count = (int)hdr->width * (int)hdr->height;
+    for (int i = 0; i < count; i++) ent->pixels[i] = px[i];
+    ent->ok = true;
+    return ent;
+}
+
+bool de_gfx_read_plx_icon(const char* plx_path, char* out_name, int max_len) {
+    if (!plx_path || !out_name || max_len <= 1) return false;
+    uint8_t hdr[48];
+    int n = fs_read(plx_path, hdr, sizeof(hdr));
+    if (n < 22) return false;
+    if (hdr[0] != 'P' || hdr[1] != 'L' || hdr[2] != 'X' || hdr[3] != '0') return false;
+    if (hdr[16] != 'I' || hdr[17] != 'C' || hdr[18] != 'O' || hdr[19] != 'N') return false;
+
+    int k = 0;
+    for (int i = 20; i < 48 && k < max_len - 1; i++) {
+        if (hdr[i] == '\0') break;
+        out_name[k++] = (char)hdr[i];
+    }
+    out_name[k] = '\0';
+    return k > 0;
+}
+
+void de_gfx_draw_icon_bin(const char* icon_name, int32_t x, int32_t y, int32_t size, DeColor fallback_accent) {
+    const DeIconCacheEntry* ent = load_icon_cached(icon_name);
+    if (ent && ent->ok) {
+        int32_t dw = (size > 0) ? size : (int32_t)ent->w;
+        int32_t dh = (size > 0) ? size : (int32_t)ent->h;
+        if (dw == (int32_t)ent->w && dh == (int32_t)ent->h) {
+            for (int32_t py = 0; py < (int32_t)ent->h; py++) {
+                for (int32_t px = 0; px < (int32_t)ent->w; px++) {
+                    uint32_t argb = ent->pixels[py * ent->w + px];
+                    uint8_t a = (uint8_t)(argb >> 24);
+                    if (a > 0) {
+                        blend_pixel(x + px, y + py,
+                                    (uint8_t)((argb >> 16) & 0xFF),
+                                    (uint8_t)((argb >> 8) & 0xFF),
+                                    (uint8_t)(argb & 0xFF), a);
+                    }
+                }
+            }
+        } else {
+            for (int32_t py = 0; py < dh; py++) {
+                int32_t sy = (py * (int32_t)ent->h) / dh;
+                for (int32_t px = 0; px < dw; px++) {
+                    int32_t sx = (px * (int32_t)ent->w) / dw;
+                    uint32_t argb = ent->pixels[sy * ent->w + sx];
+                    uint8_t a = (uint8_t)(argb >> 24);
+                    if (a > 0) {
+                        blend_pixel(x + px, y + py,
+                                    (uint8_t)((argb >> 16) & 0xFF),
+                                    (uint8_t)((argb >> 8) & 0xFF),
+                                    (uint8_t)(argb & 0xFF), a);
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    int32_t rad = (size >= 32) ? 10 : 6;
+    de_gfx_fill_round_rect(x, y, size, size, rad, fallback_accent);
+    if (icon_name && icon_name[0]) {
+        char lbl[3];
+        lbl[0] = (icon_name[0] >= 'a' && icon_name[0] <= 'z') ? (char)(icon_name[0] - 32) : icon_name[0];
+        lbl[1] = (icon_name[1] >= 'a' && icon_name[1] <= 'z') ? (char)(icon_name[1] - 32) : icon_name[1];
+        lbl[2] = '\0';
+        de_gfx_draw_text(lbl, x + size / 4, y + size / 2 + 5, DE_RGB(255, 255, 255));
+    }
+}
+
 void de_gfx_draw_icon(int icon_id, int32_t x, int32_t y, int32_t size, DeColor accent) {
     if (icon_id == 0) {
-        de_gfx_fill_round_rect(x, y, size, size, 10, DE_RGB(46, 134, 222));
-        de_gfx_fill_round_rect(x + 7, y + 12, size - 14, size - 20, 4, DE_RGB(116, 185, 255));
-        de_gfx_fill_round_rect(x + 7, y + 9, (size - 14) / 2, 7, 3, DE_RGB(164, 212, 255));
+        de_gfx_draw_icon_bin("files", x, y, size, DE_RGB(46, 134, 222));
     } else if (icon_id == 1) {
-        de_gfx_fill_round_rect(x, y, size, size, 10, DE_RGB(34, 42, 58));
-        de_gfx_stroke_round_rect(x, y, size, size, 10, accent);
-        int32_t bw = 5;
-        de_gfx_fill_rect(x + 9,  y + size - 16, bw, 8,  DE_RGB(61, 174, 233));
-        de_gfx_fill_rect(x + 17, y + size - 24, bw, 16, DE_RGB(46, 204, 165));
-        de_gfx_fill_rect(x + 25, y + size - 20, bw, 12, DE_RGB(154, 108, 255));
-        de_gfx_fill_rect(x + 33, y + size - 28, bw, 20, DE_RGB(255, 189, 46));
+        de_gfx_draw_icon_bin("mon", x, y, size, accent);
     } else if (icon_id == 2) {
-        de_gfx_fill_round_rect(x, y, size, size, 10, DE_RGB(20, 22, 28));
-        de_gfx_stroke_round_rect(x, y, size, size, 10, DE_RGB(88, 96, 114));
-        de_gfx_draw_text(">_", x + 10, y + size / 2 + 6, DE_RGB(80, 250, 123));
+        de_gfx_draw_icon_bin("term", x, y, size, DE_RGB(20, 22, 28));
     } else if (icon_id == 3) {
-        de_gfx_fill_round_rect(x, y, size, size, 10, DE_RGB(72, 82, 104));
-        de_gfx_fill_circle(x + size / 2, y + size / 2, size / 3 - 2, DE_RGB(220, 228, 240));
-        de_gfx_fill_circle(x + size / 2, y + size / 2, size / 6, DE_RGB(72, 82, 104));
+        de_gfx_draw_icon_bin("settings", x, y, size, DE_RGB(72, 82, 104));
     } else {
+        const DeIconCacheEntry* start_ent = load_icon_cached("start");
+        if (start_ent && start_ent->ok) {
+            de_gfx_draw_icon_bin("start", x, y, 0, accent);
+            return;
+        }
 #if PILLARIX_ICON_CUSTOM
         for (int32_t py = 0; py < PILLARIX_ICON_H; py++) {
             for (int32_t px = 0; px < PILLARIX_ICON_W; px++) {

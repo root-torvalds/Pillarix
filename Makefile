@@ -119,6 +119,17 @@ app: | build_dir
 	objcopy -O binary build/$(APP).elf build/$(APP).plx
 	python3 utils/put_plx.py disk.img build/$(APP).plx $(DEST)
 
+icons: | build_dir
+	python3 utils/gen_icons.py
+	for f in build/icons/*.bin; do \
+		python3 utils/put_plx.py disk.img "$$f" "system/bin/$$(basename $$f)"; \
+	done
+
+bar: | build_dir
+	for f in config/bar/*; do \
+		if [ -f "$$f" ]; then python3 utils/put_plx.py disk.img "$$f" "config/bar/$$(basename $$f)"; fi; \
+	done
+
 DE_SRCS = user/de/main.c \
           user/de/de_gfx.c \
           user/de/de_wm.c \
@@ -136,7 +147,7 @@ build/de_%.o: user/de/%.c | build_dir
 build/de_app_%.o: user/de/apps/app_%.c | build_dir
 	gcc $(DE_CFLAGS) -Iuser/de/apps -c $< -o $@
 
-de: | build_dir $(DE_OBJS) build/de_app_files.o build/de_app_mon.o build/de_app_term.o build/de_app_settings.o build/de_app_about.o
+de: icons bar | build_dir $(DE_OBJS) build/de_app_files.o build/de_app_mon.o build/de_app_term.o build/de_app_settings.o build/de_app_about.o
 	nasm -f elf64 user/crt0.asm -o build/crt0.o
 	ld -z max-page-size=0x10 -T user/user.ld -o build/de.elf build/crt0.o $(DE_OBJS)
 	objcopy -O binary build/de.elf build/de.plx
@@ -168,4 +179,4 @@ clean:
 	rm -rf build
 	cargo clean --manifest-path rust/Cargo.toml
 
-.PHONY: all build run clean build_dir app de
+.PHONY: all build run clean build_dir app de icons bar
