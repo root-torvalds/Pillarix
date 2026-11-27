@@ -1,17 +1,42 @@
 #include <stdint.h>
 #include "../kernel/kernel.h"
 
-#define PX_MAX         (2 * 1024 * 1024) /* до 2 МБ на образ + brk/mmap */
-#define USER_STACK     (64 * 1024)       /* 64 КБ стек программы         */
-#define TASK_SLOT_SIZE (PX_MAX + USER_STACK)
-#define USER_SLOTS     16
-#define MAX_CMD_ARGS   16
+/*
+ * Динамический загрузчик процессов (PLX0 + ELF64) без жёсткого лимита PX_MAX.
+ * Поддержка ET_EXEC и ET_DYN (static-pie), PT_TLS, auxv (включая AT_RANDOM/AT_BASE).
+ */
+
+#define PX_MAX_LOAD_PROBE (32 * 1024 * 1024) /* Макс. размер бинарника на диске (32 МБ) */
+#define USER_HEAP_RESERVE (16 * 1024 * 1024) /* 16 МБ под brk/mmap процесса */
+#define USER_STACK        (512 * 1024)       /* 512 КБ стек программы (для C++ / Qt 6) */
+#define USER_SLOTS        MAX_TASKS
+#define MAX_CMD_ARGS      16
 
 #define ELF_MAGIC 0x464C457Fu /* "\x7FELF" */
 #define ET_EXEC   2
 #define ET_DYN    3
 #define EM_X86_64 62
 #define PT_LOAD   1
+#define PT_PHDR   6
+#define PT_TLS    7
+
+/* Auxiliary vector tags (Linux x86-64 ABI / musl) */
+#define AT_NULL   0
+#define AT_PHDR   3
+#define AT_PHENT  4
+#define AT_PHNUM  5
+#define AT_PAGESZ 6
+#define AT_BASE   7
+#define AT_FLAGS  8
+#define AT_ENTRY  9
+#define AT_UID    11
+#define AT_EUID   12
+#define AT_GID    13
+#define AT_EGID   14
+#define AT_CLKTCK 17
+#define AT_SECURE 23
+#define AT_RANDOM 25
+#define AT_EXECFN 31
 
 typedef struct __attribute__((packed)) {
     uint32_t e_magic;
@@ -47,16 +72,47 @@ typedef struct __attribute__((packed)) {
     uint64_t p_align;
 } Elf64_Phdr;
 
-static uint8_t user_slots[USER_SLOTS][TASK_SLOT_SIZE] __attribute__((aligned(4096)));
-static uint8_t user_slot_used[USER_SLOTS];
-static uint8_t elf_raw_buf[PX_MAX] __attribute__((aligned(4096)));
+typedef struct {
+    uint64_t tls_vaddr;
+    uint64_t tls_filesz;
+    uint64_t tls_memsz;
+    uint64_t tls_align;
+    int      has_tls;
+} Elf64_TlsInfo;
+
+static void*    slot_raw_ptr[USER_SLOTS];
+static uint8_t* slot_mem_base[USER_SLOTS];
+static uint64_t slot_mem_size[USER_SLOTS];
+static uint8_t  user_slot_used[USER_SLOTS];
+static uint64_t slot_elf_va_base[USER_SLOTS];
+static uint64_t slot_elf_va_size[USER_SLOTS];
 static spinlock_t vm_lock = SPINLOCK_INIT;
+
+static void* alloc_aligned_4k(uint64_t size, void** out_raw) {
+    uint8_t* raw = (uint8_t*)malloc((unsigned long)(size + 4096));
+    if (!raw) {
+        *out_raw = 0;
+        return 0;
+    }
+    *out_raw = raw;
+    uint64_t aligned = ((uint64_t)raw + 4095ULL) & ~4095ULL;
+    return (void*)aligned;
+}
 
 int user_ptr_ok(uint64_t ptr, uint64_t len) {
     uint64_t base = 0, size = 0;
     if (!sched_current_user_bounds(&base, &size)) return 0;
-    if (len > size || ptr < base) return 0;
-    return ptr - base <= size - len;
+    if (len <= size && ptr >= base && (ptr - base <= size - len)) return 1;
+
+    /* Для ET_EXEC также проверяем виртуальный диапазон самого ELF-образа */
+    for (int i = 0; i < USER_SLOTS; i++) {
+        if (user_slot_used[i] && (uint64_t)slot_mem_base[i] == base && slot_elf_va_size[i] > 0) {
+            uint64_t eb = slot_elf_va_base[i];
+            uint64_t es = slot_elf_va_size[i];
+            if (len <= es && ptr >= eb && (ptr - eb <= es - len)) return 1;
+        }
+    }
+    return 0;
 }
 
 #define PTE_P     1ULL
@@ -66,13 +122,26 @@ int user_ptr_ok(uint64_t ptr, uint64_t len) {
 #define PTE_NX    (1ULL << 63)
 #define PTE_ADDR  0x000FFFFFFFFFF000ULL
 
-#define PT_POOL   128
+#define PT_POOL   512
 static uint64_t pt_pool[PT_POOL][512] __attribute__((aligned(4096)));
 static int pt_pool_used;
 
+static uint64_t* alloc_pt_page(void) {
+    if (pt_pool_used < PT_POOL) {
+        uint64_t* t = pt_pool[pt_pool_used++];
+        for (int i = 0; i < 512; i++) t[i] = 0;
+        return t;
+    }
+    void* raw = 0;
+    uint64_t* t = (uint64_t*)alloc_aligned_4k(4096, &raw);
+    if (!t) return 0;
+    for (int i = 0; i < 512; i++) t[i] = 0;
+    return t;
+}
+
 static uint64_t* split_large(uint64_t e, int lvl) {
-    if (pt_pool_used >= PT_POOL) return 0;
-    uint64_t* t = pt_pool[pt_pool_used++];
+    uint64_t* t = alloc_pt_page();
+    if (!t) return 0;
 
     uint64_t base  = e & (lvl == 2 ? 0x000FFFFFC0000000ULL : 0x000FFFFFFFE00000ULL);
     uint64_t step  = (lvl == 2) ? (1ULL << 21) : 4096;
@@ -123,28 +192,89 @@ out:
     return err;
 }
 
-static int alloc_user_slot(void) {
+static int vm_map_va_to_pa(uint64_t va_start, uint64_t pa_start, uint64_t len, int exec) {
+    uint64_t irq_flags = spin_lock_irqsave(&vm_lock);
+    uint64_t cr0, cr3;
+    __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
+    __asm__ volatile("mov %0, %%cr0" : : "r"(cr0 & ~(1ULL << 16)) : "memory");
+    __asm__ volatile("mov %%cr3, %0" : "=r"(cr3));
+
+    uint64_t va = va_start & ~0xFFFULL;
+    uint64_t pa = pa_start & ~0xFFFULL;
+    uint64_t end = (va_start + len + 4095ULL) & ~0xFFFULL;
+    int err = 0;
+
+    for (; va < end; va += 4096, pa += 4096) {
+        uint64_t* t = (uint64_t*)(cr3 & PTE_ADDR);
+        for (int lvl = 3; lvl >= 1; lvl--) {
+            uint64_t idx = (va >> (12 + 9 * lvl)) & 0x1FF;
+            uint64_t e = t[idx];
+            if (!(e & PTE_P)) {
+                uint64_t* nt = alloc_pt_page();
+                if (!nt) { err = -1; goto out; }
+                e = (uint64_t)nt | PTE_P | PTE_RW | PTE_US;
+                t[idx] = e;
+            } else if (lvl <= 2 && (e & PTE_PS)) {
+                uint64_t* nt = split_large(e, lvl);
+                if (!nt) { err = -1; goto out; }
+                e = (uint64_t)nt | PTE_P | PTE_RW | PTE_US;
+                t[idx] = e;
+            } else {
+                t[idx] = (e | PTE_RW | PTE_US) & ~PTE_NX;
+            }
+            t = (uint64_t*)(t[idx] & PTE_ADDR);
+        }
+        uint64_t idx0 = (va >> 12) & 0x1FF;
+        uint64_t flags = PTE_P | PTE_RW | PTE_US | (exec ? 0ULL : PTE_NX);
+        t[idx0] = (pa & PTE_ADDR) | flags;
+    }
+    __asm__ volatile("mov %%cr3, %%rax\n\tmov %%rax, %%cr3" ::: "rax", "memory");
+
+out:
+    __asm__ volatile("mov %0, %%cr0" : : "r"(cr0) : "memory");
+    spin_unlock_irqrestore(&vm_lock, irq_flags);
+    return err;
+}
+
+static int alloc_user_slot(uint64_t total_size) {
+    void* raw = 0;
+    uint8_t* aligned = (uint8_t*)alloc_aligned_4k(total_size, &raw);
+    if (!aligned) return -1;
+
     uint64_t flags = spin_lock_irqsave(&vm_lock);
     for (int i = 0; i < USER_SLOTS; i++) {
         if (!user_slot_used[i]) {
             user_slot_used[i] = 1;
+            slot_raw_ptr[i] = raw;
+            slot_mem_base[i] = aligned;
+            slot_mem_size[i] = total_size;
+            slot_elf_va_base[i] = 0;
+            slot_elf_va_size[i] = 0;
             spin_unlock_irqrestore(&vm_lock, flags);
             return i;
         }
     }
     spin_unlock_irqrestore(&vm_lock, flags);
+    free(raw);
     return -1;
 }
 
 static void free_user_slot(int slot) {
     if (slot < 0 || slot >= USER_SLOTS) return;
     uint64_t flags = spin_lock_irqsave(&vm_lock);
+    void* raw = slot_raw_ptr[slot];
     user_slot_used[slot] = 0;
+    slot_raw_ptr[slot] = 0;
+    slot_mem_base[slot] = 0;
+    slot_mem_size[slot] = 0;
+    slot_elf_va_base[slot] = 0;
+    slot_elf_va_size[slot] = 0;
     spin_unlock_irqrestore(&vm_lock, flags);
+    if (raw) free(raw);
 }
 
-static uint64_t setup_user_args_plx(uint8_t* mem, const char* prog_name, const char* args) {
-    uint64_t top = (uint64_t)(mem + TASK_SLOT_SIZE);
+static uint64_t setup_user_args_plx(uint8_t* mem, uint64_t total_size, const char* prog_name, const char* args) {
+    uint64_t top = (uint64_t)(mem + total_size);
     char* str_area = (char*)(top - 512);
     int str_pos = 0;
     uint64_t argv_ptrs[MAX_CMD_ARGS + 1];
@@ -187,72 +317,94 @@ static uint64_t setup_user_args_plx(uint8_t* mem, const char* prog_name, const c
     return sp;
 }
 
-/* System V AMD64 ABI стек для Linux ELF64 (_start ожидает [rsp]=argc, [rsp+8]=argv[0]...) */
-static uint64_t setup_user_args_elf(uint8_t* mem, const char* prog_name, const char* args,
+static uint64_t read_tsc_seed(void) {
+    uint32_t lo, hi;
+    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    return ((uint64_t)hi << 32) | lo;
+}
+
+static uint64_t setup_user_args_elf(uint8_t* mem, uint64_t total_size, const char* prog_name, const char* args,
                                     uint64_t phdr_addr, uint16_t phent, uint16_t phnum, uint64_t entry) {
-    uint64_t top = (uint64_t)(mem + TASK_SLOT_SIZE);
+    uint64_t top = (uint64_t)(mem + total_size);
     char* str_area = (char*)(top - 1024);
     int str_pos = 0;
     uint64_t argv_ptrs[MAX_CMD_ARGS + 1];
     int argc = 0;
 
     argv_ptrs[argc++] = (uint64_t)(str_area + str_pos);
-    for (int i = 0; prog_name && prog_name[i] && str_pos < 900; i++) str_area[str_pos++] = prog_name[i];
+    for (int i = 0; prog_name && prog_name[i] && str_pos < 850; i++) str_area[str_pos++] = prog_name[i];
     str_area[str_pos++] = '\0';
 
     if (args) {
         int i = 0;
-        while (args[i] && argc < MAX_CMD_ARGS && str_pos < 900) {
+        while (args[i] && argc < MAX_CMD_ARGS && str_pos < 850) {
             while (args[i] == ' ' || args[i] == '\t') i++;
             if (!args[i]) break;
             argv_ptrs[argc++] = (uint64_t)(str_area + str_pos);
             if (args[i] == '"') {
                 i++;
-                while (args[i] && args[i] != '"' && str_pos < 900) str_area[str_pos++] = args[i++];
+                while (args[i] && args[i] != '"' && str_pos < 850) str_area[str_pos++] = args[i++];
                 if (args[i] == '"') i++;
             } else {
-                while (args[i] && args[i] != ' ' && args[i] != '\t' && str_pos < 900) str_area[str_pos++] = args[i++];
+                while (args[i] && args[i] != ' ' && args[i] != '\t' && str_pos < 850) str_area[str_pos++] = args[i++];
             }
             str_area[str_pos++] = '\0';
         }
     }
     argv_ptrs[argc] = 0;
 
-    const char* envs[3] = { "PATH=/:/system/bin", "HOME=/", "TERM=linux" };
+    const char* envs[3] = { "PATH=/:/apps/core:/system/bin", "HOME=/", "TERM=xterm-256color" };
     uint64_t env_ptrs[4];
     for (int e = 0; e < 3; e++) {
         env_ptrs[e] = (uint64_t)(str_area + str_pos);
-        for (int k = 0; envs[e][k] && str_pos < 1010; k++) str_area[str_pos++] = envs[e][k];
+        for (int k = 0; envs[e][k] && str_pos < 980; k++) str_area[str_pos++] = envs[e][k];
         str_area[str_pos++] = '\0';
     }
     env_ptrs[3] = 0;
 
-    uint64_t auxv[16] = {
-        3, phdr_addr,  /* AT_PHDR */
-        4, phent,      /* AT_PHENT */
-        5, phnum,      /* AT_PHNUM */
-        6, 4096,       /* AT_PAGESZ */
-        9, entry,      /* AT_ENTRY */
-        11, 0,         /* AT_UID */
-        13, 0,         /* AT_GID */
-        0, 0           /* AT_NULL */
-    };
+    /* 16 случайных байт для AT_RANDOM (stack canary + musl arc4random) */
+    uint8_t* rand_bytes = (uint8_t*)(top - 1040);
+    uint64_t s = read_tsc_seed() ^ 0x9E3779B97F4A7C15ULL;
+    for (int i = 0; i < 16; i++) {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        rand_bytes[i] = (uint8_t)(s & 0xFF);
+    }
 
-    int total_qwords = 1 + (argc + 1) + 4 + 16;
-    uint64_t sp = (uint64_t)str_area - (uint64_t)(total_qwords * 8);
+    uint64_t auxv[] = {
+        AT_PHDR,   phdr_addr,
+        AT_PHENT,  phent,
+        AT_PHNUM,  phnum,
+        AT_PAGESZ, 4096,
+        AT_BASE,   0,
+        AT_FLAGS,  0,
+        AT_ENTRY,  entry,
+        AT_UID,    0,
+        AT_EUID,   0,
+        AT_GID,    0,
+        AT_EGID,   0,
+        AT_CLKTCK, 100,
+        AT_SECURE, 0,
+        AT_RANDOM, (uint64_t)rand_bytes,
+        AT_EXECFN, argv_ptrs[0],
+        AT_NULL,   0
+    };
+    int auxv_qwords = (int)(sizeof(auxv) / sizeof(auxv[0]));
+
+    int total_qwords = 1 + (argc + 1) + 4 + auxv_qwords;
+    uint64_t sp = (uint64_t)rand_bytes - (uint64_t)(total_qwords * 8);
     sp &= ~15ULL;
 
     uint64_t* p = (uint64_t*)sp;
     *p++ = (uint64_t)argc;
     for (int i = 0; i <= argc; i++) *p++ = argv_ptrs[i];
     for (int i = 0; i < 4; i++) *p++ = env_ptrs[i];
-    for (int i = 0; i < 16; i++) *p++ = auxv[i];
+    for (int i = 0; i < auxv_qwords; i++) *p++ = auxv[i];
     return sp;
 }
 
-static int load_elf64_into_slot(const uint8_t* raw, int raw_len, uint8_t* mem,
-                                uint64_t* out_entry, uint64_t* out_phdr,
-                                uint16_t* out_phent, uint16_t* out_phnum) {
+static int elf64_calc_span(const uint8_t* raw, int raw_len, uint64_t* out_min_page, uint64_t* out_span) {
     if (raw_len < (int)sizeof(Elf64_Ehdr)) return -1;
     const Elf64_Ehdr* eh = (const Elf64_Ehdr*)raw;
     if (eh->e_magic != ELF_MAGIC || eh->e_class != 2 || eh->e_machine != EM_X86_64) return -2;
@@ -268,24 +420,97 @@ static int load_elf64_into_slot(const uint8_t* raw, int raw_len, uint8_t* mem,
         if (phs[i].p_vaddr + phs[i].p_memsz > max_va) max_va = phs[i].p_vaddr + phs[i].p_memsz;
     }
     if (min_va == (uint64_t)-1 || max_va <= min_va) return -5;
-    if (max_va - min_va > PX_MAX - 256 * 1024) return -6; /* оставляем минимум 256 КБ под brk/mmap */
 
-    for (uint32_t i = 0; i < TASK_SLOT_SIZE; i++) mem[i] = 0;
+    uint64_t min_page = min_va & ~0xFFFULL;
+    uint64_t max_page = (max_va + 4095ULL) & ~0xFFFULL;
+    *out_min_page = min_page;
+    *out_span = max_page - min_page;
+    return 0;
+}
 
-    uint64_t load_bias = (uint64_t)mem - min_va;
+static int load_elf64_into_slot(int slot, const uint8_t* raw, int raw_len, uint8_t* mem, uint64_t mem_span,
+                                uint64_t* out_entry, uint64_t* out_phdr,
+                                uint16_t* out_phent, uint16_t* out_phnum,
+                                Elf64_TlsInfo* out_tls) {
+    uint64_t min_page = 0, span = 0;
+    int cr = elf64_calc_span(raw, raw_len, &min_page, &span);
+    if (cr != 0 || span > mem_span) return cr ? cr : -6;
+
+    const Elf64_Ehdr* eh = (const Elf64_Ehdr*)raw;
+    const Elf64_Phdr* phs = (const Elf64_Phdr*)(raw + eh->e_phoff);
+
+    uint64_t load_bias = (eh->e_type == ET_EXEC) ? 0ULL : ((uint64_t)mem - min_page);
+    uint64_t phdr_va = 0;
+    int has_pt_phdr = 0;
+
+    if (out_tls) {
+        out_tls->has_tls = 0;
+        out_tls->tls_vaddr = 0;
+        out_tls->tls_filesz = 0;
+        out_tls->tls_memsz = 0;
+        out_tls->tls_align = 16;
+    }
+
     for (uint16_t i = 0; i < eh->e_phnum; i++) {
+        if (phs[i].p_type == PT_PHDR) {
+            phdr_va = load_bias + phs[i].p_vaddr;
+            has_pt_phdr = 1;
+        } else if (phs[i].p_type == PT_TLS && out_tls) {
+            out_tls->has_tls = 1;
+            out_tls->tls_vaddr = load_bias + phs[i].p_vaddr;
+            out_tls->tls_filesz = phs[i].p_filesz;
+            out_tls->tls_memsz = phs[i].p_memsz;
+            out_tls->tls_align = phs[i].p_align > 16 ? phs[i].p_align : 16;
+        }
+
         if (phs[i].p_type != PT_LOAD) continue;
         if (phs[i].p_offset + phs[i].p_filesz > (uint64_t)raw_len) return -7;
-        uint8_t* dst = (uint8_t*)(load_bias + phs[i].p_vaddr);
+
+        uint8_t* dst = (eh->e_type == ET_EXEC)
+            ? (mem + (phs[i].p_vaddr - min_page))
+            : (uint8_t*)(load_bias + phs[i].p_vaddr);
         const uint8_t* src = raw + phs[i].p_offset;
         for (uint64_t k = 0; k < phs[i].p_filesz; k++) dst[k] = src[k];
+
+        if (!has_pt_phdr && phs[i].p_offset <= eh->e_phoff &&
+            eh->e_phoff < phs[i].p_offset + phs[i].p_filesz) {
+            phdr_va = load_bias + phs[i].p_vaddr + (eh->e_phoff - phs[i].p_offset);
+        }
+    }
+
+    if (eh->e_type == ET_EXEC) {
+        if (vm_map_va_to_pa(min_page, (uint64_t)mem, span, 1) != 0) return -8;
+        slot_elf_va_base[slot] = min_page;
+        slot_elf_va_size[slot] = span;
     }
 
     *out_entry = load_bias + eh->e_entry;
-    *out_phdr  = load_bias + min_va + eh->e_phoff;
+    *out_phdr  = phdr_va;
     *out_phent = eh->e_phentsize;
     *out_phnum = eh->e_phnum;
     return 0;
+}
+
+/* Выделение начального TLS-блока (x86-64 Variant II: [tdata/tbss][TCB(self)]) */
+static uint64_t init_elf_tls_block(const Elf64_TlsInfo* tls, uint64_t* heap_cursor) {
+    if (!tls || !tls->has_tls || tls->tls_memsz == 0) return 0;
+
+    uint64_t align = tls->tls_align;
+    uint64_t tls_sz = (tls->tls_memsz + align - 1) & ~(align - 1);
+    uint64_t base = (*heap_cursor + align - 1) & ~(align - 1);
+
+    uint8_t* tls_data = (uint8_t*)base;
+    const uint8_t* src = (const uint8_t*)tls->tls_vaddr;
+    for (uint64_t i = 0; i < tls->tls_filesz; i++) tls_data[i] = src[i];
+    for (uint64_t i = tls->tls_filesz; i < tls_sz; i++) tls_data[i] = 0;
+
+    uint64_t tcb_addr = base + tls_sz;
+    uint64_t* tcb = (uint64_t*)tcb_addr;
+    tcb[0] = tcb_addr; /* %fs:0 -> self pointer */
+    for (int i = 1; i < 8; i++) tcb[i] = 0;
+
+    *heap_cursor = ((tcb_addr + 64) + 4095ULL) & ~4095ULL;
+    return tcb_addr;
 }
 
 static int px_err(const char* msg, int x, int y) {
@@ -293,50 +518,102 @@ static int px_err(const char* msg, int x, int y) {
     return 1;
 }
 
-static int spawn_loaded(const char* name, const char* path, const char* args, int slot, uint8_t* mem, int n) {
-    uint64_t entry_addr = 0;
-    uint64_t user_rsp = 0;
+static int read_exec_file_dynamic(const char* path, uint8_t** out_buf) {
+    uint64_t probe = PX_MAX_LOAD_PROBE;
+    uint8_t* buf = 0;
+    while (probe >= 64 * 1024) {
+        buf = (uint8_t*)malloc((unsigned long)probe);
+        if (buf) break;
+        probe >>= 1;
+    }
+    if (!buf) return -2;
 
-    uint32_t magic = (n >= 4) ? *(const uint32_t*)mem : 0;
-    if (magic == ELF_MAGIC) {
-        for (int i = 0; i < n; i++) elf_raw_buf[i] = mem[i];
-        uint64_t phdr_addr = 0;
-        uint16_t phent = 0, phnum = 0;
-        if (load_elf64_into_slot(elf_raw_buf, n, mem, &entry_addr, &phdr_addr, &phent, &phnum) != 0) {
-            return -4;
-        }
-        if (vm_map_user(mem, PX_MAX, 1) != 0 || vm_map_user(mem + PX_MAX, USER_STACK, 0) != 0) {
-            return -5;
-        }
-        user_rsp = setup_user_args_elf(mem, path, args, phdr_addr, phent, phnum, entry_addr);
+    int n = ext4_read_file_to_buffer(path, buf, (uint32_t)probe);
+    if (n < 0) {
+        free(buf);
+        return -3;
+    }
+    *out_buf = buf;
+    return n;
+}
+
+static int spawn_from_raw(const char* name, const char* path, const char* args,
+                          const uint8_t* raw, int n, int* out_slot) {
+    uint32_t magic = (n >= 4) ? *(const uint32_t*)raw : 0;
+    uint64_t image_bytes = 0;
+    int is_elf = (magic == ELF_MAGIC);
+
+    if (is_elf) {
+        uint64_t mp = 0, sp = 0;
+        if (elf64_calc_span(raw, n, &mp, &sp) != 0) return -4;
+        image_bytes = sp;
     } else {
         if (n < (int)sizeof(PlxHeader)) return -3;
-        PlxHeader* h = (PlxHeader*)mem;
-        if (h->magic != PLX_MAGIC || h->entry >= (uint32_t)n || h->mem_size > PX_MAX) return -4;
+        const PlxHeader* h = (const PlxHeader*)raw;
+        if (h->magic != PLX_MAGIC || h->entry >= (uint32_t)n) return -4;
+        image_bytes = h->mem_size > (uint32_t)n ? (uint64_t)h->mem_size : (uint64_t)n;
+    }
 
-        uint32_t total = h->mem_size > (uint32_t)n ? h->mem_size : (uint32_t)n;
-        for (uint32_t i = (uint32_t)n; i < total; i++) mem[i] = 0;
-        for (uint32_t i = PX_MAX; i < TASK_SLOT_SIZE; i++) mem[i] = 0;
+    image_bytes = (image_bytes + 4095ULL) & ~4095ULL;
+    uint64_t heap_res = USER_HEAP_RESERVE;
+    uint64_t total_size = 0;
+    int slot = -1;
+    while (heap_res >= 128 * 1024) {
+        total_size = image_bytes + heap_res + USER_STACK;
+        slot = alloc_user_slot(total_size);
+        if (slot >= 0) break;
+        heap_res >>= 1;
+    }
+    if (slot < 0) return -2;
+    uint8_t* mem = slot_mem_base[slot];
+    memset(mem, 0, (unsigned long)total_size);
 
-        if (vm_map_user(mem, PX_MAX, 1) != 0 || vm_map_user(mem + PX_MAX, USER_STACK, 0) != 0) {
+    uint64_t entry_addr = 0;
+    uint64_t user_rsp = 0;
+    uint64_t initial_fs = 0;
+    uint64_t heap_start = (uint64_t)mem + image_bytes;
+    uint64_t heap_end   = (uint64_t)mem + image_bytes + heap_res;
+
+    if (is_elf) {
+        uint64_t phdr_addr = 0;
+        uint16_t phent = 0, phnum = 0;
+        Elf64_TlsInfo tls_info;
+        if (load_elf64_into_slot(slot, raw, n, mem, image_bytes, &entry_addr, &phdr_addr, &phent, &phnum, &tls_info) != 0) {
+            free_user_slot(slot);
+            return -4;
+        }
+        if (vm_map_user(mem, image_bytes + heap_res, 1) != 0 ||
+            vm_map_user(mem + image_bytes + heap_res, USER_STACK, 0) != 0) {
+            free_user_slot(slot);
+            return -5;
+        }
+        initial_fs = init_elf_tls_block(&tls_info, &heap_start);
+        user_rsp = setup_user_args_elf(mem, total_size, path, args, phdr_addr, phent, phnum, entry_addr);
+    } else {
+        const PlxHeader* h = (const PlxHeader*)raw;
+        memcpy(mem, raw, (unsigned long)n);
+        if (vm_map_user(mem, image_bytes + heap_res, 1) != 0 ||
+            vm_map_user(mem + image_bytes + heap_res, USER_STACK, 0) != 0) {
+            free_user_slot(slot);
             return -5;
         }
         entry_addr = (uint64_t)(mem + h->entry);
-        user_rsp = setup_user_args_plx(mem, path, args);
+        user_rsp = setup_user_args_plx(mem, total_size, path, args);
     }
 
-    int tid = sched_spawn_user(name, entry_addr, user_rsp, (uint64_t)mem, TASK_SLOT_SIZE);
-    if (tid < 0) return -6;
-    (void)slot;
+    int tid = sched_spawn_user(name, entry_addr, user_rsp, (uint64_t)mem, total_size);
+    if (tid < 0) {
+        free_user_slot(slot);
+        return -6;
+    }
+    sched_set_user_heap(tid, heap_start, heap_end);
+    if (initial_fs != 0) sched_set_task_fs_base(tid, initial_fs);
+    *out_slot = slot;
     return tid;
 }
 
 int px_run_mode(const char* name, int x, int y, int background) {
     if (name[0] == '\0') return px_err("Usage: ./<program>", x, y);
-
-    int slot = alloc_user_slot();
-    if (slot < 0) return px_err("./: no free process slots", x, y);
-    uint8_t* mem = user_slots[slot];
 
     char path[300];
     int j = 0;
@@ -344,16 +621,16 @@ int px_run_mode(const char* name, int x, int y, int background) {
     for (int k = 0; name[k] != '\0' && j < 298; k++) path[j++] = name[k];
     path[j] = '\0';
 
-    int n = ext4_read_file_to_buffer(path, mem, PX_MAX);
-    if (n < 0) { free_user_slot(slot); return px_err("./: no such file", x, y); }
+    uint8_t* raw = 0;
+    int n = read_exec_file_dynamic(path, &raw);
+    if (n < 0) return px_err("./: no such file or out of memory", x, y);
 
     if (!background) sys_out_begin(x, y);
 
-    int tid = spawn_loaded(name, path, 0, slot, mem, n);
-    if (tid < 0) {
-        free_user_slot(slot);
-        return px_err("./: failed to load executable (PLX0 or ELF64 PIE)", x, y);
-    }
+    int slot = -1;
+    int tid = spawn_from_raw(name, path, 0, raw, n, &slot);
+    free(raw);
+    if (tid < 0) return px_err("./: failed to load executable (PLX0 or ELF64)", x, y);
 
     if (background) {
         printf("Started in background", x, y, 0, 255, 100, 255);
@@ -381,21 +658,20 @@ static int tid_to_slot_plus1[MAX_TASKS];
 int px_spawn_args(const char* name, const char* args) {
     if (!name || name[0] == '\0') return -1;
 
-    int slot = alloc_user_slot();
-    if (slot < 0) return -2;
-    uint8_t* mem = user_slots[slot];
-
     char path[300];
     int j = 0;
     if (name[0] != '/') path[j++] = '/';
     for (int k = 0; name[k] != '\0' && j < 298; k++) path[j++] = name[k];
     path[j] = '\0';
 
-    int n = ext4_read_file_to_buffer(path, mem, PX_MAX);
-    if (n < 0) { free_user_slot(slot); return -3; }
+    uint8_t* raw = 0;
+    int n = read_exec_file_dynamic(path, &raw);
+    if (n < 0) return n;
 
-    int tid = spawn_loaded(name, path, args, slot, mem, n);
-    if (tid < 0) { free_user_slot(slot); return tid; }
+    int slot = -1;
+    int tid = spawn_from_raw(name, path, args, raw, n, &slot);
+    free(raw);
+    if (tid < 0) return tid;
 
     if (tid < MAX_TASKS) tid_to_slot_plus1[tid] = slot + 1;
     return tid;

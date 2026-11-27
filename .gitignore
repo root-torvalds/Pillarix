@@ -2,3 +2,4 @@
 *.iso
 *.img
 iso_root/
+busybox/

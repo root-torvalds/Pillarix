@@ -7,16 +7,21 @@ extern void posix_cleanup_task(int tid);
 
 /*
  * Коммерческий гибридный планировщик (EEVDF + Windows 11 Foreground Boost + SMP Work Stealing)
+ * Расширен для POSIX pthreads (tgid, clone, TASK_BLOCKED, futex wake/block, fs_base).
  */
 typedef struct {
     int id;
+    int tgid;
     int cpu_id;
     int is_user;
+    int wake_pending;
     task_state_t state;
     uint64_t rsp;
     uint64_t kstack_top;
     uint64_t user_mem_base;
     uint64_t user_mem_size;
+    uint64_t user_heap_start;
+    uint64_t user_heap_end;
     uint64_t fs_base;
     uint64_t exit_code;
     uint64_t ticks_used;
@@ -27,7 +32,7 @@ typedef struct {
     uint64_t weight;         /* 2048 = Interactive, 1024 = Normal, 512 = Batch */
     uint32_t slice_left;     /* Оставшийся квант времени (в тиках) */
     uint32_t base_slice;     /* Базовый квант для приоритета */
-    uint32_t boost_ticks;    /* Временный буст интерактивности (после yield/старта) */
+    uint32_t boost_ticks;    /* Временный буст интерактивности */
     uint8_t  prio;
 } task_t;
 
@@ -71,8 +76,12 @@ void init_scheduler(void) {
     uint64_t flags = spin_lock_irqsave(&sched_lock);
     for (int i = 0; i < MAX_TASKS; i++) {
         tasks[i].id = i;
+        tasks[i].tgid = i;
+        tasks[i].wake_pending = 0;
         tasks[i].state = TASK_FREE;
         tasks[i].kstack_top = (uint64_t)(task_kstacks[i] + TASK_KSTACK_SIZE);
+        tasks[i].user_heap_start = 0;
+        tasks[i].user_heap_end = 0;
         tasks[i].fs_base = 0;
         tasks[i].vruntime = 0;
         tasks[i].weight = 1024;
@@ -282,10 +291,14 @@ static int sched_create_task_internal(const char* name, int is_user,
 
     task_t* t = &tasks[tid];
     t->id = tid;
+    t->tgid = tid;
+    t->wake_pending = 0;
     t->cpu_id = pick_least_loaded_cpu_locked();
     t->is_user = is_user;
     t->user_mem_base = mem_base;
     t->user_mem_size = mem_size;
+    t->user_heap_start = 0;
+    t->user_heap_end = 0;
     t->fs_base = 0;
     t->exit_code = 0;
     t->ticks_used = 0;
@@ -345,6 +358,108 @@ int sched_spawn_user(const char* name, uint64_t entry, uint64_t user_rsp,
     return sched_create_task_internal(name, 1, entry, user_rsp, mem_base, mem_size);
 }
 
+/*
+ * Клонирование пользовательского потока (CLONE_VM | CLONE_THREAD | CLONE_SETTLS).
+ * Читает сохранённый фрейм из linux_syscall_entry_asm на стеке родителя.
+ */
+int sched_clone_user_thread(uint64_t child_rsp, uint64_t tls_base, int has_tls) {
+    int cpu = smp_current_cpu();
+    if (cpu < 0 || cpu >= MAX_CPUS) return -1;
+
+    uint64_t flags = spin_lock_irqsave(&sched_lock);
+    int ptid = cpu_current_task[cpu];
+    if (ptid < 0 || ptid >= MAX_TASKS || !tasks[ptid].is_user) {
+        spin_unlock_irqrestore(&sched_lock, flags);
+        return -1;
+    }
+
+    int ctid = -1;
+    for (int i = 0; i < MAX_TASKS; i++) {
+        if (tasks[i].state == TASK_FREE) {
+            ctid = i;
+            break;
+        }
+    }
+    if (ctid < 0) {
+        spin_unlock_irqrestore(&sched_lock, flags);
+        return -1;
+    }
+
+    task_t* parent = &tasks[ptid];
+    uint64_t ptop = parent->kstack_top;
+    /* Смещения соответствуют linux_syscall_entry_asm в interrupts.asm */
+    uint64_t p_user_rsp = *(const uint64_t*)(ptop - 16);
+    uint64_t p_rflags   = *(const uint64_t*)(ptop - 24);
+    uint64_t p_rip      = *(const uint64_t*)(ptop - 40);
+    uint64_t p_rbx      = *(const uint64_t*)(ptop - 48);
+    uint64_t p_rbp      = *(const uint64_t*)(ptop - 56);
+    uint64_t p_r12      = *(const uint64_t*)(ptop - 64);
+    uint64_t p_r13      = *(const uint64_t*)(ptop - 72);
+    uint64_t p_r14      = *(const uint64_t*)(ptop - 80);
+    uint64_t p_r15      = *(const uint64_t*)(ptop - 88);
+    uint64_t p_rdi      = *(const uint64_t*)(ptop - 96);
+    uint64_t p_rsi      = *(const uint64_t*)(ptop - 104);
+    uint64_t p_rdx      = *(const uint64_t*)(ptop - 112);
+    uint64_t p_r8       = *(const uint64_t*)(ptop - 120);
+    uint64_t p_r9       = *(const uint64_t*)(ptop - 128);
+    uint64_t p_r10      = *(const uint64_t*)(ptop - 136);
+
+    task_t* t = &tasks[ctid];
+    t->id = ctid;
+    t->tgid = parent->tgid;
+    t->wake_pending = 0;
+    t->cpu_id = pick_least_loaded_cpu_locked();
+    t->is_user = 1;
+    t->user_mem_base = parent->user_mem_base;
+    t->user_mem_size = parent->user_mem_size;
+    t->user_heap_start = parent->user_heap_start;
+    t->user_heap_end = parent->user_heap_end;
+    t->fs_base = has_tls ? tls_base : parent->fs_base;
+    t->exit_code = 0;
+    t->ticks_used = 0;
+    copy_name(t->name, parent->name);
+
+    t->prio = parent->prio;
+    t->weight = parent->weight;
+    t->base_slice = parent->base_slice;
+    t->slice_left = t->base_slice;
+    t->boost_ticks = 3;
+    t->vruntime = cpu_min_vruntime[t->cpu_id];
+
+    uint64_t ktop = (uint64_t)(task_kstacks[ctid] + TASK_KSTACK_SIZE);
+    t->kstack_top = ktop;
+    uint64_t* sp = (uint64_t*)ktop;
+
+    *(--sp) = USER_DS;
+    *(--sp) = (child_rsp != 0) ? child_rsp : p_user_rsp;
+    *(--sp) = p_rflags | 0x200ULL;
+    *(--sp) = USER_CS;
+    *(--sp) = p_rip;
+
+    /* Порядок push должен совпадать с pop в timer_handler_asm / sched_yield_asm */
+    *(--sp) = 0;        /* rax = 0 в дочернем потоке */
+    *(--sp) = p_rbx;    /* rbx */
+    *(--sp) = p_rip;    /* rcx */
+    *(--sp) = p_rdx;    /* rdx */
+    *(--sp) = p_rsi;    /* rsi */
+    *(--sp) = p_rdi;    /* rdi */
+    *(--sp) = p_rbp;    /* rbp */
+    *(--sp) = p_r8;     /* r8  */
+    *(--sp) = p_r9;     /* r9 (в musl __clone здесь лежит func!) */
+    *(--sp) = p_r10;    /* r10 */
+    *(--sp) = p_rflags; /* r11 */
+    *(--sp) = p_r12;  /* r12 */
+    *(--sp) = p_r13;  /* r13 */
+    *(--sp) = p_r14;  /* r14 */
+    *(--sp) = p_r15;  /* r15 */
+
+    t->rsp = (uint64_t)sp;
+    t->state = TASK_RUNNABLE;
+
+    spin_unlock_irqrestore(&sched_lock, flags);
+    return ctid;
+}
+
 uint64_t sched_wait(int task_id) {
     if (task_id < 0 || task_id >= MAX_TASKS) return (uint64_t)-1;
 
@@ -368,18 +483,48 @@ uint64_t sched_wait(int task_id) {
 
 void sched_exit_current(uint64_t code) {
     int cpu = smp_current_cpu();
-    int tid_to_clean = -1;
     uint64_t flags = spin_lock_irqsave(&sched_lock);
     int tid = (cpu >= 0 && cpu < MAX_CPUS) ? cpu_current_task[cpu] : -1;
+    int tid_to_clean = -1;
     if (tid >= 0 && tid < MAX_TASKS) {
         tasks[tid].exit_code = code;
-        tasks[tid].state = TASK_ZOMBIE;
+        /* Дочерние потоки (tid != tgid) освобождаются сразу после очистки POSIX,
+         * чтобы не исчерпать слоты MAX_TASKS при создании/завершении потоков */
+        tasks[tid].state = (tasks[tid].tgid == tid) ? TASK_ZOMBIE : TASK_FREE;
         tid_to_clean = tid;
     }
     spin_unlock_irqrestore(&sched_lock, flags);
+    if (tid_to_clean >= 0) posix_cleanup_task(tid_to_clean);
 
-    if (tid_to_clean >= 0) {
-        posix_cleanup_task(tid_to_clean);
+    while (1) {
+        sched_yield();
+        __asm__ volatile("sti; hlt");
+    }
+}
+
+void sched_exit_group(uint64_t code) {
+    int cpu = smp_current_cpu();
+    uint64_t flags = spin_lock_irqsave(&sched_lock);
+    int cur = (cpu >= 0 && cpu < MAX_CPUS) ? cpu_current_task[cpu] : -1;
+    if (cur < 0 || cur >= MAX_TASKS) {
+        spin_unlock_irqrestore(&sched_lock, flags);
+        return;
+    }
+    int my_tgid = tasks[cur].tgid;
+    int to_clean[MAX_TASKS];
+    int clean_cnt = 0;
+
+    for (int i = 0; i < MAX_TASKS; i++) {
+        if (tasks[i].state != TASK_FREE && tasks[i].tgid == my_tgid) {
+            tasks[i].exit_code = code;
+            tasks[i].state = (i == my_tgid) ? TASK_ZOMBIE : TASK_FREE;
+            to_clean[clean_cnt++] = i;
+        }
+    }
+    spin_unlock_irqrestore(&sched_lock, flags);
+
+    for (int i = 0; i < clean_cnt; i++) {
+        posix_cleanup_task(to_clean[i]);
     }
 
     while (1) {
@@ -388,30 +533,48 @@ void sched_exit_current(uint64_t code) {
     }
 }
 
-int sched_current_tid(void) {
-    int cpu = smp_current_cpu();
-    if (cpu < 0 || cpu >= MAX_CPUS) return -1;
-    return cpu_current_task[cpu];
-}
-
-void sched_set_current_fs_base(uint64_t base) {
+void sched_prepare_block_current(void) {
     int cpu = smp_current_cpu();
     if (cpu < 0 || cpu >= MAX_CPUS) return;
+    uint64_t flags = spin_lock_irqsave(&sched_lock);
     int tid = cpu_current_task[cpu];
     if (tid >= 0 && tid < MAX_TASKS) {
-        tasks[tid].fs_base = base;
+        tasks[tid].wake_pending = 0;
     }
-    gdt_set_fs_base(base);
+    spin_unlock_irqrestore(&sched_lock, flags);
 }
 
-uint64_t sched_get_current_fs_base(void) {
+void sched_block_current(void) {
     int cpu = smp_current_cpu();
-    if (cpu < 0 || cpu >= MAX_CPUS) return 0;
+    if (cpu < 0 || cpu >= MAX_CPUS) return;
+    uint64_t flags = spin_lock_irqsave(&sched_lock);
     int tid = cpu_current_task[cpu];
     if (tid >= 0 && tid < MAX_TASKS) {
-        return tasks[tid].fs_base;
+        if (tasks[tid].wake_pending) {
+            tasks[tid].wake_pending = 0;
+            spin_unlock_irqrestore(&sched_lock, flags);
+            return;
+        }
+        tasks[tid].state = TASK_BLOCKED;
     }
-    return 0;
+    spin_unlock_irqrestore(&sched_lock, flags);
+    sched_yield();
+}
+
+int sched_wake_task(int tid) {
+    if (tid < 0 || tid >= MAX_TASKS) return 0;
+    uint64_t flags = spin_lock_irqsave(&sched_lock);
+    int woken = 0;
+    if (tasks[tid].state == TASK_BLOCKED) {
+        tasks[tid].state = TASK_RUNNABLE;
+        tasks[tid].boost_ticks = 4;
+        woken = 1;
+    } else if (tasks[tid].state == TASK_RUNNABLE) {
+        tasks[tid].wake_pending = 1;
+        woken = 1;
+    }
+    spin_unlock_irqrestore(&sched_lock, flags);
+    return woken;
 }
 
 int sched_current_user_bounds(uint64_t* base_out, uint64_t* size_out) {
@@ -422,6 +585,25 @@ int sched_current_user_bounds(uint64_t* base_out, uint64_t* size_out) {
     if (!tasks[tid].is_user) return 0;
     *base_out = tasks[tid].user_mem_base;
     *size_out = tasks[tid].user_mem_size;
+    return 1;
+}
+
+void sched_set_user_heap(int tid, uint64_t heap_start, uint64_t heap_end) {
+    if (tid < 0 || tid >= MAX_TASKS) return;
+    uint64_t flags = spin_lock_irqsave(&sched_lock);
+    tasks[tid].user_heap_start = heap_start;
+    tasks[tid].user_heap_end = heap_end;
+    spin_unlock_irqrestore(&sched_lock, flags);
+}
+
+int sched_current_heap_bounds(uint64_t* start_out, uint64_t* end_out) {
+    int cpu = smp_current_cpu();
+    if (cpu < 0 || cpu >= MAX_CPUS) return 0;
+    int tid = cpu_current_task[cpu];
+    if (tid < 0 || tid >= MAX_TASKS) return 0;
+    if (!tasks[tid].is_user || tasks[tid].user_heap_end <= tasks[tid].user_heap_start) return 0;
+    *start_out = tasks[tid].user_heap_start;
+    *end_out = tasks[tid].user_heap_end;
     return 1;
 }
 
@@ -460,4 +642,59 @@ int sched_snapshot_tasks(task_info_t* out, int max_items) {
     }
     spin_unlock_irqrestore(&sched_lock, flags);
     return n;
+}
+
+static void dbg_com_str(const char* s) {
+    while (*s) {
+        uint8_t b = (uint8_t)*s++;
+        __asm__ volatile("outb %0, %1" :: "a"(b), "Nd"((uint16_t)0x3F8));
+    }
+}
+static void dbg_com_hex(uint64_t v) {
+    const char* h = "0123456789ABCDEF";
+    dbg_com_str("0x");
+    for (int sh = 60; sh >= 0; sh -= 4) {
+        uint8_t d = (uint8_t)((v >> sh) & 0xF);
+        __asm__ volatile("outb %0, %1" :: "a"((uint8_t)h[d]), "Nd"((uint16_t)0x3F8));
+    }
+}
+void sched_exc_dbg(uint64_t vec, uint64_t err, uint64_t rip, uint64_t cr2) {
+    dbg_com_str("[exc] vec="); dbg_com_hex(vec);
+    dbg_com_str(" err="); dbg_com_hex(err);
+    dbg_com_str(" rip="); dbg_com_hex(rip);
+    dbg_com_str(" cr2="); dbg_com_hex(cr2);
+    dbg_com_str("\n");
+    sched_exit_group(0xDEAD0000ULL | (vec & 0xFF));
+}
+int sched_current_tid(void) {
+    int cpu = smp_current_cpu();
+    if (cpu < 0 || cpu >= MAX_CPUS) return -1;
+    return cpu_current_task[cpu];
+}
+int sched_current_tgid(void) {
+    int cpu = smp_current_cpu();
+    if (cpu < 0 || cpu >= MAX_CPUS) return -1;
+    int tid = cpu_current_task[cpu];
+    if (tid < 0 || tid >= MAX_TASKS) return -1;
+    return tasks[tid].tgid;
+}
+void sched_set_task_fs_base(int tid, uint64_t base) {
+    if (tid < 0 || tid >= MAX_TASKS) return;
+    uint64_t flags = spin_lock_irqsave(&sched_lock);
+    tasks[tid].fs_base = base;
+    spin_unlock_irqrestore(&sched_lock, flags);
+}
+void sched_set_current_fs_base(uint64_t base) {
+    int cpu = smp_current_cpu();
+    if (cpu < 0 || cpu >= MAX_CPUS) return;
+    int tid = cpu_current_task[cpu];
+    if (tid >= 0 && tid < MAX_TASKS) tasks[tid].fs_base = base;
+    gdt_set_fs_base(base);
+}
+uint64_t sched_get_current_fs_base(void) {
+    int cpu = smp_current_cpu();
+    if (cpu < 0 || cpu >= MAX_CPUS) return 0;
+    int tid = cpu_current_task[cpu];
+    if (tid >= 0 && tid < MAX_TASKS) return tasks[tid].fs_base;
+    return 0;
 }

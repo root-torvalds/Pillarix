@@ -1,0 +1,16 @@
+# Добавь в корневой Makefile проекта Pillarix:
+MUSL_PREFIX ?= /opt/pillarix-musl
+MUSL_CC     = $(MUSL_PREFIX)/bin/x86_64-linux-musl-gcc
+MUSL_CXX    = $(MUSL_PREFIX)/bin/x86_64-linux-musl-g++
+
+# Вариант 1: -static-pie (ET_DYN, рекомендуется — несколько процессов не конфликтуют по VA)
+MUSL_CXXFLAGS = -std=c++20 -O2 -static-pie -fPIE -pthread
+MUSL_LDFLAGS  = -static-pie -pthread
+
+# Вариант 2: -static (ET_EXEC, фиксированный адрес 0x400000)
+# MUSL_CXXFLAGS = -std=c++20 -O2 -static -pthread
+# MUSL_LDFLAGS  = -static -pthread
+
+cpp-test: | build_dir
+	$(MUSL_CXX) $(MUSL_CXXFLAGS) user/test_cpp_runtime.cpp $(MUSL_LDFLAGS) -o build/test_cpp.elf
+	./utils/put_plx disk.img build/test_cpp.elf /test_cpp

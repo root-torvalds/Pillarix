@@ -1,6 +1,7 @@
 #include "../efi.h"
 
 void __attribute__((ms_abi)) kernel_main(BootInfo* info);
+void init_heap(void* free_ram_start, unsigned long free_ram_size);
 typedef void (__attribute__((ms_abi)) *kernel_entry_t)(BootInfo*);
 
 static const EFI_GUID gop_guid = {0x9042a9de, 0x23dc, 0x4a38, {0x96, 0xfb, 0x7a, 0xde, 0xd0, 0x80, 0x51, 0x6a}};
@@ -28,7 +29,7 @@ EFIAPI EFI_GRAPHICS_OUTPUT_PROTOCOL* init_gop(EFI_SYSTEM_TABLE *SystemTable) {
                         break;
                     }
                 }
-                }
+            }
         }
     }
 
@@ -38,8 +39,8 @@ EFIAPI EFI_GRAPHICS_OUTPUT_PROTOCOL* init_gop(EFI_SYSTEM_TABLE *SystemTable) {
                 if (gop->Mode->FrameBufferBase != 0 && gop->Mode->Info &&
                     (gop->Mode->Info->PixelFormat == 0 || gop->Mode->Info->PixelFormat == 1)) {
                     best_mode = i;
-                break;
-                    }
+                    break;
+                }
             }
         }
     }
@@ -62,6 +63,16 @@ EFIAPI long long efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
     long long status = bs->AllocatePages(0, 4, 2025, &v_buffer_addr);
     if (status != 0) {
         while(1) { __asm__ __volatile__("hlt"); }
+    }
+
+    // Выделяем кучу ядра через UEFI (от 128 МБ вниз до 16 МБ)
+    unsigned long long heap_addr = 0;
+    unsigned long heap_pages = 32768; // 128 МБ
+    while (heap_pages >= 4096) {
+        if (bs->AllocatePages(0, 2, heap_pages, &heap_addr) == 0 && heap_addr != 0) {
+            break;
+        }
+        heap_pages >>= 1;
     }
 
     BootInfo info;
@@ -93,6 +104,10 @@ EFIAPI long long efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
     if (status != 0) {
         bs->GetMemoryMap(&map_size, (void*)map_buffer, &map_key, &desc_size, &desc_ver);
         bs->ExitBootServices(ImageHandle, map_key);
+    }
+
+    if (heap_addr != 0) {
+        init_heap((void*)heap_addr, heap_pages * 4096UL);
     }
 
     kernel_entry_t start_kernel = (kernel_entry_t)kernel_main;

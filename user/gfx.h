@@ -3,6 +3,7 @@
 #include <stddef.h>
 #define PX_USER_GFX
 #include "px.h"
+#include "ttf.h"
 
 #define FONT_MAGIC 0x544E4F46u
 
@@ -34,24 +35,82 @@ static const FontHeader* font_hdr = 0;
 static const GlyphMetrics* font_metrics = 0;
 static const uint8_t* font_bitmaps = 0;
 
+static uint8_t gfx_local_font_buf[65536];
+static uint8_t gfx_ttf_raw[262144];
+static TtfFont gfx_ttf_font;
+static TtfContext gfx_ttf_ctx;
+
+static inline void font_build_from_ttf(uint8_t* dst, uint32_t dst_cap) {
+    int n = fs_read("/system/font.ttf", gfx_ttf_raw, sizeof(gfx_ttf_raw));
+    if (n <= 0 || ttf_init(&gfx_ttf_font, gfx_ttf_raw, (uint32_t)n) != 0) return;
+
+    ttf_ctx_init(&gfx_ttf_ctx);
+    FontHeader* hdr = (FontHeader*)dst;
+    GlyphMetrics* gm = (GlyphMetrics*)(dst + sizeof(FontHeader));
+    uint32_t bmp_base = (uint32_t)(sizeof(FontHeader) + 256u * sizeof(GlyphMetrics));
+    uint8_t* bmps = dst + bmp_base;
+    uint32_t bmp_off = 0;
+    uint32_t max_bmp = (dst_cap > bmp_base) ? (dst_cap - bmp_base) : 0;
+
+    for (uint32_t c = 0; c < 256; c++) {
+        gm[c].width = 0;
+        gm[c].rows = 0;
+        gm[c].bitmap_left = 0;
+        gm[c].bitmap_top = 0;
+        gm[c].advance_x = (c >= 32 && c < 127) ? 8 : 0;
+        gm[c].pixel_offset = 0;
+
+        if (c < 32 || c > 126) continue;
+        const TtfGlyph* g = ttf_get_glyph(&gfx_ttf_font, &gfx_ttf_ctx, c, 16);
+        if (!g) continue;
+        gm[c].advance_x = g->advance;
+        if (g->width <= 0 || g->height <= 0) continue;
+
+        uint32_t sz = (uint32_t)g->width * (uint32_t)g->height;
+        if (bmp_off + sz > max_bmp) continue;
+
+        gm[c].width = g->width;
+        gm[c].rows = g->height;
+        gm[c].bitmap_left = g->bearing_x;
+        gm[c].bitmap_top = g->bearing_y;
+        gm[c].pixel_offset = bmp_off;
+
+        const uint8_t* src = gfx_ttf_ctx.atlas + g->atlas_off;
+        for (uint32_t i = 0; i < sz; i++) bmps[bmp_off + i] = src[i];
+        bmp_off += sz;
+    }
+
+    hdr->magic = FONT_MAGIC;
+    hdr->glyph_count = 256;
+    hdr->bitmap_size = bmp_off;
+    hdr->reserved = 16;
+}
+
 static inline void font_init_shm(void) {
     if (font_hdr && font_hdr->magic == FONT_MAGIC) return;
 
     void* shm = sys_shm_map(0);
     if (!shm) {
         int id = sys_shm_alloc(65536);
-        if (id < 0) return;
-        shm = sys_shm_map(id);
-        if (!shm) return;
+        if (id >= 0) shm = sys_shm_map(id);
+    }
+
+    /* Если слот 0 занят DE IPC ("PXIP"), используем локальный буфер процесса */
+    if (!shm || *(const uint32_t*)shm == 0x50584950u) {
+        shm = gfx_local_font_buf;
     }
 
     FontHeader* hdr = (FontHeader*)shm;
     if (hdr->magic != FONT_MAGIC) {
         static uint8_t tmp[24576];
         int n = fs_read("/system/font.bin", tmp, sizeof(tmp));
-        if (n < (int)sizeof(FontHeader)) return;
-        uint8_t* dst = (uint8_t*)shm;
-        for (int i = 0; i < n; i++) dst[i] = tmp[i];
+        if (n >= (int)sizeof(FontHeader)) {
+            uint8_t* dst = (uint8_t*)shm;
+            for (int i = 0; i < n; i++) dst[i] = tmp[i];
+        }
+        if (hdr->magic != FONT_MAGIC) {
+            font_build_from_ttf((uint8_t*)shm, 65536);
+        }
         if (hdr->magic != FONT_MAGIC) return;
     }
 
@@ -235,48 +294,28 @@ static const int32_t gfx_sin_table_90[91] = {
 static inline int32_t gfx_isin16(int angle16) {
     angle16 %= 5760;
     if (angle16 < 0) angle16 += 5760;
-
     int sign = 1;
-    if (angle16 >= 2880) {
-        angle16 -= 2880;
-        sign = -1;
-    }
-    if (angle16 > 1440) {
-        angle16 = 2880 - angle16;
-    }
-
-    int deg = angle16 >> 4;
-    int frac = angle16 & 15;
+    if (angle16 >= 2880) { angle16 -= 2880; sign = -1; }
+    if (angle16 > 1440) angle16 = 2880 - angle16;
+    int deg = angle16 >> 4, frac = angle16 & 15;
     if (deg >= 90) return sign * 65536;
-
-    int32_t v0 = gfx_sin_table_90[deg];
-    int32_t v1 = gfx_sin_table_90[deg + 1];
+    int32_t v0 = gfx_sin_table_90[deg], v1 = gfx_sin_table_90[deg + 1];
     return sign * (v0 + (((v1 - v0) * frac) >> 4));
 }
 
-static inline int32_t gfx_icos16(int angle16) {
-    return gfx_isin16(angle16 + 1440);
-}
+static inline int32_t gfx_icos16(int angle16) { return gfx_isin16(angle16 + 1440); }
 
 static inline int gfx_iatan2_16(int64_t dx, int64_t dy_screen) {
     int64_t dy = -dy_screen;
     if (dx == 0 && dy == 0) return 0;
-
-    int64_t ax = dx < 0 ? -dx : dx;
-    int64_t ay = dy < 0 ? -dy : dy;
-    int64_t min_v = ax < ay ? ax : ay;
-    int64_t max_v = ax > ay ? ax : ay;
-
-    int64_t t = (min_v << 16) / max_v;
-    int64_t t2 = (t * t) >> 16;
-    int64_t one_m_t2 = 65536 - t2;
+    int64_t ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
+    int64_t min_v = ax < ay ? ax : ay, max_v = ax > ay ? ax : ay;
+    int64_t t = (min_v << 16) / max_v, t2 = (t * t) >> 16, one_m_t2 = 65536 - t2;
     int64_t coeff = 720 + ((163 * one_m_t2) >> 16) - ((43 * ((one_m_t2 * one_m_t2) >> 16)) >> 16);
     int angle = (int)((t * coeff) >> 16);
-
     if (ay > ax) angle = 1440 - angle;
-    if (dx < 0)  angle = 2880 - angle;
-    if (dy < 0)  angle = 5760 - angle;
-
+    if (dx < 0) angle = 2880 - angle;
+    if (dy < 0) angle = 5760 - angle;
     angle %= 5760;
     return angle < 0 ? angle + 5760 : angle;
 }
@@ -284,16 +323,8 @@ static inline int gfx_iatan2_16(int64_t dx, int64_t dy_screen) {
 static inline int gfx_angle_in_span(int ang, int start, int span) {
     if (span >= 5760 || span <= -5760) return 1;
     if (span == 0) return 0;
-
-    if (span > 0) {
-        int diff = (ang - start) % 5760;
-        if (diff < 0) diff += 5760;
-        return diff <= span;
-    } else {
-        int diff = (start - ang) % 5760;
-        if (diff < 0) diff += 5760;
-        return diff <= -span;
-    }
+    if (span > 0) { int diff = (ang - start) % 5760; if (diff < 0) diff += 5760; return diff <= span; }
+    int diff = (start - ang) % 5760; if (diff < 0) diff += 5760; return diff <= -span;
 }
 
 static inline void drawRoundedRect(int x, int y, int width, int height,
@@ -313,7 +344,6 @@ static inline void drawRoundedRect(int x, int y, int width, int height,
         drawRect((uint32_t)(x + width - 1), (uint32_t)y, 1, (uint32_t)height, r, g, b, a);
         return;
     }
-
     if (width - 2 * rx > 0) {
         drawRect((uint32_t)(x + rx), (uint32_t)y, (uint32_t)(width - 2 * rx), 1, r, g, b, a);
         drawRect((uint32_t)(x + rx), (uint32_t)(y + height - 1), (uint32_t)(width - 2 * rx), 1, r, g, b, a);
@@ -322,26 +352,19 @@ static inline void drawRoundedRect(int x, int y, int width, int height,
         drawRect((uint32_t)x, (uint32_t)(y + ry), 1, (uint32_t)(height - 2 * ry), r, g, b, a);
         drawRect((uint32_t)(x + width - 1), (uint32_t)(y + ry), 1, (uint32_t)(height - 2 * ry), r, g, b, a);
     }
-
-    int64_t rx2 = (int64_t)(2 * rx) * (2 * rx);
-    int64_t ry2 = (int64_t)(2 * ry) * (2 * ry);
-    int64_t target = rx2 * ry2;
+    int64_t rx2 = (int64_t)(2 * rx) * (2 * rx), ry2 = (int64_t)(2 * ry) * (2 * ry), target = rx2 * ry2;
     int64_t norm = 2 * (int64_t)(2 * rx) * (int64_t)(2 * ry) * (int64_t)gfx_isqrt64((uint64_t)(rx2 + ry2));
     if (norm == 0) norm = 1;
     int64_t cxs[2] = { 2 * (x + rx) - 1, 2 * (x + width - rx) - 1 };
     int64_t cys[2] = { 2 * (y + ry) - 1, 2 * (y + height - ry) - 1 };
-
     for (int cyi = 0; cyi < 2; cyi++) {
-        int ys = (cyi == 0) ? (y - 1) : (y + height - ry);
-        int ye = (cyi == 0) ? (y + ry - 1) : (y + height);
+        int ys = (cyi == 0) ? (y - 1) : (y + height - ry), ye = (cyi == 0) ? (y + ry - 1) : (y + height);
         for (int cxi = 0; cxi < 2; cxi++) {
-            int xs = (cxi == 0) ? (x - 1) : (x + width - rx);
-            int xe = (cxi == 0) ? (x + rx - 1) : (x + width);
+            int xs = (cxi == 0) ? (x - 1) : (x + width - rx), xe = (cxi == 0) ? (x + rx - 1) : (x + width);
             for (int py = ys; py <= ye; py++) {
                 int64_t dy = 2 * py - cys[cyi], dy2 = dy * dy * rx2;
                 for (int px = xs; px <= xe; px++) {
-                    int64_t dx = 2 * px - cxs[cxi];
-                    int64_t diff = dx * dx * ry2 + dy2 - target;
+                    int64_t dx = 2 * px - cxs[cxi], diff = dx * dx * ry2 + dy2 - target;
                     if (diff < 0) diff = -diff;
                     int64_t dist = (diff * 256) / norm;
                     if (dist < 256) {
@@ -365,27 +388,20 @@ static inline void fillRoundedRect(int x, int y, int width, int height,
     if (rx > width / 2) rx = width / 2;
     if (ry > height / 2) ry = height / 2;
     if (rx == 0 || ry == 0) { drawRect((uint32_t)x, (uint32_t)y, (uint32_t)width, (uint32_t)height, r, g, b, a); return; }
-
     if (height - 2 * ry > 0) drawRect((uint32_t)x, (uint32_t)(y + ry), (uint32_t)width, (uint32_t)(height - 2 * ry), r, g, b, a);
     if (width - 2 * rx > 0) {
         drawRect((uint32_t)(x + rx), (uint32_t)y, (uint32_t)(width - 2 * rx), (uint32_t)ry, r, g, b, a);
         drawRect((uint32_t)(x + rx), (uint32_t)(y + height - ry), (uint32_t)(width - 2 * rx), (uint32_t)ry, r, g, b, a);
     }
-
-    int64_t rx2 = (int64_t)(2 * rx) * (2 * rx);
-    int64_t ry2 = (int64_t)(2 * ry) * (2 * ry);
-    int64_t target = rx2 * ry2;
+    int64_t rx2 = (int64_t)(2 * rx) * (2 * rx), ry2 = (int64_t)(2 * ry) * (2 * ry), target = rx2 * ry2;
     int64_t norm = 2 * (int64_t)(2 * rx) * (int64_t)(2 * ry) * (int64_t)gfx_isqrt64((uint64_t)(rx2 + ry2));
     if (norm == 0) norm = 1;
     int64_t cxs[2] = { 2 * (x + rx) - 1, 2 * (x + width - rx) - 1 };
     int64_t cys[2] = { 2 * (y + ry) - 1, 2 * (y + height - ry) - 1 };
-
     for (int cyi = 0; cyi < 2; cyi++) {
-        int ys = (cyi == 0) ? (y - 1) : (y + height - ry);
-        int ye = (cyi == 0) ? (y + ry - 1) : (y + height);
+        int ys = (cyi == 0) ? (y - 1) : (y + height - ry), ye = (cyi == 0) ? (y + ry - 1) : (y + height);
         for (int cxi = 0; cxi < 2; cxi++) {
-            int xs = (cxi == 0) ? (x - 1) : (x + width - rx);
-            int xe = (cxi == 0) ? (x + rx - 1) : (x + width);
+            int xs = (cxi == 0) ? (x - 1) : (x + width - rx), xe = (cxi == 0) ? (x + rx - 1) : (x + width);
             for (int py = ys; py <= ye; py++) {
                 int64_t dy = 2 * py - cys[cyi], dy2 = dy * dy * rx2;
                 for (int px = xs; px <= xe; px++) {
@@ -406,27 +422,19 @@ static inline void drawArc(int x, int y, int width, int height,
                            int startAngle, int spanAngle,
                            uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
     if (width <= 0 || height <= 0 || spanAngle == 0 || a == 0) return;
-
-    int64_t rx = width, ry = height;
-    int64_t cx = 2 * x + width - 1, cy = 2 * y + height - 1;
-    int64_t rx2 = rx * rx, ry2 = ry * ry;
-    int64_t target = rx2 * ry2;
+    int64_t rx = width, ry = height, cx = 2 * x + width - 1, cy = 2 * y + height - 1;
+    int64_t rx2 = rx * rx, ry2 = ry * ry, target = rx2 * ry2;
     int64_t norm = 2 * rx * ry * (int64_t)gfx_isqrt64((uint64_t)(rx2 + ry2));
     if (norm == 0) norm = 1;
-
     for (int py = y - 1; py <= y + height; py++) {
         int64_t dy = 2 * py - cy, dy2 = dy * dy * rx2;
         for (int px = x - 1; px <= x + width; px++) {
-            int64_t dx = 2 * px - cx;
-            int64_t diff = dx * dx * ry2 + dy2 - target;
+            int64_t dx = 2 * px - cx, diff = dx * dx * ry2 + dy2 - target;
             if (diff < 0) diff = -diff;
             int64_t dist = (diff * 256) / norm;
-            if (dist < 256) {
-                int ang = gfx_iatan2_16(dx, dy);
-                if (gfx_angle_in_span(ang, startAngle, spanAngle)) {
-                    uint8_t al = (uint8_t)(((256 - dist) * a) / 256);
-                    if (al > 0) drawPoint((uint32_t)px, (uint32_t)py, r, g, b, al);
-                }
+            if (dist < 256 && gfx_angle_in_span(gfx_iatan2_16(dx, dy), startAngle, spanAngle)) {
+                uint8_t al = (uint8_t)(((256 - dist) * a) / 256);
+                if (al > 0) drawPoint((uint32_t)px, (uint32_t)py, r, g, b, al);
             }
         }
     }
@@ -436,43 +444,25 @@ static inline void drawPie(int x, int y, int width, int height,
                            int startAngle, int spanAngle,
                            uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
     if (width <= 0 || height <= 0 || spanAngle == 0 || a == 0) return;
-
-    int64_t rx = width, ry = height;
-    int64_t cx = 2 * x + width - 1, cy = 2 * y + height - 1;
-    int64_t rx2 = rx * rx, ry2 = ry * ry;
-    int64_t target = rx2 * ry2;
+    int64_t rx = width, ry = height, cx = 2 * x + width - 1, cy = 2 * y + height - 1;
+    int64_t rx2 = rx * rx, ry2 = ry * ry, target = rx2 * ry2;
     int64_t norm = 2 * rx * ry * (int64_t)gfx_isqrt64((uint64_t)(rx2 + ry2));
     if (norm == 0) norm = 1;
-
     for (int py = y - 1; py <= y + height; py++) {
         int64_t dy = 2 * py - cy, dy2 = dy * dy * rx2;
         for (int px = x - 1; px <= x + width; px++) {
-            int64_t dx = 2 * px - cx;
-            int64_t val = dx * dx * ry2 + dy2;
-            if (val <= target + norm) {
-                int ang = gfx_iatan2_16(dx, dy);
-                if (gfx_angle_in_span(ang, startAngle, spanAngle)) {
-                    uint8_t al = a;
-                    if (val > target) {
-                        int64_t dist = ((val - target) * 256) / norm;
-                        al = (uint8_t)(((256 - dist) * a) / 256);
-                    }
-                    if (al > 0) drawPoint((uint32_t)px, (uint32_t)py, r, g, b, al);
-                }
+            int64_t dx = 2 * px - cx, val = dx * dx * ry2 + dy2;
+            if (val <= target + norm && gfx_angle_in_span(gfx_iatan2_16(dx, dy), startAngle, spanAngle)) {
+                uint8_t al = a;
+                if (val > target) al = (uint8_t)(((256 - ((val - target) * 256) / norm) * a) / 256);
+                if (al > 0) drawPoint((uint32_t)px, (uint32_t)py, r, g, b, al);
             }
         }
     }
-
     if (spanAngle < 5760 && spanAngle > -5760) {
-        int endAngle = startAngle + spanAngle;
-        int x0 = (int)(cx >> 1);
-        int y0 = (int)(cy >> 1);
-        int x1 = x0 + (int)(((int64_t)(width / 2) * gfx_icos16(startAngle)) >> 16);
-        int y1 = y0 - (int)(((int64_t)(height / 2) * gfx_isin16(startAngle)) >> 16);
-        int x2 = x0 + (int)(((int64_t)(width / 2) * gfx_icos16(endAngle)) >> 16);
-        int y2 = y0 - (int)(((int64_t)(height / 2) * gfx_isin16(endAngle)) >> 16);
-        drawLine(x0, y0, x1, y1, r, g, b, a);
-        drawLine(x0, y0, x2, y2, r, g, b, a);
+        int endAngle = startAngle + spanAngle, x0 = (int)(cx >> 1), y0 = (int)(cy >> 1);
+        drawLine(x0, y0, x0 + (int)(((int64_t)(width / 2) * gfx_icos16(startAngle)) >> 16), y0 - (int)(((int64_t)(height / 2) * gfx_isin16(startAngle)) >> 16), r, g, b, a);
+        drawLine(x0, y0, x0 + (int)(((int64_t)(width / 2) * gfx_icos16(endAngle)) >> 16), y0 - (int)(((int64_t)(height / 2) * gfx_isin16(endAngle)) >> 16), r, g, b, a);
     }
 }
 
@@ -480,48 +470,30 @@ static inline void drawChord(int x, int y, int width, int height,
                              int startAngle, int spanAngle,
                              uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
     if (width <= 0 || height <= 0 || spanAngle == 0 || a == 0) return;
-
-    int64_t rx = width, ry = height;
-    int64_t cx = 2 * x + width - 1, cy = 2 * y + height - 1;
-    int64_t rx2 = rx * rx, ry2 = ry * ry;
-    int64_t target = rx2 * ry2;
+    int64_t rx = width, ry = height, cx = 2 * x + width - 1, cy = 2 * y + height - 1;
+    int64_t rx2 = rx * rx, ry2 = ry * ry, target = rx2 * ry2;
     int64_t norm = 2 * rx * ry * (int64_t)gfx_isqrt64((uint64_t)(rx2 + ry2));
     if (norm == 0) norm = 1;
-
     int endAngle = startAngle + spanAngle;
-    int64_t px1 = cx + (((int64_t)width * gfx_icos16(startAngle)) >> 16);
-    int64_t py1 = cy - (((int64_t)height * gfx_isin16(startAngle)) >> 16);
-    int64_t px2 = cx + (((int64_t)width * gfx_icos16(endAngle)) >> 16);
-    int64_t py2 = cy - (((int64_t)height * gfx_isin16(endAngle)) >> 16);
-
-    int64_t ldx = px2 - px1;
-    int64_t ldy = py2 - py1;
-    int64_t line_len = (int64_t)gfx_isqrt64((uint64_t)(ldx * ldx + ldy * ldy));
+    int64_t px1 = cx + (((int64_t)width * gfx_icos16(startAngle)) >> 16), py1 = cy - (((int64_t)height * gfx_isin16(startAngle)) >> 16);
+    int64_t px2 = cx + (((int64_t)width * gfx_icos16(endAngle)) >> 16), py2 = cy - (((int64_t)height * gfx_isin16(endAngle)) >> 16);
+    int64_t ldx = px2 - px1, ldy = py2 - py1, line_len = (int64_t)gfx_isqrt64((uint64_t)(ldx * ldx + ldy * ldy));
     if (line_len == 0) line_len = 1;
-
     int midAngle = startAngle + spanAngle / 2;
-    int64_t mx = cx + (((int64_t)width * gfx_icos16(midAngle)) >> 16);
-    int64_t my = cy - (((int64_t)height * gfx_isin16(midAngle)) >> 16);
-    int64_t mid_cross = ldx * (my - py1) - ldy * (mx - px1);
-    int sign = (mid_cross >= 0) ? 1 : -1;
-
+    int64_t mx = cx + (((int64_t)width * gfx_icos16(midAngle)) >> 16), my = cy - (((int64_t)height * gfx_isin16(midAngle)) >> 16);
+    int sign = (ldx * (my - py1) - ldy * (mx - px1) >= 0) ? 1 : -1;
     for (int py = y - 1; py <= y + height; py++) {
         int64_t dy = 2 * py - cy, dy2 = dy * dy * rx2;
         for (int px = x - 1; px <= x + width; px++) {
-            int64_t dx = 2 * px - cx;
-            int64_t val = dx * dx * ry2 + dy2;
+            int64_t dx = 2 * px - cx, val = dx * dx * ry2 + dy2;
             if (val <= target + norm) {
                 int64_t cross = sign * (ldx * (2 * py - py1) - ldy * (2 * px - px1));
                 if (cross >= -2 * line_len) {
                     uint8_t al = a;
-                    if (val > target) {
-                        int64_t dist = ((val - target) * 256) / norm;
-                        al = (uint8_t)(((256 - dist) * al) / 256);
-                    }
+                    if (val > target) al = (uint8_t)(((256 - ((val - target) * 256) / norm) * al) / 256);
                     if (cross < 0) {
                         int64_t ldist = (-cross * 256) / (2 * line_len);
-                        if (ldist >= 256) al = 0;
-                        else al = (uint8_t)(((256 - ldist) * al) / 256);
+                        al = (ldist >= 256) ? 0 : (uint8_t)(((256 - ldist) * al) / 256);
                     }
                     if (al > 0) drawPoint((uint32_t)px, (uint32_t)py, r, g, b, al);
                 }

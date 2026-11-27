@@ -102,9 +102,12 @@ static inline int sys_cores(PxCpuInfo* out, uint64_t max) { return (int)syscall3
 static inline void sys_reboot(void) { syscall3(30, 0, 0, 0); }
 static inline void sys_shutdown(void) { syscall3(31, 0, 0, 0); }
 static inline void sys_out_begin(int x, int y) { syscall3(3, 1, (uint64_t)x, (uint64_t)y); }
+static inline int sys_out_capture(uint64_t op, void* buf, uint64_t len) { return (int)syscall3(38, op, (uint64_t)buf, len); }
+static inline int sys_out_read(char* buf, uint64_t max) { return (int)syscall3(38, 2, (uint64_t)buf, max); }
 static inline int fs_remove(const char* p) { return (int)syscall3(32, (uint64_t)p, 0, 0); }
 static inline uint32_t* sys_map_fb(void) { return (uint32_t*)syscall3(33, 0, 0, 0); }
 static inline void sys_fb_flush(void) { syscall3(34, 0, 0, 0); }
+static inline void sys_fb_flush_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h) { syscall3(39, ((uint64_t)x << 32) | y, ((uint64_t)w << 32) | h, 0); }
 static inline int sys_shm_alloc(uint64_t size) { return (int)syscall3(35, size, 0, 0); }
 static inline void* sys_shm_map(int id) { return (void*)syscall3(36, (uint64_t)id, 0, 0); }
 

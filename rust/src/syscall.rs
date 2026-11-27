@@ -9,7 +9,7 @@ use crate::ext4::types::Ext4DirItem;
 use crate::ffi::{
     drawArc, drawChord, drawEllipse, drawLine, drawPie, drawRect, drawRoundedRect, fillEllipse,
     fillRoundedRect, fillScreen, kbd_head, kbd_lock, kbd_ring_buffer, kbd_tail, kbd_wait_char,
-    measure_text, mouse_buttons, mouse_click_event, mouse_x, mouse_y, printf, px_spawn,
+    free, malloc, measure_text, mouse_buttons, mouse_click_event, mouse_x, mouse_y, printf, px_spawn,
     px_spawn_args, px_wait, sched_get_cpu_task_count, sched_get_cpu_ticks, sched_get_total_ticks,
     sched_snapshot_tasks, sched_yield, smp_cpu_count, rs_spin_lock_irqsave, rs_spin_unlock_irqrestore,
     swapBuffers, sys_reset, sys_shutdown, user_ptr_ok, virtual_framebuffer, vm_map_user,
@@ -55,6 +55,8 @@ pub mod num {
     pub const SYS_SHM_ALLOC: u64 = 35;
     pub const SYS_SHM_MAP: u64 = 36;
     pub const SYS_OUT_BEGIN: u64 = 37;
+    pub const SYS_OUT_CAPTURE: u64 = 38;
+    pub const SYS_FB_FLUSH_RECT: u64 = 39;
 }
 
 const MAX_TASKS: u64 = 32;
@@ -62,8 +64,8 @@ const TASK_INFO_SIZE: u64 = 96; // sizeof(task_info_t) из sched.h
 
 const OUT_LINE_H: i32 = 20;
 const KBD_BUFFER_SIZE: i32 = 256;
-const SHM_SLOTS: usize = 8;
-const SHM_SIZE: usize = 512 * 1024;
+const SHM_SLOTS: usize = 16;
+const SHM_MAX_SIZE: usize = 16 * 1024 * 1024;
 
 #[repr(C, packed)]
 #[derive(Copy, Clone)]
@@ -137,11 +139,55 @@ struct PxCpuInfo {
     ticks: u64,
 }
 
+struct CaptureState {
+    enabled: bool,
+    len: usize,
+    buf: [u8; 32768],
+}
+
+static CAPTURE_LOCK: IrqSpinlock<CaptureState> = IrqSpinlock::new(CaptureState {
+    enabled: false,
+    len: 0,
+    buf: [0; 32768],
+});
+
+struct TtyInState {
+    head: usize,
+    tail: usize,
+    buf: [u8; 256],
+}
+
+static TTY_IN_LOCK: IrqSpinlock<TtyInState> = IrqSpinlock::new(TtyInState {
+    head: 0,
+    tail: 0,
+    buf: [0; 256],
+});
+
+pub(crate) fn tty_capture_active() -> bool {
+    CAPTURE_LOCK.lock().enabled
+}
+
+pub(crate) fn tty_in_read_byte() -> Option<u8> {
+    let mut tty = TTY_IN_LOCK.lock();
+    if tty.head == tty.tail {
+        return None;
+    }
+    let b = tty.buf[tty.tail];
+    tty.tail = (tty.tail + 1) % tty.buf.len();
+    Some(b)
+}
+
 struct OutState {
     x0: i32,
     y0: i32,
     cx: i32,
     line: i32,
+    fg: (u8, u8, u8),
+    bg: (u8, u8, u8),
+    invert: bool,
+    esc_state: u8,
+    esc_len: usize,
+    esc_buf: [u8; 32],
 }
 
 static OUT_LOCK: IrqSpinlock<OutState> = IrqSpinlock::new(OutState {
@@ -149,17 +195,28 @@ static OUT_LOCK: IrqSpinlock<OutState> = IrqSpinlock::new(OutState {
     y0: 40,
     cx: 15,
     line: 0,
+    fg: (255, 255, 255),
+    bg: (0, 0, 0),
+    invert: false,
+    esc_state: 0,
+    esc_len: 0,
+    esc_buf: [0; 32],
 });
 
-#[repr(C, align(4096))]
+#[derive(Copy, Clone)]
+struct ShmSlot {
+    used: bool,
+    raw_ptr: usize,
+    aligned_ptr: usize,
+    size: usize,
+}
+
 struct ShmPool {
-    slots: [[u8; SHM_SIZE]; SHM_SLOTS],
-    used: [bool; SHM_SLOTS],
+    slots: [ShmSlot; SHM_SLOTS],
 }
 
 static SHM_LOCK: IrqSpinlock<ShmPool> = IrqSpinlock::new(ShmPool {
-    slots: [[0; SHM_SIZE]; SHM_SLOTS],
-    used: [false; SHM_SLOTS],
+    slots: [ShmSlot { used: false, raw_ptr: 0, aligned_ptr: 0, size: 0 }; SHM_SLOTS],
 });
 
 // ---------------------------------------------------------------------------
@@ -254,24 +311,128 @@ fn copy_user_cstr_truncate(uptr: u64, dst: &mut [u8]) -> usize {
 // Внутренние хелперы вывода
 // ---------------------------------------------------------------------------
 
+fn ansi_color(idx: u8, bright: bool) -> (u8, u8, u8) {
+    match (idx, bright) {
+        (0, false) => (0, 0, 0),
+        (1, false) => (205, 58, 68),
+        (2, false) => (46, 204, 113),
+        (3, false) => (235, 185, 65),
+        (4, false) => (61, 148, 235),
+        (5, false) => (185, 105, 225),
+        (6, false) => (72, 200, 210),
+        (7, false) => (230, 234, 240),
+        (0, true)  => (120, 130, 145),
+        (1, true)  => (255, 95, 105),
+        (2, true)  => (80, 250, 123),
+        (3, true)  => (255, 220, 100),
+        (4, true)  => (100, 190, 255),
+        (5, true)  => (220, 145, 255),
+        (6, true)  => (115, 235, 245),
+        _          => (255, 255, 255),
+    }
+}
+
 fn out_flush(out: &mut OutState, seg: &mut [u8; 96], k: &mut usize) {
     if *k == 0 {
         return;
     }
     seg[*k] = 0;
-    unsafe {
-        printf(
-            seg.as_ptr(),
-            out.cx,
-            out.y0 + out.line * OUT_LINE_H,
-            255,
-            255,
-            255,
-            255,
-        );
-        out.cx += measure_text(seg.as_ptr()) as i32;
+    let (fg, bg) = if out.invert { (out.bg, out.fg) } else { (out.fg, out.bg) };
+    let py = out.y0 + out.line * OUT_LINE_H;
+    if py >= 16 && py < 1080 {
+        unsafe {
+            let w = measure_text(seg.as_ptr()) as i32;
+            if w > 0 && out.cx >= 0 && out.cx < 1920 {
+                drawRect(out.cx as u32, (py - 15) as u32, w as u32, OUT_LINE_H as u32, bg.0, bg.1, bg.2, 255);
+            }
+            printf(seg.as_ptr(), out.cx, py, fg.0, fg.1, fg.2, 255);
+            out.cx += w;
+        }
     }
     *k = 0;
+}
+
+fn out_handle_csi(out: &mut OutState, cmd: u8) {
+    let mut nums = [0i32; 8];
+    let mut cnt = 0usize;
+    let mut cur = 0i32;
+    let mut has_num = false;
+    let mut i = 0usize;
+    if out.esc_len > 0 && out.esc_buf[0] == b'?' {
+        // Приватные режимы вроде ?25l / ?25h (скрыть/показать курсор) игнорируем
+        return;
+    }
+    while i < out.esc_len {
+        let ch = out.esc_buf[i];
+        if ch >= b'0' && ch <= b'9' {
+            cur = cur * 10 + (ch - b'0') as i32;
+            has_num = true;
+        } else if ch == b';' {
+            if cnt < nums.len() {
+                nums[cnt] = if has_num { cur } else { 0 };
+                cnt += 1;
+            }
+            cur = 0;
+            has_num = false;
+        }
+        i += 1;
+    }
+    if has_num || cnt > 0 {
+        if cnt < nums.len() {
+            nums[cnt] = if has_num { cur } else { 0 };
+            cnt += 1;
+        }
+    }
+
+    match cmd {
+        b'J' => {
+            let mode = if cnt > 0 { nums[0] } else { 0 };
+            if mode == 2 {
+                unsafe { fillScreen(0, 0, 0, 255) };
+                out.cx = out.x0;
+                out.line = 0;
+            }
+        }
+        b'K' => {
+            let py = out.y0 + out.line * OUT_LINE_H;
+            if py >= 16 && py < 1080 && out.cx >= 0 && out.cx < 1920 {
+                let bg = if out.invert { out.fg } else { out.bg };
+                unsafe {
+                    drawRect(out.cx as u32, (py - 15) as u32, (1920 - out.cx) as u32, OUT_LINE_H as u32, bg.0, bg.1, bg.2, 255);
+                }
+            }
+        }
+        b'H' | b'f' => {
+            let row = if cnt >= 1 && nums[0] > 0 { nums[0] } else { 1 };
+            let col = if cnt >= 2 && nums[1] > 0 { nums[1] } else { 1 };
+            let cw = unsafe { measure_text(b"M\0".as_ptr()) as i32 }.max(8);
+            out.line = row - 1;
+            out.cx = out.x0 + (col - 1) * cw;
+        }
+        b'm' => {
+            if cnt == 0 {
+                out.fg = (255, 255, 255);
+                out.bg = (0, 0, 0);
+                out.invert = false;
+                return;
+            }
+            for k in 0..cnt {
+                let p = nums[k];
+                match p {
+                    0 => { out.fg = (255, 255, 255); out.bg = (0, 0, 0); out.invert = false; }
+                    7 => out.invert = true,
+                    27 => out.invert = false,
+                    30..=37 => out.fg = ansi_color((p - 30) as u8, false),
+                    39 => out.fg = (255, 255, 255),
+                    40..=47 => out.bg = ansi_color((p - 40) as u8, false),
+                    49 => out.bg = (0, 0, 0),
+                    90..=97 => out.fg = ansi_color((p - 90) as u8, true),
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 #[no_mangle]
@@ -281,6 +442,11 @@ pub extern "C" fn sys_out_begin(x: i32, y: i32) {
     out.y0 = if y < 24 { 24 } else { y };
     out.cx = x;
     out.line = 0;
+    out.fg = (255, 255, 255);
+    out.bg = (0, 0, 0);
+    out.invert = false;
+    out.esc_state = 0;
+    out.esc_len = 0;
 }
 
 #[no_mangle]
@@ -294,12 +460,50 @@ pub(crate) fn sys_write(s_ptr: u64, n: u64) -> i64 {
         return -1;
     };
     {
+        let mut cap = CAPTURE_LOCK.lock();
+        if cap.enabled {
+            let space = cap.buf.len().saturating_sub(cap.len);
+            let take = bytes.len().min(space);
+            let start = cap.len;
+            cap.buf[start..start + take].copy_from_slice(&bytes[..take]);
+            cap.len += take;
+            return n as i64;
+        }
+    }
+    {
         let mut out = OUT_LOCK.lock();
         let mut seg = [0u8; 96];
         let mut k = 0usize;
 
         for &b in bytes {
-            if b == b'\n' {
+            if out.esc_state == 1 {
+                if b == b'[' {
+                    out.esc_state = 2;
+                    out.esc_len = 0;
+                } else {
+                    out.esc_state = 0;
+                }
+                continue;
+            } else if out.esc_state == 2 {
+                if b >= 0x40 && b <= 0x7E {
+                    out_handle_csi(&mut out, b);
+                    out.esc_state = 0;
+                    out.esc_len = 0;
+                } else if out.esc_len < out.esc_buf.len() {
+                    let idx = out.esc_len;
+                    out.esc_buf[idx] = b;
+                    out.esc_len += 1;
+                }
+                continue;
+            }
+
+            if b == 0x1B {
+                out_flush(&mut out, &mut seg, &mut k);
+                out.esc_state = 1;
+            } else if b == b'\r' {
+                out_flush(&mut out, &mut seg, &mut k);
+                out.cx = out.x0;
+            } else if b == b'\n' {
                 out_flush(&mut out, &mut seg, &mut k);
                 out.cx = out.x0;
                 out.line += 1;
@@ -325,6 +529,11 @@ fn sys_clear() -> i64 {
         out.y0 = 20;
         out.cx = 15;
         out.line = 0;
+        out.fg = (255, 255, 255);
+        out.bg = (0, 0, 0);
+        out.invert = false;
+        out.esc_state = 0;
+        out.esc_len = 0;
     }
     unsafe { swapBuffers(0) };
     0
@@ -654,40 +863,118 @@ pub extern "C" fn syscall_dispatch(num_id: u64, a1: u64, a2: u64, a3: u64) -> i6
             0
         }
         num::SYS_SHM_ALLOC => {
-            if a1 == 0 || a1 > SHM_SIZE as u64 {
+            if a1 == 0 || a1 > SHM_MAX_SIZE as u64 {
                 return -1;
             }
+            let sz = ((a1 as usize) + 4095) & !4095;
+            let raw = unsafe { malloc(sz + 4096) };
+            if raw.is_null() {
+                return -1;
+            }
+            let aligned = ((raw as usize) + 4095) & !4095;
+            unsafe { core::ptr::write_bytes(aligned as *mut u8, 0, sz) };
             let mut shm = SHM_LOCK.lock();
             for i in 0..SHM_SLOTS {
-                if !shm.used[i] {
-                    let ptr = shm.slots[i].as_mut_ptr();
-                    if unsafe { vm_map_user(ptr, SHM_SIZE as u64, 0) } != 0 {
+                if !shm.slots[i].used {
+                    if unsafe { vm_map_user(aligned as *mut u8, sz as u64, 0) } != 0 {
+                        unsafe { free(raw) };
                         return -1;
                     }
-                    shm.used[i] = true;
+                    shm.slots[i] = ShmSlot {
+                        used: true,
+                        raw_ptr: raw as usize,
+                        aligned_ptr: aligned,
+                        size: sz,
+                    };
                     return i as i64;
                 }
             }
+            unsafe { free(raw) };
             -1
         }
         num::SYS_SHM_MAP => {
             if a1 >= SHM_SLOTS as u64 {
                 return 0;
             }
-            let mut shm = SHM_LOCK.lock();
+            let shm = SHM_LOCK.lock();
             let idx = a1 as usize;
-            if !shm.used[idx] {
+            if !shm.slots[idx].used {
                 return 0;
             }
-            let ptr = shm.slots[idx].as_mut_ptr();
-            if unsafe { vm_map_user(ptr, SHM_SIZE as u64, 0) } != 0 {
+            let ptr = shm.slots[idx].aligned_ptr as *mut u8;
+            let sz = shm.slots[idx].size as u64;
+            if unsafe { vm_map_user(ptr, sz, 0) } != 0 {
                 return 0;
             }
             ptr as u64 as i64
         }
+        num::SYS_FB_FLUSH_RECT => {
+            unsafe { swapBuffers(0) };
+            0
+        }
         num::SYS_OUT_BEGIN => {
             sys_out_begin(a1 as i32, a2 as i32);
             0
+        }
+        num::SYS_OUT_CAPTURE => {
+            if a1 == 0 {
+                {
+                    let mut cap = CAPTURE_LOCK.lock();
+                    cap.enabled = false;
+                    cap.len = 0;
+                }
+                let mut tty = TTY_IN_LOCK.lock();
+                tty.head = 0;
+                tty.tail = 0;
+                0
+            } else if a1 == 1 {
+                {
+                    let mut cap = CAPTURE_LOCK.lock();
+                    cap.enabled = true;
+                    cap.len = 0;
+                }
+                let mut tty = TTY_IN_LOCK.lock();
+                tty.head = 0;
+                tty.tail = 0;
+                0
+            } else if a1 == 2 {
+                let Some(out) = user_bytes_slice_mut(a2, a3) else {
+                    return -1;
+                };
+                let mut cap = CAPTURE_LOCK.lock();
+                let take = cap.len.min(out.len());
+                out[..take].copy_from_slice(&cap.buf[..take]);
+                if take < cap.len {
+                    let rem = cap.len - take;
+                    for i in 0..rem {
+                        cap.buf[i] = cap.buf[take + i];
+                    }
+                    cap.len = rem;
+                } else {
+                    cap.len = 0;
+                }
+                take as i64
+            } else if a1 == 3 {
+                let Some(inp) = user_bytes_slice(a2, a3) else {
+                    return -1;
+                };
+                let mut tty = TTY_IN_LOCK.lock();
+                let mut pushed = 0usize;
+                let blen = tty.buf.len();
+                for &b in inp {
+                    let next = (tty.head + 1) % blen;
+                    if next == tty.tail {
+                        break;
+                    }
+                    let h = tty.head;
+                    tty.buf[h] = b;
+                    tty.head = next;
+                    pushed += 1;
+                }
+                pushed as i64
+            } else {
+                -1
+            }
         }
         _ => -1,
     }

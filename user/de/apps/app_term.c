@@ -1,7 +1,5 @@
 #include "app_gfx.h"
 
-PX_ICON("term");
-
 #define TERM_MAX_LINES 26
 #define TERM_LINE_LEN  80
 #define TERM_HIST_MAX  16
@@ -9,7 +7,10 @@ PX_ICON("term");
 #define TERM_MAX_TOKS  16
 #define EDIT_MAX_SZ    16384
 
-static int     term_mode = 0;
+#define VT_ROWS 22
+#define VT_COLS 80
+
+static int     term_mode = 0; /* 0 = shell, 1 = edit, 2 = child PTY */
 static char    term_lines[TERM_MAX_LINES][TERM_LINE_LEN];
 static uint32_t term_colors[TERM_MAX_LINES];
 static int     term_count = 0;
@@ -19,6 +20,7 @@ static char    term_cmd[TERM_CMD_MAX];
 static int     term_len = 0;
 static int     term_cur = 0;
 static int     term_shift = 0;
+static int     term_ctrl = 0;
 
 static char    term_hist[TERM_HIST_MAX][TERM_CMD_MAX];
 static int     term_hist_cnt = 0;
@@ -32,6 +34,22 @@ static int     edit_cur = 0;
 static int     edit_scroll = 0;
 static int     edit_lshift = 0;
 static int     edit_rshift = 0;
+
+/* VT100 / PTY state for running child processes */
+static int      child_tid = -1;
+static char     vt_chars[VT_ROWS][VT_COLS];
+static uint32_t vt_fg[VT_ROWS][VT_COLS];
+static uint32_t vt_bg[VT_ROWS][VT_COLS];
+static int      vt_cx = 0;
+static int      vt_cy = 0;
+static uint32_t vt_cur_fg = 0x00F0F0F0u;
+static uint32_t vt_cur_bg = 0u;
+static int      vt_invert = 0;
+static int      vt_esc_state = 0;
+static char     vt_esc_buf[32];
+static int      vt_esc_len = 0;
+static int      vt_used_ansi = 0;
+static char     cap_buf[2048];
 
 static const char sc_norm[128] = {
     [0x02] = '1',  [0x03] = '2',  [0x04] = '3',  [0x05] = '4',  [0x06] = '5',
@@ -161,6 +179,307 @@ static int spawn_core(const char* p1, const char* p2, const char* p3, const char
     if (tid < 0 && p3) tid = sys_spawn_args(p3, args);
     return tid;
 }
+
+/* ======================================================================
+ * VT100 / ANSI Terminal Emulator for Child Processes
+ * ====================================================================== */
+
+static uint32_t vt_ansi_color(int idx, int bright) {
+    if (!bright) {
+        switch (idx) {
+            case 0: return app_rgb(0, 0, 0);
+            case 1: return app_rgb(205, 58, 68);
+            case 2: return app_rgb(46, 204, 113);
+            case 3: return app_rgb(235, 185, 65);
+            case 4: return app_rgb(61, 148, 235);
+            case 5: return app_rgb(185, 105, 225);
+            case 6: return app_rgb(72, 200, 210);
+            default: return app_rgb(230, 234, 240);
+        }
+    } else {
+        switch (idx) {
+            case 0: return app_rgb(120, 130, 145);
+            case 1: return app_rgb(255, 95, 105);
+            case 2: return app_rgb(80, 250, 123);
+            case 3: return app_rgb(255, 220, 100);
+            case 4: return app_rgb(100, 190, 255);
+            case 5: return app_rgb(220, 145, 255);
+            case 6: return app_rgb(115, 235, 245);
+            default: return app_rgb(255, 255, 255);
+        }
+    }
+}
+
+static void vt_clear_screen(void) {
+    for (int r = 0; r < VT_ROWS; r++) {
+        for (int c = 0; c < VT_COLS; c++) {
+            vt_chars[r][c] = ' ';
+            vt_fg[r][c] = app_rgb(240, 240, 240);
+            vt_bg[r][c] = 0;
+        }
+    }
+}
+
+static void vt_reset(void) {
+    vt_clear_screen();
+    vt_cx = 0;
+    vt_cy = 0;
+    vt_cur_fg = app_rgb(240, 240, 240);
+    vt_cur_bg = 0;
+    vt_invert = 0;
+    vt_esc_state = 0;
+    vt_esc_len = 0;
+    vt_used_ansi = 0;
+}
+
+static void vt_scroll_up(void) {
+    for (int r = 0; r < VT_ROWS - 1; r++) {
+        for (int c = 0; c < VT_COLS; c++) {
+            vt_chars[r][c] = vt_chars[r + 1][c];
+            vt_fg[r][c] = vt_fg[r + 1][c];
+            vt_bg[r][c] = vt_bg[r + 1][c];
+        }
+    }
+    for (int c = 0; c < VT_COLS; c++) {
+        vt_chars[VT_ROWS - 1][c] = ' ';
+        vt_fg[VT_ROWS - 1][c] = app_rgb(240, 240, 240);
+        vt_bg[VT_ROWS - 1][c] = 0;
+    }
+    vt_cy = VT_ROWS - 1;
+}
+
+static void vt_handle_csi(char cmd) {
+    int nums[8];
+    int cnt = 0, cur = 0, has_num = 0;
+    if (vt_esc_len > 0 && vt_esc_buf[0] == '?') {
+        vt_used_ansi = 1;
+        return;
+    }
+    for (int i = 0; i < vt_esc_len; i++) {
+        char ch = vt_esc_buf[i];
+        if (ch >= '0' && ch <= '9') {
+            cur = cur * 10 + (ch - '0');
+            has_num = 1;
+        } else if (ch == ';') {
+            if (cnt < 8) nums[cnt++] = has_num ? cur : 0;
+            cur = 0; has_num = 0;
+        }
+    }
+    if (has_num || cnt > 0) {
+        if (cnt < 8) nums[cnt++] = has_num ? cur : 0;
+    }
+
+    if (cmd == 'J') {
+        int mode = (cnt > 0) ? nums[0] : 0;
+        if (mode == 2) {
+            vt_clear_screen();
+            vt_cx = 0; vt_cy = 0;
+        }
+        vt_used_ansi = 1;
+    } else if (cmd == 'K') {
+        uint32_t bg = vt_invert ? vt_cur_fg : vt_cur_bg;
+        for (int c = vt_cx; c < VT_COLS; c++) {
+            vt_chars[vt_cy][c] = ' ';
+            vt_fg[vt_cy][c] = vt_cur_fg;
+            vt_bg[vt_cy][c] = bg;
+        }
+        vt_used_ansi = 1;
+    } else if (cmd == 'H' || cmd == 'f') {
+        int row = (cnt >= 1 && nums[0] > 0) ? nums[0] : 1;
+        int col = (cnt >= 2 && nums[1] > 0) ? nums[1] : 1;
+        vt_cy = row - 1;
+        vt_cx = col - 1;
+        if (vt_cy < 0) vt_cy = 0;
+        if (vt_cy >= VT_ROWS) vt_cy = VT_ROWS - 1;
+        if (vt_cx < 0) vt_cx = 0;
+        if (vt_cx >= VT_COLS) vt_cx = VT_COLS - 1;
+        vt_used_ansi = 1;
+    } else if (cmd == 'm') {
+        if (cnt == 0) {
+            vt_cur_fg = app_rgb(240, 240, 240);
+            vt_cur_bg = 0;
+            vt_invert = 0;
+            return;
+        }
+        for (int k = 0; k < cnt; k++) {
+            int p = nums[k];
+            if (p == 0) { vt_cur_fg = app_rgb(240, 240, 240); vt_cur_bg = 0; vt_invert = 0; }
+            else if (p == 7) vt_invert = 1;
+            else if (p == 27) vt_invert = 0;
+            else if (p >= 30 && p <= 37) vt_cur_fg = vt_ansi_color(p - 30, 0);
+            else if (p == 39) vt_cur_fg = app_rgb(240, 240, 240);
+            else if (p >= 40 && p <= 47) vt_cur_bg = vt_ansi_color(p - 40, 0);
+            else if (p == 49) vt_cur_bg = 0;
+            else if (p >= 90 && p <= 97) vt_cur_fg = vt_ansi_color(p - 90, 1);
+        }
+    }
+}
+
+static void vt_feed(const char* data, int n) {
+    for (int i = 0; i < n; i++) {
+        uint8_t b = (uint8_t)data[i];
+        if (vt_esc_state == 1) {
+            if (b == '[') { vt_esc_state = 2; vt_esc_len = 0; }
+            else vt_esc_state = 0;
+            continue;
+        } else if (vt_esc_state == 2) {
+            if (b >= 0x40 && b <= 0x7E) {
+                vt_handle_csi((char)b);
+                vt_esc_state = 0; vt_esc_len = 0;
+            } else if (vt_esc_len < 31) {
+                vt_esc_buf[vt_esc_len++] = (char)b;
+            }
+            continue;
+        }
+
+        if (b == 0x1B) {
+            vt_esc_state = 1;
+        } else if (b == '\r') {
+            vt_cx = 0;
+        } else if (b == '\n') {
+            vt_cx = 0;
+            vt_cy++;
+            if (vt_cy >= VT_ROWS) vt_scroll_up();
+        } else if (b == '\b' || b == 127) {
+            if (vt_cx > 0) vt_cx--;
+        } else if (b == '\t') {
+            int next = (vt_cx + 4) & ~3;
+            while (vt_cx < next && vt_cx < VT_COLS) vt_cx++;
+        } else if (b >= 32 && b < 127) {
+            if (vt_cx >= VT_COLS) {
+                vt_cx = 0;
+                vt_cy++;
+                if (vt_cy >= VT_ROWS) vt_scroll_up();
+            }
+            uint32_t fg = vt_invert ? (vt_cur_bg ? vt_cur_bg : app_rgb(0, 0, 0)) : vt_cur_fg;
+            uint32_t bg = vt_invert ? vt_cur_fg : vt_cur_bg;
+            vt_chars[vt_cy][vt_cx] = (char)b;
+            vt_fg[vt_cy][vt_cx] = fg;
+            vt_bg[vt_cy][vt_cx] = bg;
+            vt_cx++;
+        }
+    }
+}
+
+static void render_vt(DeWindowIpc* ipc) {
+    int32_t w = ipc->win_w, h = ipc->win_h;
+    app_begin(ipc);
+    app_fill_rect(ipc, 0, 0, w, h, app_rgb(0, 0, 0));
+
+    for (int r = 0; r < VT_ROWS; r++) {
+        int32_t y = 20 + r * 20;
+        int32_t px = 10;
+        int c = 0;
+        while (c < VT_COLS) {
+            uint32_t fg = vt_fg[r][c];
+            uint32_t bg = vt_bg[r][c];
+            char run[64];
+            int rlen = 0, has_vis = 0;
+            int32_t run_w = 0;
+            while (c < VT_COLS && rlen < 60 && vt_fg[r][c] == fg && vt_bg[r][c] == bg) {
+                char ch = vt_chars[r][c];
+                run[rlen++] = ch;
+                if (ch != ' ') has_vis = 1;
+                run_w += app_char_adv(ch);
+                c++;
+            }
+            run[rlen] = '\0';
+            if (bg != 0) {
+                app_fill_rect(ipc, px, y - 15, run_w, 20, bg);
+            }
+            if (has_vis) {
+                app_draw_text(ipc, run, px, y,
+                              (uint8_t)((fg >> 16) & 0xFF),
+                              (uint8_t)((fg >> 8) & 0xFF),
+                              (uint8_t)(fg & 0xFF));
+            }
+            px += run_w;
+        }
+    }
+
+    int32_t cur_px = 10;
+    for (int c = 0; c < vt_cx && c < VT_COLS; c++) cur_px += app_char_adv(vt_chars[vt_cy][c]);
+    app_fill_rect(ipc, cur_px, 20 + vt_cy * 20 - 14, 2, 18, app_rgb(0, 255, 255));
+    app_commit(ipc);
+}
+
+static void pty_send_scancode(int sc) {
+    if (sc == 0x2A || sc == 0x36) { term_shift = 1; return; }
+    if (sc == 0xAA || sc == 0xB6) { term_shift = 0; return; }
+    if (sc == 0x1D) { term_ctrl = 1; return; }
+    if (sc == 0x9D) { term_ctrl = 0; return; }
+    if (sc & 0x80) return;
+
+    char seq[8];
+    int len = 0;
+    if (sc == 0x01) { seq[0] = 27; len = 1; }
+    else if (sc == 0x1C) { seq[0] = '\r'; len = 1; }
+    else if (sc == 0x0E) { seq[0] = 127; len = 1; }
+    else if (sc == 0x0F) { seq[0] = '\t'; len = 1; }
+    else if (sc == 0x48) { seq[0] = 27; seq[1] = '['; seq[2] = 'A'; len = 3; }
+    else if (sc == 0x50) { seq[0] = 27; seq[1] = '['; seq[2] = 'B'; len = 3; }
+    else if (sc == 0x4D) { seq[0] = 27; seq[1] = '['; seq[2] = 'C'; len = 3; }
+    else if (sc == 0x4B) { seq[0] = 27; seq[1] = '['; seq[2] = 'D'; len = 3; }
+    else if (sc == 0x47) { seq[0] = 27; seq[1] = '['; seq[2] = 'H'; len = 3; }
+    else if (sc == 0x4F) { seq[0] = 27; seq[1] = '['; seq[2] = 'F'; len = 3; }
+    else if (sc == 0x53) { seq[0] = 27; seq[1] = '['; seq[2] = '3'; seq[3] = '~'; len = 4; }
+    else if (sc == 0x49) { seq[0] = 27; seq[1] = '['; seq[2] = '5'; seq[3] = '~'; len = 4; }
+    else if (sc == 0x51) { seq[0] = 27; seq[1] = '['; seq[2] = '6'; seq[3] = '~'; len = 4; }
+    else if (sc < 128) {
+        char c = term_shift ? sc_shft[sc] : sc_norm[sc];
+        if (c != 0) {
+            if (term_ctrl && c >= 'a' && c <= 'z') c = (char)(c - 'a' + 1);
+            else if (term_ctrl && c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 1);
+            seq[0] = c;
+            len = 1;
+        }
+    }
+    if (len > 0) sys_out_capture(3, seq, (uint64_t)len);
+}
+
+static void start_fg_child(int tid) {
+    child_tid = tid;
+    term_mode = 2;
+}
+
+static void finish_fg_child(void) {
+    for (;;) {
+        int n = sys_out_capture(2, cap_buf, sizeof(cap_buf));
+        if (n <= 0) break;
+        vt_feed(cap_buf, n);
+    }
+    uint64_t code = sys_wait(child_tid);
+    sys_out_capture(0, 0, 0);
+
+    if (!vt_used_ansi) {
+        for (int r = 0; r < VT_ROWS; r++) {
+            int last = -1;
+            for (int c = 0; c < VT_COLS; c++) {
+                if (vt_chars[r][c] != ' ') last = c;
+            }
+            if (last >= 0) {
+                char line[TERM_LINE_LEN];
+                int len = (last + 1 < TERM_LINE_LEN) ? (last + 1) : (TERM_LINE_LEN - 1);
+                for (int c = 0; c < len; c++) line[c] = vt_chars[r][c];
+                line[len] = '\0';
+                term_push(line, app_rgb(240, 240, 240));
+            }
+        }
+    }
+    if (code != 0) {
+        char hb[24], row[TERM_LINE_LEN];
+        u64_hex(code, hb);
+        de_strcpy(row, "exit: ", TERM_LINE_LEN);
+        de_strcat(row, hb, TERM_LINE_LEN);
+        term_push(row, app_rgb(255, 255, 0));
+    }
+    child_tid = -1;
+    term_mode = 0;
+}
+
+/* ======================================================================
+ * Built-in Editor & Shell
+ * ====================================================================== */
 
 static void edit_get_lc(int pos, int* out_line, int* out_col) {
     int line = 0, col = 0;
@@ -384,20 +703,21 @@ static void term_exec(char* raw) {
     if (de_strcmp(argv[0], "cc") == 0) {
         if (argc < 2) { term_push("Usage: cc <source.c> [out]", app_rgb(255, 80, 80)); return; }
         char args[256]; build_args(argv, 1, argc, args, sizeof(args));
+        vt_reset();
+        sys_out_capture(1, 0, 0);
         int tid = spawn_core("/apps/core/cc", "/cc.plx", "/cc", args);
-        if (tid < 0) term_push("cc: not found", app_rgb(255, 80, 80));
-        else {
-            uint64_t code = sys_wait(tid);
-            term_push(code == 0 ? "cc: compiled OK" : "cc: error", code == 0 ? app_rgb(0, 255, 100) : app_rgb(255, 80, 80));
-        }
+        if (tid < 0) { sys_out_capture(0, 0, 0); term_push("cc: not found", app_rgb(255, 80, 80)); }
+        else start_fg_child(tid);
         return;
     }
     if (de_strcmp(argv[0], "math") == 0) {
         if (argc < 2) { term_push("Usage: math <expr>", app_rgb(255, 80, 80)); return; }
         char args[256]; build_args(argv, 1, argc, args, sizeof(args));
+        vt_reset();
+        sys_out_capture(1, 0, 0);
         int tid = spawn_core("/apps/core/math", "/math.plx", "/math", args);
-        if (tid < 0) term_push("math: not found", app_rgb(255, 80, 80));
-        else sys_wait(tid);
+        if (tid < 0) { sys_out_capture(0, 0, 0); term_push("math: not found", app_rgb(255, 80, 80)); }
+        else start_fg_child(tid);
         return;
     }
     if (de_strcmp(argv[0], "cores") == 0) {
@@ -430,15 +750,18 @@ static void term_exec(char* raw) {
         char args[256]; args[0] = '\0';
         if (arg_end > 1) build_args(argv, 1, arg_end, args, sizeof(args));
         char res[128]; resolve_path(argv[0] + 2, res, sizeof(res));
-        int tid = sys_spawn_args(res, args[0] ? args : 0);
-        if (tid < 0) { term_push("./: failed to spawn program", app_rgb(255, 80, 80)); return; }
-        if (bg) { term_push("Started in background", app_rgb(0, 255, 100)); return; }
-        uint64_t code = sys_wait(tid);
-        if (code != 0) {
-            char hb[24], row[TERM_LINE_LEN]; u64_hex(code, hb);
-            de_strcpy(row, "exit: ", TERM_LINE_LEN); de_strcat(row, hb, TERM_LINE_LEN);
-            term_push(row, app_rgb(255, 255, 0));
+        if (!bg) {
+            vt_reset();
+            sys_out_capture(1, 0, 0);
         }
+        int tid = sys_spawn_args(res, args[0] ? args : 0);
+        if (tid < 0) {
+            if (!bg) sys_out_capture(0, 0, 0);
+            term_push("./: failed to spawn program", app_rgb(255, 80, 80));
+            return;
+        }
+        if (bg) { term_push("Started in background", app_rgb(0, 255, 100)); return; }
+        start_fg_child(tid);
         return;
     }
 
@@ -447,8 +770,11 @@ static void term_exec(char* raw) {
 
 static void handle_scancode(int sc) {
     if (term_mode == 1) { edit_handle_sc(sc); return; }
+    if (term_mode == 2) { pty_send_scancode(sc); return; }
     if (sc == 0x2A || sc == 0x36) { term_shift = 1; return; }
     if (sc == 0xAA || sc == 0xB6) { term_shift = 0; return; }
+    if (sc == 0x1D) { term_ctrl = 1; return; }
+    if (sc == 0x9D) { term_ctrl = 0; return; }
     if (sc & 0x80) return;
 
     if (sc == 0x4B) { if (term_cur > 0) term_cur--; }
@@ -550,11 +876,35 @@ int main(int argc, char** argv) {
             handle_scancode(ipc->key_scancode);
             dirty = true;
         }
+        if (term_mode == 2 && child_tid >= 0) {
+            int n = sys_out_capture(2, cap_buf, sizeof(cap_buf));
+            if (n > 0) {
+                vt_feed(cap_buf, n);
+                dirty = true;
+            }
+            PxTaskInfo list[32];
+            int cnt = sys_ps(list, 32);
+            int alive = 0;
+            for (int i = 0; i < cnt; i++) {
+                if (list[i].id == child_tid) {
+                    if (list[i].state != 2) alive = 1;
+                    break;
+                }
+            }
+            if (!alive) {
+                finish_fg_child();
+                dirty = true;
+            }
+        }
         if (dirty) {
             if (term_mode == 1) render_edit(ipc);
+            else if (term_mode == 2) render_vt(ipc);
             else render_shell(ipc);
         }
         sys_yield();
+    }
+    if (term_mode == 2 && child_tid >= 0) {
+        sys_out_capture(0, 0, 0);
     }
     return 0;
 }

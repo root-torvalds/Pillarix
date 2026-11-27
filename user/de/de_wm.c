@@ -1,3 +1,5 @@
+#define PX_USER_GFX
+#include "px.h"
 #include "de_wm.h"
 #include "de_gfx.h"
 
@@ -382,6 +384,12 @@ void de_wm_render(DeWindowManager* wm, const DeTheme* theme, int32_t mx, int32_t
         de_gfx_set_clip((DeRect){ client_x, client_y, client_w, client_h });
 
         if (w->shm_ipc && w->shm_ipc->magic == DE_IPC_MAGIC) {
+            if (w->shm_ipc->surface_shm_id >= 0 && w->shm_ipc->surface_w > 0 && w->shm_ipc->surface_h > 0) {
+                const uint32_t* surf = (const uint32_t*)sys_shm_map(w->shm_ipc->surface_shm_id);
+                if (surf) {
+                    de_gfx_blit_rgb32(client_x, client_y, (int32_t)w->shm_ipc->surface_w, (int32_t)w->shm_ipc->surface_h, surf, (int32_t)w->shm_ipc->surface_w);
+                }
+            }
             uint32_t cnt = w->shm_ipc->cmd_count;
             if (cnt > DE_IPC_MAX_CMDS) cnt = DE_IPC_MAX_CMDS;
             for (uint32_t ci = 0; ci < cnt; ci++) {

@@ -117,17 +117,17 @@ app: | build_dir
 	gcc -ffreestanding -nostdlib -mno-red-zone -fPIE -fvisibility=hidden -Os -fno-asynchronous-unwind-tables -I. -Iuser -c user/$(APP).c -o build/$(APP).o
 	ld -z max-page-size=0x10 -T user/user.ld -o build/$(APP).elf build/crt0.o build/$(APP).o
 	objcopy -O binary build/$(APP).elf build/$(APP).plx
-	python3 utils/put_plx.py disk.img build/$(APP).plx $(DEST)
+	./utils/put_plx disk.img build/$(APP).plx $(DEST)
 
 icons: | build_dir
 	python3 utils/gen_icons.py
 	for f in build/icons/*.bin; do \
-		python3 utils/put_plx.py disk.img "$$f" "system/bin/$$(basename $$f)"; \
+		./utils/put_plx disk.img "$$f" "system/bin/$$(basename $$f)"; \
 	done
 
 bar: | build_dir
 	for f in config/bar/*; do \
-		if [ -f "$$f" ]; then python3 utils/put_plx.py disk.img "$$f" "config/bar/$$(basename $$f)"; fi; \
+		if [ -f "$$f" ]; then ./utils/put_plx disk.img "$$f" "config/bar/$$(basename $$f)"; fi; \
 	done
 
 DE_SRCS = user/de/main.c \
@@ -151,27 +151,27 @@ de: icons bar | build_dir $(DE_OBJS) build/de_app_files.o build/de_app_mon.o bui
 	nasm -f elf64 user/crt0.asm -o build/crt0.o
 	ld -z max-page-size=0x10 -T user/user.ld -o build/de.elf build/crt0.o $(DE_OBJS)
 	objcopy -O binary build/de.elf build/de.plx
-	python3 utils/put_plx.py disk.img build/de.plx /de
+	./utils/put_plx disk.img build/de.plx /de
 
 	ld -z max-page-size=0x10 -T user/user.ld -o build/de_files.elf build/crt0.o build/de_app_files.o
 	objcopy -O binary build/de_files.elf build/de_files.plx
-	python3 utils/put_plx.py disk.img build/de_files.plx /de_files
+	./utils/put_plx disk.img build/de_files.plx /de_files
 
 	ld -z max-page-size=0x10 -T user/user.ld -o build/de_mon.elf build/crt0.o build/de_app_mon.o
 	objcopy -O binary build/de_mon.elf build/de_mon.plx
-	python3 utils/put_plx.py disk.img build/de_mon.plx /de_mon
+	./utils/put_plx disk.img build/de_mon.plx /de_mon
 
 	ld -z max-page-size=0x10 -T user/user.ld -o build/de_term.elf build/crt0.o build/de_app_term.o
 	objcopy -O binary build/de_term.elf build/de_term.plx
-	python3 utils/put_plx.py disk.img build/de_term.plx /de_term
+	./utils/put_plx disk.img build/de_term.plx /de_term
 
 	ld -z max-page-size=0x10 -T user/user.ld -o build/de_settings.elf build/crt0.o build/de_app_settings.o
 	objcopy -O binary build/de_settings.elf build/de_settings.plx
-	python3 utils/put_plx.py disk.img build/de_settings.plx /de_settings
+	./utils/put_plx disk.img build/de_settings.plx /de_settings
 
 	ld -z max-page-size=0x10 -T user/user.ld -o build/de_about.elf build/crt0.o build/de_app_about.o
 	objcopy -O binary build/de_about.elf build/de_about.plx
-	python3 utils/put_plx.py disk.img build/de_about.plx /de_about
+	./utils/put_plx disk.img build/de_about.plx /de_about
 
 clean:
 	rm -f BOOTX64.EFI pillarix.iso
@@ -179,4 +179,22 @@ clean:
 	rm -rf build
 	cargo clean --manifest-path rust/Cargo.toml
 
-.PHONY: all build run clean build_dir app de icons bar
+
+MUSL_PREFIX ?= /opt/pillarix-musl
+MUSL_CC     = $(MUSL_PREFIX)/bin/x86_64-linux-musl-gcc
+MUSL_CXX    = $(MUSL_PREFIX)/bin/x86_64-linux-musl-g++
+MUSL_CXXFLAGS = -std=c++17 -O2 -pthread
+MUSL_LDFLAGS  = -static -pthread -s
+
+CPP_APP ?= test_cpp_runtime
+CPP_DEST ?= /$(CPP_APP)
+
+cpp-app: | build_dir
+	$(MUSL_CXX) $(MUSL_CXXFLAGS) user/$(CPP_APP).cpp $(MUSL_LDFLAGS) -o build/$(CPP_APP).elf
+	./utils/put_plx disk.img build/$(CPP_APP).elf $(CPP_DEST)
+
+cpp-test: | build_dir
+	$(MUSL_CXX) $(MUSL_CXXFLAGS) user/test_cpp_runtime.cpp $(MUSL_LDFLAGS) -o build/test_cpp.elf
+	./utils/put_plx disk.img build/test_cpp.elf /test_cpp
+
+.PHONY: all build run clean build_dir app de icons bar cpp-app cpp-test

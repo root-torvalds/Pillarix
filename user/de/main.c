@@ -45,7 +45,6 @@ int main(int argc, char** argv) {
     de_wm_init(&g_wm);
     de_panel_init(&g_panel);
     de_launcher_init(&g_launcher);
-    de_dock_init();
 
     DeAppContext app_ctx = { cb_set_theme };
     de_apps_init(&app_ctx);
@@ -117,7 +116,6 @@ int main(int argc, char** argv) {
             de_dock_render(&g_wm, &g_theme, mx, my);
             de_panel_render(&g_panel, &g_wm, &g_theme, mx, my, now);
             de_launcher_render(&g_launcher, &g_theme, mx, my);
-            de_gfx_draw_cursor(mx, my);
             de_gfx_swap();
             g_dirty = false;
         }

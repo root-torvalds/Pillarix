@@ -7,7 +7,8 @@
 
 typedef enum {
     IPC_CMD_RECT = 0,
-    IPC_CMD_TEXT = 1
+    IPC_CMD_TEXT = 1,
+    IPC_CMD_BLIT = 2
 } DeIpcCmdType;
 
 typedef struct {
@@ -41,6 +42,15 @@ typedef struct {
     volatile uint32_t frame_seq;
     volatile uint32_t req_theme_id;
     volatile uint32_t theme_req_seq;
+
+    /* Per-Window Pixel Surface (Wayland-style SHM framebuffer) */
+    volatile int32_t  surface_shm_id;
+    volatile uint32_t surface_w;
+    volatile uint32_t surface_h;
+    volatile int32_t  damage_x;
+    volatile int32_t  damage_y;
+    volatile int32_t  damage_w;
+    volatile int32_t  damage_h;
 
     volatile uint32_t cmd_count;
     DeIpcCmd cmds[DE_IPC_MAX_CMDS];

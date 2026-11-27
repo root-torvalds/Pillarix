@@ -40,6 +40,8 @@
 #define SYS_SHM_ALLOC       35
 #define SYS_SHM_MAP         36
 #define SYS_OUT_BEGIN       37
+#define SYS_OUT_CAPTURE     38
+#define SYS_FB_FLUSH_RECT   39
 
 #define SYSCALL_VECTOR 0x80
 #define PLX_MAGIC 0x30584C50u

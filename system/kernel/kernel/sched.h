@@ -6,7 +6,8 @@
 typedef enum {
     TASK_FREE = 0,
     TASK_RUNNABLE,
-    TASK_ZOMBIE
+    TASK_ZOMBIE,
+    TASK_BLOCKED
 } task_state_t;
 
 typedef enum {
@@ -37,13 +38,24 @@ void sched_yield(void);
 int sched_spawn_kthread(const char* name, void (*entry)(uint64_t arg), uint64_t arg);
 int sched_spawn_user(const char* name, uint64_t entry, uint64_t user_rsp,
                      uint64_t mem_base, uint64_t mem_size);
+int sched_clone_user_thread(uint64_t child_rsp, uint64_t tls_base, int has_tls);
 uint64_t sched_wait(int task_id);
 void sched_exit_current(uint64_t code);
+void sched_exit_group(uint64_t code);
 
 int sched_current_tid(void);
+int sched_current_tgid(void);
 void sched_set_current_fs_base(uint64_t base);
 uint64_t sched_get_current_fs_base(void);
+void sched_set_task_fs_base(int tid, uint64_t base);
+void sched_set_user_heap(int tid, uint64_t heap_start, uint64_t heap_end);
+int sched_current_heap_bounds(uint64_t* start_out, uint64_t* end_out);
 int sched_current_user_bounds(uint64_t* base_out, uint64_t* size_out);
+
+void sched_prepare_block_current(void);
+void sched_block_current(void);
+int sched_wake_task(int tid);
+
 uint64_t sched_get_total_ticks(void);
 int sched_get_cpu_task_count(int cpu_id);
 uint64_t sched_get_cpu_ticks(int cpu_id);

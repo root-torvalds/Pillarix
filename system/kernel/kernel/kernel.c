@@ -187,6 +187,7 @@ void __attribute__((ms_abi)) kernel_main(BootInfo* info) {
     swapBuffers(0);
 
     const char* shell_paths[] = {
+        "/apps/core/init",
         "/apps/core/sh",
         "/apps/core/sh.plx",
         "/sh.plx",
@@ -196,7 +197,7 @@ void __attribute__((ms_abi)) kernel_main(BootInfo* info) {
     while (1) {
         int tid = -1;
         int y = 140;
-        for (int p = 0; p < 4; p++) {
+        for (int p = 0; p < 5; p++) {
             printf("[KERNEL] Trying:", 15, y, 200, 200, 200, 255);
             printf(shell_paths[p], 190, y, 100, 200, 255, 255);
             swapBuffers(0);

@@ -64,6 +64,10 @@ void de_apps_open(DeWindowManager* wm, const DeTheme* theme, int app_id) {
     ipc->frame_seq = 0;
     ipc->req_theme_id = 0;
     ipc->theme_req_seq = 0;
+    ipc->surface_shm_id = -1;
+    ipc->surface_w = 0;
+    ipc->surface_h = 0;
+    ipc->damage_x = 0; ipc->damage_y = 0; ipc->damage_w = 0; ipc->damage_h = 0;
     ipc->cmd_count = 0;
 
     char arg_buf[16];

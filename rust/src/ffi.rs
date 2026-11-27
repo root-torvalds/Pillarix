@@ -36,15 +36,24 @@ extern "C" {
     );
 
     // Память, планировщик, процессы, питание
+    pub fn malloc(size: usize) -> *mut u8;
+    pub fn free(ptr: *mut u8);
     pub fn user_ptr_ok(ptr: u64, size: u64) -> i32;
     pub fn vm_map_user(addr: *mut u8, size: u64, flags: i32) -> i32;
     pub fn kbd_wait_char() -> i32;
     pub fn sched_yield();
     pub fn sched_exit_current(code: u64);
+    pub fn sched_exit_group(code: u64);
+    pub fn sched_clone_user_thread(child_rsp: u64, tls_base: u64, has_tls: i32) -> i32;
     pub fn sched_current_tid() -> i32;
+    pub fn sched_current_tgid() -> i32;
     pub fn sched_set_current_fs_base(base: u64);
     pub fn sched_get_current_fs_base() -> u64;
     pub fn sched_current_user_bounds(base_out: *mut u64, size_out: *mut u64) -> i32;
+    pub fn sched_current_heap_bounds(start_out: *mut u64, end_out: *mut u64) -> i32;
+    pub fn sched_prepare_block_current();
+    pub fn sched_block_current();
+    pub fn sched_wake_task(tid: i32) -> i32;
     pub fn sched_get_total_ticks() -> u64;
     pub fn sched_snapshot_tasks(out: *mut c_void, max_tasks: i32) -> i32;
     pub fn sched_get_cpu_task_count(cpu: i32) -> i32;
