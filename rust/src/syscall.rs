@@ -64,7 +64,7 @@ const TASK_INFO_SIZE: u64 = 96; // sizeof(task_info_t) из sched.h
 
 const OUT_LINE_H: i32 = 20;
 const KBD_BUFFER_SIZE: i32 = 256;
-const SHM_SLOTS: usize = 16;
+const SHM_SLOTS: usize = 64;
 const SHM_MAX_SIZE: usize = 16 * 1024 * 1024;
 
 #[repr(C, packed)]

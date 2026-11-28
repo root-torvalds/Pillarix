@@ -66,9 +66,15 @@ void free(void* ptr) {
     struct block_meta* block = (struct block_meta*)ptr - 1;
     block->is_free = 1;
 
-    if (block->next && block->next->is_free) {
-        block->size += sizeof(struct block_meta) + block->next->size;
-        block->next = block->next->next;
+    /* Полное слияние соседних свободных блоков (вперёд и назад), чтобы куча не фрагментировалась */
+    struct block_meta* cur = heap_start;
+    while (cur && cur->next) {
+        if (cur->is_free && cur->next->is_free) {
+            cur->size += sizeof(struct block_meta) + cur->next->size;
+            cur->next = cur->next->next;
+        } else {
+            cur = cur->next;
+        }
     }
     spin_unlock_irqrestore(&heap_lock, flags);
 }
@@ -80,4 +86,23 @@ void* calloc(unsigned long num, unsigned long size) {
         memset(ptr, 0, total);
     }
     return ptr;
+}
+
+void shrink_alloc(void* ptr, unsigned long new_size) {
+    if (!ptr) return;
+    uint64_t flags = spin_lock_irqsave(&heap_lock);
+    struct block_meta* block = (struct block_meta*)ptr - 1;
+    if (block->size > new_size + sizeof(struct block_meta) + 64) {
+        struct block_meta* rest = (struct block_meta*)((char*)ptr + new_size);
+        rest->size = block->size - new_size - sizeof(struct block_meta);
+        rest->is_free = 1;
+        rest->next = block->next;
+        block->size = new_size;
+        block->next = rest;
+        if (rest->next && rest->next->is_free) {
+            rest->size += sizeof(struct block_meta) + rest->next->size;
+            rest->next = rest->next->next;
+        }
+    }
+    spin_unlock_irqrestore(&heap_lock, flags);
 }

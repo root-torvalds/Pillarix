@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include "../kernel/kernel.h"
+extern void shrink_alloc(void* ptr, unsigned long new_size);
 
 /*
  * Динамический загрузчик процессов (PLX0 + ELF64) без жёсткого лимита PX_MAX.
@@ -74,6 +75,7 @@ typedef struct __attribute__((packed)) {
 
 typedef struct {
     uint64_t tls_vaddr;
+    uint64_t tls_phys;
     uint64_t tls_filesz;
     uint64_t tls_memsz;
     uint64_t tls_align;
@@ -152,12 +154,56 @@ static uint64_t* split_large(uint64_t e, int lvl) {
     return t;
 }
 
-int vm_map_user(void* addr, uint64_t len, int exec) {
+static uint64_t g_kernel_cr3 = 0;
+
+static uint64_t vm_create_user_cr3(void) {
     uint64_t irq_flags = spin_lock_irqsave(&vm_lock);
-    uint64_t cr0, cr3;
+    uint64_t cr0, cur_cr3;
     __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
     __asm__ volatile("mov %0, %%cr0" : : "r"(cr0 & ~(1ULL << 16)) : "memory");
-    __asm__ volatile("mov %%cr3, %0" : "=r"(cr3));
+    __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
+    if (g_kernel_cr3 == 0) g_kernel_cr3 = cur_cr3;
+
+    uint64_t* k_pml4 = (uint64_t*)(g_kernel_cr3 & PTE_ADDR);
+    uint64_t* u_pml4 = alloc_pt_page();
+    if (!u_pml4) {
+        __asm__ volatile("mov %0, %%cr0" : : "r"(cr0) : "memory");
+        spin_unlock_irqrestore(&vm_lock, irq_flags);
+        return 0;
+    }
+    for (int i = 0; i < 512; i++) u_pml4[i] = k_pml4[i];
+
+    /* Делаем приватную копию PDPT[0] (первые 512 ГБ) и PD[0] (первый 1 ГБ, где 0x400000),
+     * чтобы ET_EXEC процессы не перезаписывали виртуальные адреса друг друга */
+    if (k_pml4[0] & PTE_P) {
+        uint64_t* k_pdpt = (uint64_t*)(k_pml4[0] & PTE_ADDR);
+        uint64_t* u_pdpt = alloc_pt_page();
+        if (u_pdpt) {
+            for (int i = 0; i < 512; i++) u_pdpt[i] = k_pdpt[i];
+            if ((k_pdpt[0] & PTE_P) && !(k_pdpt[0] & PTE_PS)) {
+                uint64_t* k_pd = (uint64_t*)(k_pdpt[0] & PTE_ADDR);
+                uint64_t* u_pd = alloc_pt_page();
+                if (u_pd) {
+                    for (int i = 0; i < 512; i++) u_pd[i] = k_pd[i];
+                    u_pdpt[0] = ((uint64_t)u_pd & PTE_ADDR) | (k_pdpt[0] & 0xFFFULL) | PTE_P | PTE_RW | PTE_US;
+                }
+            }
+            u_pml4[0] = ((uint64_t)u_pdpt & PTE_ADDR) | (k_pml4[0] & 0xFFFULL) | PTE_P | PTE_RW | PTE_US;
+        }
+    }
+
+    __asm__ volatile("mov %0, %%cr0" : : "r"(cr0) : "memory");
+    spin_unlock_irqrestore(&vm_lock, irq_flags);
+    return (uint64_t)u_pml4;
+}
+
+static int vm_map_user_in_cr3(uint64_t target_cr3, void* addr, uint64_t len, int exec) {
+    uint64_t irq_flags = spin_lock_irqsave(&vm_lock);
+    uint64_t cr0, cur_cr3;
+    __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
+    __asm__ volatile("mov %0, %%cr0" : : "r"(cr0 & ~(1ULL << 16)) : "memory");
+    __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
+    uint64_t cr3 = target_cr3 ? target_cr3 : cur_cr3;
 
     uint64_t a   = (uint64_t)addr & ~0xFFFULL;
     uint64_t end = (uint64_t)addr + len;
@@ -184,7 +230,9 @@ int vm_map_user(void* addr, uint64_t len, int exec) {
             t = (uint64_t*)(e & PTE_ADDR);
         }
     }
-    __asm__ volatile("mov %%cr3, %%rax\n\tmov %%rax, %%cr3" ::: "rax", "memory");
+    if (cr3 == cur_cr3) {
+        __asm__ volatile("mov %%cr3, %%rax\n\tmov %%rax, %%cr3" ::: "rax", "memory");
+    }
 
 out:
     __asm__ volatile("mov %0, %%cr0" : : "r"(cr0) : "memory");
@@ -192,12 +240,17 @@ out:
     return err;
 }
 
-static int vm_map_va_to_pa(uint64_t va_start, uint64_t pa_start, uint64_t len, int exec) {
+int vm_map_user(void* addr, uint64_t len, int exec) {
+    return vm_map_user_in_cr3(0, addr, len, exec);
+}
+
+static int vm_map_va_to_pa_in_cr3(uint64_t target_cr3, uint64_t va_start, uint64_t pa_start, uint64_t len, int exec) {
     uint64_t irq_flags = spin_lock_irqsave(&vm_lock);
-    uint64_t cr0, cr3;
+    uint64_t cr0, cur_cr3;
     __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
     __asm__ volatile("mov %0, %%cr0" : : "r"(cr0 & ~(1ULL << 16)) : "memory");
-    __asm__ volatile("mov %%cr3, %0" : "=r"(cr3));
+    __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
+    uint64_t cr3 = target_cr3 ? target_cr3 : cur_cr3;
 
     uint64_t va = va_start & ~0xFFFULL;
     uint64_t pa = pa_start & ~0xFFFULL;
@@ -228,7 +281,9 @@ static int vm_map_va_to_pa(uint64_t va_start, uint64_t pa_start, uint64_t len, i
         uint64_t flags = PTE_P | PTE_RW | PTE_US | (exec ? 0ULL : PTE_NX);
         t[idx0] = (pa & PTE_ADDR) | flags;
     }
-    __asm__ volatile("mov %%cr3, %%rax\n\tmov %%rax, %%cr3" ::: "rax", "memory");
+    if (cr3 == cur_cr3) {
+        __asm__ volatile("mov %%cr3, %%rax\n\tmov %%rax, %%cr3" ::: "rax", "memory");
+    }
 
 out:
     __asm__ volatile("mov %0, %%cr0" : : "r"(cr0) : "memory");
@@ -428,7 +483,7 @@ static int elf64_calc_span(const uint8_t* raw, int raw_len, uint64_t* out_min_pa
     return 0;
 }
 
-static int load_elf64_into_slot(int slot, const uint8_t* raw, int raw_len, uint8_t* mem, uint64_t mem_span,
+static int load_elf64_into_slot(int slot, uint64_t target_cr3, const uint8_t* raw, int raw_len, uint8_t* mem, uint64_t mem_span,
                                 uint64_t* out_entry, uint64_t* out_phdr,
                                 uint16_t* out_phent, uint16_t* out_phnum,
                                 Elf64_TlsInfo* out_tls) {
@@ -446,6 +501,7 @@ static int load_elf64_into_slot(int slot, const uint8_t* raw, int raw_len, uint8
     if (out_tls) {
         out_tls->has_tls = 0;
         out_tls->tls_vaddr = 0;
+        out_tls->tls_phys = 0;
         out_tls->tls_filesz = 0;
         out_tls->tls_memsz = 0;
         out_tls->tls_align = 16;
@@ -458,6 +514,9 @@ static int load_elf64_into_slot(int slot, const uint8_t* raw, int raw_len, uint8
         } else if (phs[i].p_type == PT_TLS && out_tls) {
             out_tls->has_tls = 1;
             out_tls->tls_vaddr = load_bias + phs[i].p_vaddr;
+            out_tls->tls_phys = (eh->e_type == ET_EXEC)
+                ? ((uint64_t)mem + (phs[i].p_vaddr - min_page))
+                : (load_bias + phs[i].p_vaddr);
             out_tls->tls_filesz = phs[i].p_filesz;
             out_tls->tls_memsz = phs[i].p_memsz;
             out_tls->tls_align = phs[i].p_align > 16 ? phs[i].p_align : 16;
@@ -479,7 +538,7 @@ static int load_elf64_into_slot(int slot, const uint8_t* raw, int raw_len, uint8
     }
 
     if (eh->e_type == ET_EXEC) {
-        if (vm_map_va_to_pa(min_page, (uint64_t)mem, span, 1) != 0) return -8;
+        if (vm_map_va_to_pa_in_cr3(target_cr3, min_page, (uint64_t)mem, span, 1) != 0) return -8;
         slot_elf_va_base[slot] = min_page;
         slot_elf_va_size[slot] = span;
     }
@@ -500,7 +559,7 @@ static uint64_t init_elf_tls_block(const Elf64_TlsInfo* tls, uint64_t* heap_curs
     uint64_t base = (*heap_cursor + align - 1) & ~(align - 1);
 
     uint8_t* tls_data = (uint8_t*)base;
-    const uint8_t* src = (const uint8_t*)tls->tls_vaddr;
+    const uint8_t* src = (const uint8_t*)(tls->tls_phys ? tls->tls_phys : tls->tls_vaddr);
     for (uint64_t i = 0; i < tls->tls_filesz; i++) tls_data[i] = src[i];
     for (uint64_t i = tls->tls_filesz; i < tls_sz; i++) tls_data[i] = 0;
 
@@ -524,7 +583,8 @@ static int read_exec_file_dynamic(const char* path, uint8_t** out_buf) {
     while (probe >= 64 * 1024) {
         buf = (uint8_t*)malloc((unsigned long)probe);
         if (buf) break;
-        probe >>= 1;
+        if (probe > 4 * 1024 * 1024) probe -= 2 * 1024 * 1024;
+        else probe >>= 1;
     }
     if (!buf) return -2;
 
@@ -533,6 +593,7 @@ static int read_exec_file_dynamic(const char* path, uint8_t** out_buf) {
         free(buf);
         return -3;
     }
+    shrink_alloc(buf, (unsigned long)(n + 64));
     *out_buf = buf;
     return n;
 }
@@ -573,17 +634,22 @@ static int spawn_from_raw(const char* name, const char* path, const char* args,
     uint64_t initial_fs = 0;
     uint64_t heap_start = (uint64_t)mem + image_bytes;
     uint64_t heap_end   = (uint64_t)mem + image_bytes + heap_res;
-
+    uint64_t proc_cr3 = 0;
     if (is_elf) {
+        proc_cr3 = vm_create_user_cr3();
+        if (!proc_cr3) {
+            free_user_slot(slot);
+            return -5;
+        }
         uint64_t phdr_addr = 0;
         uint16_t phent = 0, phnum = 0;
         Elf64_TlsInfo tls_info;
-        if (load_elf64_into_slot(slot, raw, n, mem, image_bytes, &entry_addr, &phdr_addr, &phent, &phnum, &tls_info) != 0) {
+        if (load_elf64_into_slot(slot, proc_cr3, raw, n, mem, image_bytes, &entry_addr, &phdr_addr, &phent, &phnum, &tls_info) != 0) {
             free_user_slot(slot);
             return -4;
         }
-        if (vm_map_user(mem, image_bytes + heap_res, 1) != 0 ||
-            vm_map_user(mem + image_bytes + heap_res, USER_STACK, 0) != 0) {
+        if (vm_map_user_in_cr3(proc_cr3, mem, image_bytes + heap_res, 1) != 0 ||
+            vm_map_user_in_cr3(proc_cr3, mem + image_bytes + heap_res, USER_STACK, 0) != 0) {
             free_user_slot(slot);
             return -5;
         }
@@ -606,7 +672,9 @@ static int spawn_from_raw(const char* name, const char* path, const char* args,
         free_user_slot(slot);
         return -6;
     }
+    sched_set_task_cr3(tid, proc_cr3);
     sched_set_user_heap(tid, heap_start, heap_end);
+    sched_set_task_exe_path(tid, path);
     if (initial_fs != 0) sched_set_task_fs_base(tid, initial_fs);
     *out_slot = slot;
     return tid;
@@ -671,7 +739,30 @@ int px_spawn_args(const char* name, const char* args) {
     int slot = -1;
     int tid = spawn_from_raw(name, path, args, raw, n, &slot);
     free(raw);
-    if (tid < 0) return tid;
+    if (tid < 0) {
+        const char* hex = "0123456789ABCDEF";
+        const char* msg = "[exec] spawn_from_raw err=";
+        while (*msg) {
+            uint8_t b = (uint8_t)*msg++;
+            __asm__ volatile("outb %0, %1" :: "a"(b), "Nd"((uint16_t)0x3F8));
+        }
+        uint64_t code = (uint64_t)(-tid);
+        for (int sh = 12; sh >= 0; sh -= 4) {
+            uint8_t c = (uint8_t)hex[(code >> sh) & 0xF];
+            __asm__ volatile("outb %0, %1" :: "a"(c), "Nd"((uint16_t)0x3F8));
+        }
+        const char* msg2 = " n=0x";
+        while (*msg2) {
+            uint8_t b = (uint8_t)*msg2++;
+            __asm__ volatile("outb %0, %1" :: "a"(b), "Nd"((uint16_t)0x3F8));
+        }
+        for (int sh = 28; sh >= 0; sh -= 4) {
+            uint8_t c = (uint8_t)hex[((uint32_t)n >> sh) & 0xF];
+            __asm__ volatile("outb %0, %1" :: "a"(c), "Nd"((uint16_t)0x3F8));
+        }
+        __asm__ volatile("outb %0, %1" :: "a"((uint8_t)'\n'), "Nd"((uint16_t)0x3F8));
+        return tid;
+    }
 
     if (tid < MAX_TASKS) tid_to_slot_plus1[tid] = slot + 1;
     return tid;

@@ -116,6 +116,17 @@ void de_gfx_swap(void) {
     swapBuffers();
 }
 
+void de_gfx_swap_rect(int32_t x, int32_t y, int32_t w, int32_t h) {
+    if (w <= 0 || h <= 0) return;
+    int32_t x1 = de_clamp(x, 0, SCREEN_W);
+    int32_t y1 = de_clamp(y, 0, SCREEN_H);
+    int32_t x2 = de_clamp(x + w, 0, SCREEN_W);
+    int32_t y2 = de_clamp(y + h, 0, SCREEN_H);
+    if (x2 > x1 && y2 > y1) {
+        sys_fb_flush_rect((uint32_t)x1, (uint32_t)y1, (uint32_t)(x2 - x1), (uint32_t)(y2 - y1));
+    }
+}
+
 void de_gfx_set_clip(DeRect r) {
     int32_t x1 = de_clamp(r.x, 0, SCREEN_W);
     int32_t y1 = de_clamp(r.y, 0, SCREEN_H);

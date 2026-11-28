@@ -2,6 +2,19 @@
 #include <stdint.h>
 
 #define DE_IPC_MAGIC    0x50584950u /* "PXIP" */
+#define DE_WM_REG_MAGIC 0x4445574Du /* "DEWM" */
+#define DE_WM_REG_PATH  "/system/de_wm_shm"
+
+typedef struct {
+    volatile uint32_t magic;
+    volatile uint32_t req_seq;
+    volatile uint32_t ack_seq;
+    volatile int32_t  req_w;
+    volatile int32_t  req_h;
+    volatile int32_t  req_pid;
+    volatile int32_t  resp_shm_id;
+    char              req_title[64];
+} DeWmRegistry;
 #define DE_IPC_SHM_SIZE 65536
 #define DE_IPC_MAX_CMDS 512
 
@@ -51,6 +64,15 @@ typedef struct {
     volatile int32_t  damage_y;
     volatile int32_t  damage_w;
     volatile int32_t  damage_h;
+
+    volatile uint32_t ev_write_idx;
+    volatile uint32_t ev_read_idx;
+    struct {
+        uint8_t  type;    /* 1=mouse_press, 2=mouse_release, 3=mouse_move, 4=key */
+        uint8_t  buttons;
+        int16_t  x, y;
+        int32_t  scancode;
+    } ev_ring[64];
 
     volatile uint32_t cmd_count;
     DeIpcCmd cmds[DE_IPC_MAX_CMDS];

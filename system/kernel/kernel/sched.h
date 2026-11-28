@@ -48,12 +48,16 @@ int sched_current_tgid(void);
 void sched_set_current_fs_base(uint64_t base);
 uint64_t sched_get_current_fs_base(void);
 void sched_set_task_fs_base(int tid, uint64_t base);
+void sched_set_task_cr3(int tid, uint64_t cr3);
+void sched_set_task_exe_path(int tid, const char* path);
+int sched_current_exe_path(char* out, int max_len);
 void sched_set_user_heap(int tid, uint64_t heap_start, uint64_t heap_end);
 int sched_current_heap_bounds(uint64_t* start_out, uint64_t* end_out);
 int sched_current_user_bounds(uint64_t* base_out, uint64_t* size_out);
 
 void sched_prepare_block_current(void);
 void sched_block_current(void);
+void sched_block_current_until(uint64_t wake_tick);
 int sched_wake_task(int tid);
 
 uint64_t sched_get_total_ticks(void);

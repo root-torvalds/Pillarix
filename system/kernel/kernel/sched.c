@@ -23,9 +23,12 @@ typedef struct {
     uint64_t user_heap_start;
     uint64_t user_heap_end;
     uint64_t fs_base;
+    uint64_t cr3;
     uint64_t exit_code;
     uint64_t ticks_used;
+    uint64_t sleep_until_tick;
     char name[32];
+    char exe_path[256];
 
     /* EEVDF / Interactive Boost поля */
     uint64_t vruntime;
@@ -44,6 +47,21 @@ static uint64_t cpu_idle_rsp[MAX_CPUS];
 static uint64_t cpu_ticks[MAX_CPUS];
 static uint64_t cpu_min_vruntime[MAX_CPUS];
 static int sched_ready = 0;
+static uint64_t kernel_cr3 = 0;
+
+static inline uint64_t read_cr3_reg(void) {
+    uint64_t v;
+    __asm__ volatile("mov %%cr3, %0" : "=r"(v));
+    return v;
+}
+
+static inline void switch_cr3_if_needed(uint64_t target) {
+    if (target == 0) return;
+    uint64_t cur = read_cr3_reg();
+    if (cur != target) {
+        __asm__ volatile("mov %0, %%cr3" :: "r"(target) : "memory");
+    }
+}
 
 static spinlock_t sched_lock = SPINLOCK_INIT;
 
@@ -74,6 +92,7 @@ static void kthread_exit_trampoline(void) {
 
 void init_scheduler(void) {
     uint64_t flags = spin_lock_irqsave(&sched_lock);
+    kernel_cr3 = read_cr3_reg();
     for (int i = 0; i < MAX_TASKS; i++) {
         tasks[i].id = i;
         tasks[i].tgid = i;
@@ -83,6 +102,9 @@ void init_scheduler(void) {
         tasks[i].user_heap_start = 0;
         tasks[i].user_heap_end = 0;
         tasks[i].fs_base = 0;
+        tasks[i].cr3 = kernel_cr3;
+        tasks[i].sleep_until_tick = 0;
+        tasks[i].exe_path[0] = '\0';
         tasks[i].vruntime = 0;
         tasks[i].weight = 1024;
         tasks[i].slice_left = 3;
@@ -196,7 +218,20 @@ static uint64_t sched_switch_internal(uint64_t current_rsp, int is_timer_tick) {
 
     uint64_t flags = spin_lock_irqsave(&sched_lock);
 
-    if (is_timer_tick) cpu_ticks[cpu]++;
+    if (is_timer_tick) {
+        cpu_ticks[cpu]++;
+        uint64_t total_t = 0;
+        int ncpus = smp_cpu_count();
+        for (int c = 0; c < ncpus; c++) total_t += cpu_ticks[c];
+        for (int i = 0; i < MAX_TASKS; i++) {
+            if (tasks[i].state == TASK_BLOCKED && tasks[i].sleep_until_tick != 0 &&
+                total_t >= tasks[i].sleep_until_tick) {
+                tasks[i].sleep_until_tick = 0;
+                tasks[i].state = TASK_RUNNABLE;
+                tasks[i].boost_ticks = 3;
+            }
+        }
+    }
 
     int cur_tid = cpu_current_task[cpu];
     if (cur_tid >= 0 && cur_tid < MAX_TASKS) {
@@ -232,6 +267,7 @@ static uint64_t sched_switch_internal(uint64_t current_rsp, int is_timer_tick) {
         cpu_current_task[cpu] = -1;
         gdt_set_tss_rsp0(cpu, gdt_get_cpu_stack_top(cpu));
         gdt_set_fs_base(0);
+        switch_cr3_if_needed(kernel_cr3);
         uint64_t ret = cpu_idle_rsp[cpu];
         spin_unlock_irqrestore(&sched_lock, flags);
         return ret;
@@ -242,6 +278,7 @@ static uint64_t sched_switch_internal(uint64_t current_rsp, int is_timer_tick) {
         if (tasks[next_tid].slice_left == 0) tasks[next_tid].slice_left = tasks[next_tid].base_slice;
         gdt_set_tss_rsp0(cpu, tasks[next_tid].kstack_top);
         gdt_set_fs_base(tasks[next_tid].fs_base);
+        switch_cr3_if_needed(tasks[next_tid].cr3 ? tasks[next_tid].cr3 : kernel_cr3);
         uint64_t ret = tasks[next_tid].rsp;
         spin_unlock_irqrestore(&sched_lock, flags);
         return ret;
@@ -251,6 +288,7 @@ static uint64_t sched_switch_internal(uint64_t current_rsp, int is_timer_tick) {
         cpu_current_task[cpu] = -1;
         gdt_set_tss_rsp0(cpu, gdt_get_cpu_stack_top(cpu));
         gdt_set_fs_base(0);
+        switch_cr3_if_needed(kernel_cr3);
         uint64_t ret = cpu_idle_rsp[cpu];
         spin_unlock_irqrestore(&sched_lock, flags);
         return ret;
@@ -300,6 +338,9 @@ static int sched_create_task_internal(const char* name, int is_user,
     t->user_heap_start = 0;
     t->user_heap_end = 0;
     t->fs_base = 0;
+    t->cr3 = kernel_cr3;
+    t->sleep_until_tick = 0;
+    t->exe_path[0] = '\0';
     t->exit_code = 0;
     t->ticks_used = 0;
     copy_name(t->name, name);
@@ -415,6 +456,8 @@ int sched_clone_user_thread(uint64_t child_rsp, uint64_t tls_base, int has_tls) 
     t->user_heap_start = parent->user_heap_start;
     t->user_heap_end = parent->user_heap_end;
     t->fs_base = has_tls ? tls_base : parent->fs_base;
+    t->cr3 = parent->cr3;
+    t->sleep_until_tick = 0;
     t->exit_code = 0;
     t->ticks_used = 0;
     copy_name(t->name, parent->name);
@@ -540,11 +583,12 @@ void sched_prepare_block_current(void) {
     int tid = cpu_current_task[cpu];
     if (tid >= 0 && tid < MAX_TASKS) {
         tasks[tid].wake_pending = 0;
+        tasks[tid].sleep_until_tick = 0;
     }
     spin_unlock_irqrestore(&sched_lock, flags);
 }
 
-void sched_block_current(void) {
+void sched_block_current_until(uint64_t wake_tick) {
     int cpu = smp_current_cpu();
     if (cpu < 0 || cpu >= MAX_CPUS) return;
     uint64_t flags = spin_lock_irqsave(&sched_lock);
@@ -552,13 +596,19 @@ void sched_block_current(void) {
     if (tid >= 0 && tid < MAX_TASKS) {
         if (tasks[tid].wake_pending) {
             tasks[tid].wake_pending = 0;
+            tasks[tid].sleep_until_tick = 0;
             spin_unlock_irqrestore(&sched_lock, flags);
             return;
         }
+        tasks[tid].sleep_until_tick = wake_tick;
         tasks[tid].state = TASK_BLOCKED;
     }
     spin_unlock_irqrestore(&sched_lock, flags);
     sched_yield();
+}
+
+void sched_block_current(void) {
+    sched_block_current_until(0);
 }
 
 int sched_wake_task(int tid) {
@@ -566,6 +616,7 @@ int sched_wake_task(int tid) {
     uint64_t flags = spin_lock_irqsave(&sched_lock);
     int woken = 0;
     if (tasks[tid].state == TASK_BLOCKED) {
+        tasks[tid].sleep_until_tick = 0;
         tasks[tid].state = TASK_RUNNABLE;
         tasks[tid].boost_ticks = 4;
         woken = 1;
@@ -678,6 +729,49 @@ int sched_current_tgid(void) {
     if (tid < 0 || tid >= MAX_TASKS) return -1;
     return tasks[tid].tgid;
 }
+void sched_set_task_exe_path(int tid, const char* path) {
+    if (tid < 0 || tid >= MAX_TASKS || !path) return;
+    uint64_t flags = spin_lock_irqsave(&sched_lock);
+    int i = 0;
+    while (path[i] != '\0' && i < 255) {
+        tasks[tid].exe_path[i] = path[i];
+        i++;
+    }
+    tasks[tid].exe_path[i] = '\0';
+    spin_unlock_irqrestore(&sched_lock, flags);
+}
+
+int sched_current_exe_path(char* out, int max_len) {
+    if (!out || max_len <= 1) return 0;
+    int cpu = smp_current_cpu();
+    if (cpu < 0 || cpu >= MAX_CPUS) return 0;
+    uint64_t flags = spin_lock_irqsave(&sched_lock);
+    int tid = cpu_current_task[cpu];
+    if (tid < 0 || tid >= MAX_TASKS) {
+        spin_unlock_irqrestore(&sched_lock, flags);
+        return 0;
+    }
+    int leader = tasks[tid].tgid;
+    const char* src = (leader >= 0 && leader < MAX_TASKS && tasks[leader].exe_path[0])
+        ? tasks[leader].exe_path
+        : tasks[tid].exe_path;
+    int i = 0;
+    while (src[i] != '\0' && i < max_len - 1) {
+        out[i] = src[i];
+        i++;
+    }
+    out[i] = '\0';
+    spin_unlock_irqrestore(&sched_lock, flags);
+    return i;
+}
+
+void sched_set_task_cr3(int tid, uint64_t cr3) {
+    if (tid < 0 || tid >= MAX_TASKS) return;
+    uint64_t flags = spin_lock_irqsave(&sched_lock);
+    tasks[tid].cr3 = cr3;
+    spin_unlock_irqrestore(&sched_lock, flags);
+}
+
 void sched_set_task_fs_base(int tid, uint64_t base) {
     if (tid < 0 || tid >= MAX_TASKS) return;
     uint64_t flags = spin_lock_irqsave(&sched_lock);

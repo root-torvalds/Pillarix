@@ -67,12 +67,12 @@ EFIAPI long long efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
 
     // Выделяем кучу ядра через UEFI (от 128 МБ вниз до 16 МБ)
     unsigned long long heap_addr = 0;
-    unsigned long heap_pages = 32768; // 128 МБ
+    unsigned long heap_pages = 131072; // 128 МБ
     while (heap_pages >= 4096) {
         if (bs->AllocatePages(0, 2, heap_pages, &heap_addr) == 0 && heap_addr != 0) {
             break;
         }
-        heap_pages >>= 1;
+        heap_pages -= 4096;
     }
 
     BootInfo info;

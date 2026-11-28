@@ -197,4 +197,27 @@ cpp-test: | build_dir
 	$(MUSL_CXX) $(MUSL_CXXFLAGS) user/test_cpp_runtime.cpp $(MUSL_LDFLAGS) -o build/test_cpp.elf
 	./utils/put_plx disk.img build/test_cpp.elf /test_cpp
 
-.PHONY: all build run clean build_dir app de icons bar cpp-app cpp-test
+phase2-test: | build_dir
+	$(MUSL_CXX) $(MUSL_CXXFLAGS) user/test_phase2.cpp $(MUSL_LDFLAGS) -o build/test_phase2.elf
+	./utils/put_plx disk.img build/test_phase2.elf /test_phase2
+
+
+QT6_PREFIX ?= /opt/pillarix-qt6
+
+qt-test: | build_dir
+	$(QT6_PREFIX)/bin/qt-cmake -S user/qt_test -B build/qt_test -G Ninja -DCMAKE_BUILD_TYPE=Release
+	cmake --build build/qt_test --parallel
+	./utils/put_plx disk.img build/qt_test/test_qt_core /test_qt_core
+
+
+qt-widgets-test: | build_dir
+	$(QT6_PREFIX)/bin/qt-cmake -S user/qt_widgets_test -B build/qt_widgets_test -G Ninja -DCMAKE_BUILD_TYPE=Release
+	cmake --build build/qt_widgets_test --parallel
+	./utils/put_plx disk.img build/qt_widgets_test/test_qt_widgets /test_qt_widgets
+
+pillarix-shell: | build_dir
+	$(QT6_PREFIX)/bin/qt-cmake -S user/pillarix_shell -B build/pillarix_shell -G Ninja -DCMAKE_BUILD_TYPE=Release
+	cmake --build build/pillarix_shell --parallel
+	./utils/put_plx disk.img build/pillarix_shell/pillarix_shell /pillarix_shell
+
+.PHONY: all build run clean build_dir app de icons bar cpp-app cpp-test phase2-test qt-test qt-widgets-test pillarix-shell

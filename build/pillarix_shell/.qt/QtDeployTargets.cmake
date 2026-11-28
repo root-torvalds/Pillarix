@@ -1,0 +1,4 @@
+set(__QT_DEPLOY_TARGET_qpillarix_FILE /home/kirill/pillarix/build/pillarix_shell/libqpillarix.a)
+set(__QT_DEPLOY_TARGET_qpillarix_TYPE STATIC_LIBRARY)
+set(__QT_DEPLOY_TARGET_pillarix_shell_FILE /home/kirill/pillarix/build/pillarix_shell/pillarix_shell)
+set(__QT_DEPLOY_TARGET_pillarix_shell_TYPE EXECUTABLE)

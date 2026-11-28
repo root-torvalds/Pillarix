@@ -51,8 +51,10 @@ extern "C" {
     pub fn sched_get_current_fs_base() -> u64;
     pub fn sched_current_user_bounds(base_out: *mut u64, size_out: *mut u64) -> i32;
     pub fn sched_current_heap_bounds(start_out: *mut u64, end_out: *mut u64) -> i32;
+    pub fn sched_current_exe_path(out: *mut u8, max_len: i32) -> i32;
     pub fn sched_prepare_block_current();
     pub fn sched_block_current();
+    pub fn sched_block_current_until(wake_tick: u64);
     pub fn sched_wake_task(tid: i32) -> i32;
     pub fn sched_get_total_ticks() -> u64;
     pub fn sched_snapshot_tasks(out: *mut c_void, max_tasks: i32) -> i32;

@@ -74,6 +74,7 @@ typedef struct {
     int32_t   resize_start_mx;
     int32_t   resize_start_my;
     int32_t   snap_side;
+    int       reap_tids[DE_MAX_WINDOWS];
 } DeWindowManager;
 
 void de_wm_init(DeWindowManager* wm);

@@ -3,6 +3,27 @@
 #include "de_wm.h"
 #include "de_gfx.h"
 
+static DeWmRegistry* g_wm_reg = 0;
+
+static void init_wm_registry(void) {
+    if (g_wm_reg) return;
+    int id = sys_shm_alloc(4096);
+    if (id < 0) return;
+    DeWmRegistry* r = (DeWmRegistry*)sys_shm_map(id);
+    if (!r) return;
+    r->magic = DE_WM_REG_MAGIC;
+    r->req_seq = 0;
+    r->ack_seq = 0;
+    r->req_w = 640;
+    r->req_h = 420;
+    r->req_pid = -1;
+    r->resp_shm_id = -1;
+    r->req_title[0] = '\0';
+    g_wm_reg = r;
+
+    (void)id;
+}
+
 static DeRect get_work_area(const DeTheme* theme) {
     DeRect r;
     r.x = 12;
@@ -30,7 +51,9 @@ void de_wm_init(DeWindowManager* wm) {
     wm->drag_win = 0;
     wm->resize_mode = 0;
     wm->snap_side = 0;
+    init_wm_registry();
     for (int i = 0; i < DE_MAX_WINDOWS; i++) {
+        wm->reap_tids[i] = -1;
         wm->pool[i].in_use = false;
         wm->pool[i].shm_ipc = 0;
         wm->z_order[i] = 0;
@@ -135,6 +158,12 @@ DeWindow* de_wm_create_window(DeWindowManager* wm, const DeTheme* theme, const c
 void de_wm_close_window(DeWindowManager* wm, DeWindow* win) {
     if (!wm || !win || !win->in_use) return;
     if (win->shm_ipc) win->shm_ipc->close_req = 1;
+    if (win->child_tid >= 0) {
+        for (int i = 0; i < DE_MAX_WINDOWS; i++) {
+            if (wm->reap_tids[i] < 0) { wm->reap_tids[i] = win->child_tid; break; }
+        }
+        win->child_tid = -1;
+    }
     if (win->on_close) win->on_close(win);
     win->in_use = false;
     win->visible = false;
@@ -166,6 +195,13 @@ void de_wm_send_key(DeWindowManager* wm, int sc) {
     if (!wm || !wm->focused || !wm->focused->in_use) return;
     DeWindow* w = wm->focused;
     if (w->shm_ipc) {
+        uint32_t wi = w->shm_ipc->ev_write_idx & 63u;
+        w->shm_ipc->ev_ring[wi].type = 4;
+        w->shm_ipc->ev_ring[wi].buttons = 0;
+        w->shm_ipc->ev_ring[wi].x = 0;
+        w->shm_ipc->ev_ring[wi].y = 0;
+        w->shm_ipc->ev_ring[wi].scancode = sc;
+        w->shm_ipc->ev_write_idx++;
         w->shm_ipc->key_scancode = sc;
         w->shm_ipc->key_seq++;
     }
@@ -173,6 +209,66 @@ void de_wm_send_key(DeWindowManager* wm, int sc) {
 
 bool de_wm_poll_shm(DeWindowManager* wm, const DeTheme* theme, int* out_req_theme) {
     bool changed = false;
+    if (g_wm_reg && g_wm_reg->req_seq != g_wm_reg->ack_seq) {
+        int32_t rw = g_wm_reg->req_w > 120 ? g_wm_reg->req_w : 540;
+        int32_t rh = g_wm_reg->req_h > 80 ? g_wm_reg->req_h : 360;
+        if (rw > SCREEN_W - 40) rw = SCREEN_W - 40;
+        if (rh > SCREEN_H - theme->bar_h - theme->dock_h - 40) rh = SCREEN_H - theme->bar_h - theme->dock_h - 40;
+        int32_t rx = 180 + (int32_t)(wm->count * 32);
+        int32_t ry = theme->bar_h + 40 + (int32_t)(wm->count * 24);
+        const char* title = g_wm_reg->req_title[0] ? g_wm_reg->req_title : "Application";
+
+        int shm_id = sys_shm_alloc(DE_IPC_SHM_SIZE);
+        DeWindowIpc* ipc = (shm_id >= 0) ? (DeWindowIpc*)sys_shm_map(shm_id) : 0;
+        DeWindow* win = (ipc) ? de_wm_create_window(wm, theme, title, rx, ry, rw, rh + theme->title_h, 100 + (int)wm->count) : 0;
+        if (win && ipc) {
+            ipc->magic = DE_IPC_MAGIC;
+            ipc->win_w = rw;
+            ipc->win_h = rh;
+            ipc->mouse_x = 0; ipc->mouse_y = 0; ipc->mouse_buttons = 0; ipc->mouse_seq = 0;
+            ipc->key_scancode = 0; ipc->key_seq = 0;
+            ipc->close_req = 0;
+            ipc->theme_id = (uint32_t)theme->id;
+            ipc->accent_rgb = ((uint32_t)theme->accent.r << 16) | ((uint32_t)theme->accent.g << 8) | theme->accent.b;
+            ipc->frame_seq = 0; ipc->req_theme_id = 0; ipc->theme_req_seq = 0;
+            ipc->surface_shm_id = -1; ipc->surface_w = 0; ipc->surface_h = 0;
+            ipc->damage_x = 0; ipc->damage_y = 0; ipc->damage_w = 0; ipc->damage_h = 0;
+            ipc->ev_write_idx = 0; ipc->ev_read_idx = 0;
+            ipc->cmd_count = 0;
+            win->shm_ipc = ipc;
+            win->shm_id = shm_id;
+            win->child_tid = g_wm_reg->req_pid;
+            g_wm_reg->resp_shm_id = shm_id;
+            changed = true;
+        } else {
+            g_wm_reg->resp_shm_id = -1;
+        }
+        g_wm_reg->ack_seq = g_wm_reg->req_seq;
+    }
+    int has_reap = 0;
+    for (int i = 0; i < DE_MAX_WINDOWS; i++) {
+        if (wm->reap_tids[i] >= 0) { has_reap = 1; break; }
+    }
+    if (has_reap) {
+        PxTaskInfo list[32];
+        int cnt = sys_ps(list, 32);
+        for (int i = 0; i < DE_MAX_WINDOWS; i++) {
+            int tid = wm->reap_tids[i];
+            if (tid < 0) continue;
+            int found = 0, zombie = 0;
+            for (int k = 0; k < cnt; k++) {
+                if (list[k].id == tid) {
+                    found = 1;
+                    if (list[k].state == 2) zombie = 1;
+                    break;
+                }
+            }
+            if (!found || zombie) {
+                if (zombie) sys_wait(tid);
+                wm->reap_tids[i] = -1;
+            }
+        }
+    }
     for (uint32_t i = 0; i < wm->count; i++) {
         DeWindow* w = wm->z_order[i];
         if (!w || !w->in_use || !w->shm_ipc) continue;
@@ -260,8 +356,17 @@ bool de_wm_handle_mouse(DeWindowManager* wm, const DeTheme* theme, int32_t mx, i
                 int32_t cx = w->x;
                 int32_t cy = w->y + theme->title_h;
                 if (w->shm_ipc) {
-                    w->shm_ipc->mouse_x = mx - cx;
-                    w->shm_ipc->mouse_y = my - cy;
+                    int16_t lx = (int16_t)(mx - cx);
+                    int16_t ly = (int16_t)(my - cy);
+                    uint32_t wi = w->shm_ipc->ev_write_idx & 63u;
+                    w->shm_ipc->ev_ring[wi].type = 1;
+                    w->shm_ipc->ev_ring[wi].buttons = 1;
+                    w->shm_ipc->ev_ring[wi].x = lx;
+                    w->shm_ipc->ev_ring[wi].y = ly;
+                    w->shm_ipc->ev_ring[wi].scancode = 0;
+                    w->shm_ipc->ev_write_idx++;
+                    w->shm_ipc->mouse_x = lx;
+                    w->shm_ipc->mouse_y = ly;
                     w->shm_ipc->mouse_buttons = 1;
                     w->shm_ipc->mouse_seq++;
                     return true;
@@ -333,6 +438,23 @@ bool de_wm_handle_mouse(DeWindowManager* wm, const DeTheme* theme, int32_t mx, i
         }
         wm->drag_win = 0;
         wm->resize_mode = 0;
+    }
+
+    if (!left_down && wm->focused && wm->focused->shm_ipc && wm->focused->shm_ipc->mouse_buttons != 0) {
+        DeWindow* fw = wm->focused;
+        int16_t lx = (int16_t)(mx - fw->x);
+        int16_t ly = (int16_t)(my - (fw->y + theme->title_h));
+        uint32_t wi = fw->shm_ipc->ev_write_idx & 63u;
+        fw->shm_ipc->ev_ring[wi].type = 2;
+        fw->shm_ipc->ev_ring[wi].buttons = 0;
+        fw->shm_ipc->ev_ring[wi].x = lx;
+        fw->shm_ipc->ev_ring[wi].y = ly;
+        fw->shm_ipc->ev_ring[wi].scancode = 0;
+        fw->shm_ipc->ev_write_idx++;
+        fw->shm_ipc->mouse_x = lx;
+        fw->shm_ipc->mouse_y = ly;
+        fw->shm_ipc->mouse_buttons = 0;
+        fw->shm_ipc->mouse_seq++;
     }
 
     return consumed;

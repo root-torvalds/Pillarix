@@ -6,6 +6,7 @@ void de_gfx_init(const DeTheme* theme);
 void de_gfx_build_wallpaper(const DeTheme* theme);
 void de_gfx_draw_wallpaper(void);
 void de_gfx_swap(void);
+void de_gfx_swap_rect(int32_t x, int32_t y, int32_t w, int32_t h);
 
 void de_gfx_set_clip(DeRect r);
 void de_gfx_reset_clip(void);

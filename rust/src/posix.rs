@@ -3,11 +3,12 @@ use core::mem::size_of;
 use crate::ext4;
 use crate::ext4::types::Ext4DirItem;
 use crate::ffi::{
-    kbd_wait_char, px_spawn, px_wait, sched_block_current, sched_clone_user_thread,
-    sched_current_heap_bounds, sched_current_tgid, sched_current_tid,
-    sched_current_user_bounds, sched_exit_current, sched_exit_group, sched_get_current_fs_base,
-    sched_get_total_ticks, sched_prepare_block_current, sched_set_current_fs_base,
-    sched_wake_task, sched_yield, smp_cpu_count, user_ptr_ok,
+    kbd_wait_char, px_spawn, px_wait, sched_block_current, sched_block_current_until,
+    sched_clone_user_thread, sched_current_exe_path, sched_current_heap_bounds,
+    sched_current_tgid, sched_current_tid, sched_current_user_bounds, sched_exit_current,
+    sched_exit_group, sched_get_current_fs_base, sched_get_total_ticks,
+    sched_prepare_block_current, sched_set_current_fs_base, sched_wake_task, sched_yield,
+    smp_cpu_count, user_ptr_ok,
 };
 use crate::sync::IrqSpinlock;
 use crate::syscall::sys_write;
@@ -15,9 +16,14 @@ use crate::syscall::sys_write;
 const MAX_TASKS: usize = 32;
 const MAX_FDS: usize = 32;
 const MAX_PATH: usize = 256;
-const FILE_IO_BUF: usize = 256 * 1024;
+const FILE_IO_BUF: usize = 2 * 1024 * 1024;
 const MAX_PIPES: usize = 16;
 const PIPE_BUF_SIZE: usize = 4096;
+const MAX_EVENTFDS: usize = 16;
+const MAX_VM_REGIONS: usize = 128;
+const MAP_FIXED: u64 = 0x10;
+const MAP_ANONYMOUS: u64 = 0x20;
+const EFD_SEMAPHORE: u64 = 1;
 const MAX_PTYS: usize = 8;
 const PTY_BUF_SIZE: usize = 4096;
 const MAX_SIGNALS: usize = 32;
@@ -237,6 +243,7 @@ enum FdKind {
     Dir,
     PipeRead,
     PipeWrite,
+    EventFd,
     PtyMaster,
     PtySlave,
     DevNull,
@@ -414,6 +421,33 @@ impl PtyPair {
 }
 
 #[derive(Copy, Clone)]
+struct EventFdState {
+    used: bool,
+    refs: u16,
+    counter: u64,
+    semaphore: bool,
+}
+
+impl EventFdState {
+    const fn empty() -> Self {
+        Self { used: false, refs: 0, counter: 0, semaphore: false }
+    }
+}
+
+#[derive(Copy, Clone)]
+struct VmRegion {
+    used: bool,
+    start: u64,
+    len: u64,
+}
+
+impl VmRegion {
+    const fn empty() -> Self {
+        Self { used: false, start: 0, len: 0 }
+    }
+}
+
+#[derive(Copy, Clone)]
 struct TaskPosix {
     inited: bool,
     tgid: usize,
@@ -437,6 +471,7 @@ struct TaskPosix {
     tid_address: u64,
     rlimit_nofile: [u64; 2],
     rlimit_as: [u64; 2],
+    vm_regions: [VmRegion; MAX_VM_REGIONS],
     fds: [FdEntry; MAX_FDS],
 }
 
@@ -474,6 +509,7 @@ impl TaskPosix {
             tid_address: 0,
             rlimit_nofile: [MAX_FDS as u64, MAX_FDS as u64],
             rlimit_as: [2 * 1024 * 1024, 2 * 1024 * 1024],
+            vm_regions: [VmRegion::empty(); MAX_VM_REGIONS],
             fds: [FdEntry::empty(); MAX_FDS],
         }
     }
@@ -506,6 +542,9 @@ impl TaskPosix {
         self.termios[0..4].copy_from_slice(&0x0500u32.to_le_bytes());
         self.termios[4..8].copy_from_slice(&0x0005u32.to_le_bytes());
         self.termios[12..16].copy_from_slice(&0x000Bu32.to_le_bytes());
+        for r in self.vm_regions.iter_mut() {
+            *r = VmRegion::empty();
+        }
         for fd in self.fds.iter_mut() {
             *fd = FdEntry::empty();
         }
@@ -540,7 +579,9 @@ impl FutexWaiter {
 struct PosixTable {
     tasks: [TaskPosix; MAX_TASKS],
     futex_waiters: [FutexWaiter; MAX_TASKS],
+    poll_waiters: [bool; MAX_TASKS],
     pipes: [PipeChan; MAX_PIPES],
+    eventfds: [EventFdState; MAX_EVENTFDS],
     ptys: [PtyPair; MAX_PTYS],
     io_buf: [u8; FILE_IO_BUF],
     dir_items: [Ext4DirItem; 64],
@@ -550,7 +591,9 @@ struct PosixTable {
 static POSIX_LOCK: IrqSpinlock<PosixTable> = IrqSpinlock::new(PosixTable {
     tasks: [TaskPosix::new(); MAX_TASKS],
     futex_waiters: [FutexWaiter::empty(); MAX_TASKS],
+    poll_waiters: [false; MAX_TASKS],
     pipes: [PipeChan::empty(); MAX_PIPES],
+    eventfds: [EventFdState::empty(); MAX_EVENTFDS],
     ptys: [PtyPair::empty(); MAX_PTYS],
     io_buf: [0u8; FILE_IO_BUF],
     dir_items: [Ext4DirItem {
@@ -566,6 +609,7 @@ pub extern "C" fn posix_cleanup_task(tid: i32) {
         let idx = tid as usize;
         let mut tbl = POSIX_LOCK.lock();
         tbl.futex_waiters[idx] = FutexWaiter::empty();
+        tbl.poll_waiters[idx] = false;
         let t = tbl.tasks[idx];
         let is_leader = !t.inited || t.tgid == idx;
         if is_leader {
@@ -620,8 +664,10 @@ fn ensure_task_init(t: &mut TaskPosix, tid: usize) {
         let mut hstart = 0u64;
         let mut hend = 0u64;
         if unsafe { sched_current_heap_bounds(&mut hstart, &mut hend) } != 0 && hend > hstart {
+            let span = hend - hstart;
+            let brk_cap = (span / 4).min(4 * 1024 * 1024);
             t.brk_min = hstart;
-            t.brk_max = hend;
+            t.brk_max = hstart + brk_cap;
             t.brk_cur = hstart;
         } else {
             let mut base = 0u64;
@@ -633,6 +679,129 @@ fn ensure_task_init(t: &mut TaskPosix, tid: usize) {
             }
         }
     }
+}
+
+fn wake_poll_waiters_locked(tbl: &mut PosixTable) {
+    for tid in 0..MAX_TASKS {
+        if tbl.poll_waiters[tid] {
+            tbl.poll_waiters[tid] = false;
+            let _ = unsafe { sched_wake_task(tid as i32) };
+        }
+    }
+}
+
+fn vm_overlaps(a_start: u64, a_len: u64, b_start: u64, b_len: u64) -> bool {
+    let a_end = a_start.saturating_add(a_len);
+    let b_end = b_start.saturating_add(b_len);
+    a_start < b_end && b_start < a_end
+}
+
+fn vm_alloc_region(t: &mut TaskPosix, hint: u64, len: u64, fixed: bool) -> Result<u64, i64> {
+    let mut hstart = 0u64;
+    let mut hend = 0u64;
+    if unsafe { sched_current_heap_bounds(&mut hstart, &mut hend) } == 0 || hend <= hstart {
+        hstart = t.brk_min;
+        hend = t.brk_max;
+    }
+    let floor = t.brk_max.max(hstart);
+    if hend <= floor || len > (hend - floor) {
+        return Err(-ENOMEM);
+    }
+
+    if fixed {
+        if (hint & 4095) != 0 || hint < floor || hint.saturating_add(len) > hend {
+            return Err(-EINVAL);
+        }
+        let end = hint + len;
+        for i in 0..MAX_VM_REGIONS {
+            if !t.vm_regions[i].used { continue; }
+            let r = t.vm_regions[i];
+            if !vm_overlaps(r.start, r.len, hint, len) { continue; }
+            let r_end = r.start + r.len;
+            if r.start >= hint && r_end <= end {
+                t.vm_regions[i].used = false;
+            } else if r.start < hint && r_end > end {
+                t.vm_regions[i].len = hint - r.start;
+                for j in 0..MAX_VM_REGIONS {
+                    if !t.vm_regions[j].used {
+                        t.vm_regions[j] = VmRegion { used: true, start: end, len: r_end - end };
+                        break;
+                    }
+                }
+            } else if r.start < hint {
+                t.vm_regions[i].len = hint - r.start;
+            } else {
+                t.vm_regions[i].start = end;
+                t.vm_regions[i].len = r_end - end;
+            }
+        }
+        for i in 0..MAX_VM_REGIONS {
+            if !t.vm_regions[i].used {
+                t.vm_regions[i] = VmRegion { used: true, start: hint, len };
+                unsafe { core::ptr::write_bytes(hint as *mut u8, 0, len as usize); }
+                return Ok(hint);
+            }
+        }
+        return Err(-ENOMEM);
+    }
+
+    let mut cand = floor;
+    loop {
+        if cand.saturating_add(len) > hend {
+            return Err(-ENOMEM);
+        }
+        let mut conflict_end = 0u64;
+        for i in 0..MAX_VM_REGIONS {
+            if !t.vm_regions[i].used { continue; }
+            let r = t.vm_regions[i];
+            if vm_overlaps(cand, len, r.start, r.len) {
+                let re = r.start + r.len;
+                if re > conflict_end { conflict_end = re; }
+            }
+        }
+        if conflict_end == 0 {
+            for i in 0..MAX_VM_REGIONS {
+                if !t.vm_regions[i].used {
+                    t.vm_regions[i] = VmRegion { used: true, start: cand, len };
+                    unsafe { core::ptr::write_bytes(cand as *mut u8, 0, len as usize); }
+                    return Ok(cand);
+                }
+            }
+            return Err(-ENOMEM);
+        }
+        cand = (conflict_end + 4095) & !4095;
+    }
+}
+
+fn vm_free_region(t: &mut TaskPosix, addr: u64, len: u64) -> i64 {
+    if (addr & 4095) != 0 || len == 0 {
+        return -EINVAL;
+    }
+    let aligned_len = (len + 4095) & !4095;
+    let end = addr.saturating_add(aligned_len);
+    for i in 0..MAX_VM_REGIONS {
+        if !t.vm_regions[i].used { continue; }
+        let r = t.vm_regions[i];
+        if !vm_overlaps(r.start, r.len, addr, aligned_len) { continue; }
+        let r_end = r.start + r.len;
+        if r.start >= addr && r_end <= end {
+            t.vm_regions[i].used = false;
+        } else if r.start < addr && r_end > end {
+            t.vm_regions[i].len = addr - r.start;
+            for j in 0..MAX_VM_REGIONS {
+                if !t.vm_regions[j].used {
+                    t.vm_regions[j] = VmRegion { used: true, start: end, len: r_end - end };
+                    break;
+                }
+            }
+        } else if r.start < addr {
+            t.vm_regions[i].len = addr - r.start;
+        } else {
+            t.vm_regions[i].start = end;
+            t.vm_regions[i].len = r_end - end;
+        }
+    }
+    0
 }
 
 fn futex_wake_locked(tbl: &mut PosixTable, uaddr: u64, max_wake: usize) -> i64 {
@@ -891,6 +1060,11 @@ fn close_fd_locked(tbl: &mut PosixTable, tid: usize, fd: usize) -> i64 {
         if p.readers == 0 && p.writers == 0 {
             p.used = false;
         }
+        wake_poll_waiters_locked(tbl);
+    } else if ent.kind == FdKind::EventFd && ent.aux_id < MAX_EVENTFDS {
+        let e = &mut tbl.eventfds[ent.aux_id];
+        if e.refs > 0 { e.refs -= 1; }
+        if e.refs == 0 { e.used = false; }
     } else if ent.kind == FdKind::PtyMaster && ent.aux_id < MAX_PTYS {
         tbl.ptys[ent.aux_id].used = false;
     }
@@ -1135,6 +1309,37 @@ fn sys_posix_read_at(fd: i64, buf_ptr: u64, count: u64, explicit_off: Option<usi
             }
             n as i64
         }
+        FdKind::EventFd => {
+            let eid = entry.aux_id;
+            if eid >= MAX_EVENTFDS || dst.len() < 8 {
+                return -EINVAL;
+            }
+            loop {
+                {
+                    let mut tbl = POSIX_LOCK.lock();
+                    let e = &mut tbl.eventfds[eid];
+                    if e.counter > 0 {
+                        let val = if e.semaphore {
+                            e.counter -= 1;
+                            1u64
+                        } else {
+                            let v = e.counter;
+                            e.counter = 0;
+                            v
+                        };
+                        dst[..8].copy_from_slice(&val.to_le_bytes());
+                        wake_poll_waiters_locked(&mut tbl);
+                        return 8;
+                    }
+                    if (entry.flags & O_NONBLOCK) != 0 {
+                        return -EAGAIN;
+                    }
+                    tbl.poll_waiters[tid] = true;
+                    unsafe { sched_prepare_block_current() };
+                }
+                unsafe { sched_block_current() };
+            }
+        }
         FdKind::PipeRead => {
             let pid = entry.aux_id;
             if pid >= MAX_PIPES {
@@ -1278,6 +1483,9 @@ fn sys_posix_write_at(fd: i64, buf_ptr: u64, count: u64, explicit_off: Option<us
                     p.len += 1;
                     written += 1;
                 }
+                if written > 0 {
+                    wake_poll_waiters_locked(&mut tbl);
+                }
                 if written == src.len() || (entry.flags & O_NONBLOCK) != 0 {
                     return if written > 0 { written as i64 } else { -EAGAIN };
                 }
@@ -1285,6 +1493,37 @@ fn sys_posix_write_at(fd: i64, buf_ptr: u64, count: u64, explicit_off: Option<us
                 unsafe { sched_yield() };
             }
             written as i64
+        }
+        FdKind::EventFd => {
+            let eid = entry.aux_id;
+            if eid >= MAX_EVENTFDS || src.len() < 8 {
+                return -EINVAL;
+            }
+            let val = u64::from_le_bytes([
+                src[0], src[1], src[2], src[3], src[4], src[5], src[6], src[7],
+            ]);
+            if val == u64::MAX {
+                return -EINVAL;
+            }
+            loop {
+                {
+                    let mut tbl = POSIX_LOCK.lock();
+                    let e = &mut tbl.eventfds[eid];
+                    if let Some(next) = e.counter.checked_add(val) {
+                        if next < u64::MAX {
+                            e.counter = next;
+                            wake_poll_waiters_locked(&mut tbl);
+                            return 8;
+                        }
+                    }
+                    if (entry.flags & O_NONBLOCK) != 0 {
+                        return -EAGAIN;
+                    }
+                    tbl.poll_waiters[tid] = true;
+                    unsafe { sched_prepare_block_current() };
+                }
+                unsafe { sched_block_current() };
+            }
         }
         FdKind::PtyMaster => {
             let pid = entry.aux_id;
@@ -1481,6 +1720,15 @@ fn sys_posix_poll(fds_ptr: u64, nfds: u64, timeout_ms: i64) -> i64 {
                             pfd.revents |= POLLHUP;
                         }
                     }
+                    FdKind::EventFd => {
+                        let e = &tbl.eventfds[ent.aux_id];
+                        if e.counter > 0 {
+                            pfd.revents |= pfd.events & POLLIN;
+                        }
+                        if e.counter < u64::MAX - 1 {
+                            pfd.revents |= pfd.events & POLLOUT;
+                        }
+                    }
                     FdKind::PipeWrite => {
                         let p = &tbl.pipes[ent.aux_id];
                         if p.readers == 0 {
@@ -1520,12 +1768,26 @@ fn sys_posix_poll(fds_ptr: u64, nfds: u64, timeout_ms: i64) -> i64 {
             }
         }
         if ready > 0 || timeout_ms == 0 {
+            let mut tbl = POSIX_LOCK.lock();
+            tbl.poll_waiters[tid] = false;
             return ready;
         }
-        if unsafe { sched_get_total_ticks() }.saturating_sub(start_ticks) >= wait_ticks {
+        let now = unsafe { sched_get_total_ticks() };
+        if timeout_ms >= 0 && now.saturating_sub(start_ticks) >= wait_ticks {
+            let mut tbl = POSIX_LOCK.lock();
+            tbl.poll_waiters[tid] = false;
             return 0;
         }
-        unsafe { sched_yield() };
+        {
+            let mut tbl = POSIX_LOCK.lock();
+            tbl.poll_waiters[tid] = true;
+            unsafe { sched_prepare_block_current() };
+        }
+        if timeout_ms < 0 {
+            unsafe { sched_block_current() };
+        } else {
+            unsafe { sched_block_current_until(start_ticks + wait_ticks) };
+        }
     }
 }
 
@@ -1584,6 +1846,8 @@ fn sys_posix_dup_common(oldfd: i64, min_fd: usize, cloexec: bool) -> i64 {
         tbl.pipes[ent.aux_id].readers += 1;
     } else if ent.kind == FdKind::PipeWrite && ent.aux_id < MAX_PIPES {
         tbl.pipes[ent.aux_id].writers += 1;
+    } else if ent.kind == FdKind::EventFd && ent.aux_id < MAX_EVENTFDS {
+        tbl.eventfds[ent.aux_id].refs += 1;
     }
     ent.fd_flags = if cloexec { FD_CLOEXEC } else { 0 };
     let Some(nfd) = alloc_fd_in_task(&mut tbl.tasks[tid], min_fd) else {
@@ -1616,6 +1880,70 @@ fn dbg_hex(v: u64) {
         }
         sh -= 4;
     }
+}
+
+fn sys_posix_eventfd(initval: u64, flags: u64) -> i64 {
+    let tid = current_tid();
+    let mut tbl = POSIX_LOCK.lock();
+    ensure_task_init(&mut tbl.tasks[tid], tid);
+
+    let mut efd_idx = None;
+    for i in 0..MAX_EVENTFDS {
+        if !tbl.eventfds[i].used {
+            tbl.eventfds[i] = EventFdState {
+                used: true,
+                refs: 1,
+                counter: initval,
+                semaphore: (flags & EFD_SEMAPHORE) != 0,
+            };
+            efd_idx = Some(i);
+            break;
+        }
+    }
+    let Some(eid) = efd_idx else {
+        return -EMFILE;
+    };
+    let Some(fd) = alloc_fd_in_task(&mut tbl.tasks[tid], 3) else {
+        tbl.eventfds[eid] = EventFdState::empty();
+        return -EMFILE;
+    };
+    tbl.tasks[tid].fds[fd] = FdEntry {
+        kind: FdKind::EventFd,
+        flags: if (flags & O_NONBLOCK) != 0 { O_NONBLOCK } else { 0 },
+        fd_flags: if (flags & O_CLOEXEC) != 0 { FD_CLOEXEC } else { 0 },
+        offset: 0,
+        aux_id: eid,
+        path_len: 0,
+        path: [0; MAX_PATH],
+    };
+    fd as i64
+}
+
+fn sys_posix_readlink(dirfd: i64, path_ptr: u64, buf_ptr: u64, bufsiz: u64) -> i64 {
+    let mut pbuf = [0u8; MAX_PATH];
+    let Some(raw) = read_user_cstr(path_ptr, &mut pbuf) else {
+        return -EFAULT;
+    };
+    let mut resolved = [0u8; MAX_PATH];
+    let rlen = match resolve_at(dirfd, raw, &mut resolved) {
+        Ok(n) => n,
+        Err(e) => return e,
+    };
+    let path = path_str(&resolved, rlen);
+    if path == "/proc/self/exe" {
+        let mut exe = [0u8; MAX_PATH];
+        let elen = unsafe { sched_current_exe_path(exe.as_mut_ptr(), MAX_PATH as i32) };
+        if elen <= 0 {
+            return -ENOENT;
+        }
+        let copy_len = (elen as usize).min(bufsiz as usize);
+        let Some(dst) = user_slice_mut(buf_ptr, copy_len as u64) else {
+            return -EFAULT;
+        };
+        dst.copy_from_slice(&exe[..copy_len]);
+        return copy_len as i64;
+    }
+    -EINVAL
 }
 
 #[no_mangle]
@@ -1673,7 +2001,7 @@ pub extern "C" fn posix_syscall_dispatch(
                     st.st_mode = 0o020666;
                     st.st_blksize = 4096;
                 }
-                FdKind::PipeRead | FdKind::PipeWrite => {
+                FdKind::PipeRead | FdKind::PipeWrite | FdKind::EventFd => {
                     st.st_mode = 0o010600;
                     st.st_blksize = 4096;
                 }
@@ -1713,17 +2041,41 @@ pub extern "C" fn posix_syscall_dispatch(
         9 => {                                                                         // mmap
             let len = (a2 + 4095) & !4095;
             if len == 0 { return -EINVAL; }
-            let tid = current_tid();
+            let fixed = (a4 & MAP_FIXED) != 0;
+            let anon = (a4 & MAP_ANONYMOUS) != 0;
+            let fd = a5 as i32 as i64;
+            let file_off = a6 as usize;
+            let leader = current_tgid();
             let mut tbl = POSIX_LOCK.lock();
-            ensure_task_init(&mut tbl.tasks[tid], tid);
-            let t = &mut tbl.tasks[tid];
-            let aligned = (t.brk_cur + 4095) & !4095;
-            if aligned.saturating_add(len) > t.brk_max { return -ENOMEM; }
-            t.brk_cur = aligned + len;
-            unsafe { core::ptr::write_bytes(aligned as *mut u8, 0, len as usize); }
-            aligned as i64
+            ensure_task_init(&mut tbl.tasks[leader], leader);
+            let addr = match vm_alloc_region(&mut tbl.tasks[leader], a1, len, fixed) {
+                Ok(a) => a,
+                Err(e) => return e,
+            };
+            if !anon && fd >= 0 && (fd as usize) < MAX_FDS {
+                let ent = tbl.tasks[leader].fds[fd as usize];
+                if ent.kind == FdKind::File {
+                    let path = path_str(&ent.path, ent.path_len);
+                    let total = ext4::ext4_read_file_to_buffer(path, &mut tbl.io_buf);
+                    if total > 0 && file_off < (total as usize) {
+                        let avail = (total as usize) - file_off;
+                        let copy_n = avail.min(a2 as usize).min(len as usize);
+                        unsafe {
+                            let dst = core::slice::from_raw_parts_mut(addr as *mut u8, copy_n);
+                            dst.copy_from_slice(&tbl.io_buf[file_off..file_off + copy_n]);
+                        }
+                    }
+                }
+            }
+            addr as i64
         }
-        10 | 11 | 26 | 27 | 28 => 0,                                                   // mprotect, munmap, msync, mincore, madvise
+        11 => {                                                                        // munmap
+            let leader = current_tgid();
+            let mut tbl = POSIX_LOCK.lock();
+            ensure_task_init(&mut tbl.tasks[leader], leader);
+            vm_free_region(&mut tbl.tasks[leader], a1, a2)
+        }
+        10 | 26 | 27 | 28 => 0,                                                        // mprotect, msync, mincore, madvise
         12 => {                                                                        // brk
             let tid = current_tid();
             let mut tbl = POSIX_LOCK.lock();
@@ -1949,6 +2301,8 @@ pub extern "C" fn posix_syscall_dispatch(
                 tbl.pipes[ent.aux_id].readers += 1;
             } else if ent.kind == FdKind::PipeWrite && ent.aux_id < MAX_PIPES {
                 tbl.pipes[ent.aux_id].writers += 1;
+            } else if ent.kind == FdKind::EventFd && ent.aux_id < MAX_EVENTFDS {
+                tbl.eventfds[ent.aux_id].refs += 1;
             }
             ent.fd_flags = 0;
             tbl.tasks[tid].fds[newfd as usize] = ent;
@@ -2155,7 +2509,7 @@ pub extern "C" fn posix_syscall_dispatch(
         }
         85 => sys_posix_open(AT_FDCWD, a1, O_CREAT | O_WRONLY | O_TRUNC),              // creat
         86 | 88 => -EPERM,                                                             // link, symlink
-        89 => -EINVAL,                                                                 // readlink
+        89 => sys_posix_readlink(AT_FDCWD, a1, a2, a3),                                // readlink
         90 | 91 | 92 | 93 | 94 => 0,                                                   // chmod, fchmod, chown, fchown, lchown
         95 => {                                                                        // umask
             let tid = current_tid();
@@ -2426,7 +2780,7 @@ pub extern "C" fn posix_syscall_dispatch(
             if r == 0 { 0 } else if r == -21 { -ENOTEMPTY } else { -ENOENT }
         }
         264 => sys_posix_rename(a1 as i64, a2, a3 as i64, a4),                         // renameat
-        267 => -EINVAL,                                                                // readlinkat
+        267 => sys_posix_readlink(a1 as i64, a2, a3, a4),                              // readlinkat
         269 => {                                                                       // faccessat
             let mut pbuf = [0u8; MAX_PATH];
             let Some(raw) = read_user_cstr(a2, &mut pbuf) else { return -EFAULT; };
@@ -2456,6 +2810,8 @@ pub extern "C" fn posix_syscall_dispatch(
             tbl.tasks[tid].fds[newfd as usize] = ent;
             newfd
         }
+        284 => sys_posix_eventfd(a1, 0),                                               // eventfd
+        290 => sys_posix_eventfd(a1, a2),                                              // eventfd2
         293 => sys_posix_pipe(a1, a2),                                                 // pipe2
         302 => {                                                                       // prlimit64
             let tid = current_tid();
@@ -2473,7 +2829,7 @@ pub extern "C" fn posix_syscall_dispatch(
             0
         }
         273 => 0,                                                                      // set_robust_list
-        274 | 334 => -ENOSYS,                                                          // get_robust_list, rseq
+        204 | 274 | 332 | 334 => -ENOSYS,                                              // sched_getaffinity, get_robust_list, statx, rseq
         318 => {                                                                       // getrandom
             let Some(out) = user_slice_mut(a1, a2) else { return -EFAULT; };
             let mut tbl = POSIX_LOCK.lock();
