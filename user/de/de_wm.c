@@ -143,6 +143,8 @@ DeWindow* de_wm_create_window(DeWindowManager* wm, const DeTheme* theme, const c
     win->child_tid = -1;
     win->last_frame_seq = 0;
     win->last_theme_req_seq = 0;
+    win->cached_surface_shm_id = -1;
+    win->cached_surface_ptr = 0;
     win->cmd_count = 0;
     win->btn_count = 0;
     win->on_paint = 0;
@@ -507,9 +509,12 @@ void de_wm_render(DeWindowManager* wm, const DeTheme* theme, int32_t mx, int32_t
 
         if (w->shm_ipc && w->shm_ipc->magic == DE_IPC_MAGIC) {
             if (w->shm_ipc->surface_shm_id >= 0 && w->shm_ipc->surface_w > 0 && w->shm_ipc->surface_h > 0) {
-                const uint32_t* surf = (const uint32_t*)sys_shm_map(w->shm_ipc->surface_shm_id);
-                if (surf) {
-                    de_gfx_blit_rgb32(client_x, client_y, (int32_t)w->shm_ipc->surface_w, (int32_t)w->shm_ipc->surface_h, surf, (int32_t)w->shm_ipc->surface_w);
+                if (w->cached_surface_shm_id != w->shm_ipc->surface_shm_id || !w->cached_surface_ptr) {
+                    w->cached_surface_ptr = (const uint32_t*)sys_shm_map(w->shm_ipc->surface_shm_id);
+                    w->cached_surface_shm_id = w->shm_ipc->surface_shm_id;
+                }
+                if (w->cached_surface_ptr) {
+                    de_gfx_blit_rgb32(client_x, client_y, (int32_t)w->shm_ipc->surface_w, (int32_t)w->shm_ipc->surface_h, w->cached_surface_ptr, (int32_t)w->shm_ipc->surface_w);
                 }
             }
             uint32_t cnt = w->shm_ipc->cmd_count;

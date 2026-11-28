@@ -66,12 +66,13 @@ int main(int argc, char** argv) {
         int32_t my = (int32_t)mouse.y;
         bool left_down = (mouse.buttons & MOUSE_LEFT) != 0;
         bool left_pressed = left_down && !(prev_buttons & MOUSE_LEFT);
+        bool left_released = !left_down && ((prev_buttons & MOUSE_LEFT) != 0);
 
         if (mx != prev_mx || my != prev_my || mouse.buttons != prev_buttons) {
             g_dirty = true;
         }
 
-        if (left_pressed || (left_down && g_wm.drag_win) || (!left_down && g_wm.drag_win)) {
+        if (left_pressed || left_released || (left_down && g_wm.drag_win) || (!left_down && g_wm.drag_win)) {
             if (g_launcher.active && de_launcher_handle_mouse(&g_launcher, &shell_cb, mx, my, left_pressed)) {
                 g_dirty = true;
             } else if (de_panel_handle_mouse(&g_panel, &g_theme, &shell_cb, mx, my, left_pressed)) {
@@ -83,8 +84,8 @@ int main(int argc, char** argv) {
             }
         }
 
-        int sc = get_scancode(0);
-        if (sc > 0) {
+        int sc;
+        while ((sc = get_scancode(0)) > 0) {
             g_dirty = true;
             if (sc == 0x38) g_alt_down = true;
             else if (sc == 0xB8) g_alt_down = false;

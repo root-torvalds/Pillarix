@@ -46,6 +46,8 @@ struct DeWindow {
     int          child_tid;
     uint32_t     last_frame_seq;
     uint32_t     last_theme_req_seq;
+    int32_t      cached_surface_shm_id;
+    const uint32_t* cached_surface_ptr;
 
     DeDrawCmd cmds[DE_MAX_CMDS];
     uint32_t  cmd_count;

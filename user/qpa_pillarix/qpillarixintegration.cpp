@@ -208,6 +208,7 @@ void QPillarixIntegration::initialize() {
 
     if (m_ipc) {
         m_pollTimer = new QTimer();
+        m_pollTimer->setTimerType(Qt::PreciseTimer);
         QObject::connect(m_pollTimer, &QTimer::timeout, [this]() { pollIpcEvents(); });
         m_pollTimer->start(8);
     }
@@ -281,6 +282,7 @@ void QPillarixIntegration::pollIpcEvents() {
         }
     }
     QWindowSystemInterface::flushWindowSystemEvents();
+    QCoreApplication::sendPostedEvents();
 }
 
 void QPillarixIntegration::handleScancode(int sc) {
