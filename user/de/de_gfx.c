@@ -30,9 +30,11 @@ typedef struct {
 
 static DeIconCacheEntry g_icon_cache[DE_ICON_CACHE_MAX];
 static int g_icon_next_evict = 0;
-static uint32_t g_wp_rows[SCREEN_H];
+int32_t g_de_screen_w = 1920;
+int32_t g_de_screen_h = 1080;
+static uint32_t g_wp_rows[4096];
 
-static DeRect g_clip = { 0, 0, SCREEN_W, SCREEN_H };
+static DeRect g_clip = { 0, 0, 1920, 1080 };
 static DeColor g_wp_top;
 static DeColor g_wp_bot;
 static DeColor g_wp_glow1;
@@ -62,6 +64,11 @@ static inline void blend_pixel(int32_t x, int32_t y, uint8_t r, uint8_t g, uint8
 }
 
 void de_gfx_init(const DeTheme* theme) {
+    PxScreenInfo si = { 1920, 1080, 1920 * 4, 32 };
+    if (sys_screen_info(&si) == 0 && si.width > 0 && si.height > 0 && si.height <= 4096) {
+        g_de_screen_w = (int32_t)si.width;
+        g_de_screen_h = (int32_t)si.height;
+    }
     gfx_init();
     de_gfx_reset_clip();
     de_gfx_build_wallpaper(theme);

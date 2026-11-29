@@ -34,6 +34,7 @@ struct DeWindow {
     bool     minimized;
     bool     maximized;
     int32_t  app_id;
+    uint32_t flags;
 
     int32_t  x, y, w, h;
     int32_t  saved_x, saved_y, saved_w, saved_h;
@@ -46,6 +47,7 @@ struct DeWindow {
     int          child_tid;
     uint32_t     last_frame_seq;
     uint32_t     last_theme_req_seq;
+    uint32_t     last_geom_req_seq;
     int32_t      cached_surface_shm_id;
     const uint32_t* cached_surface_ptr;
 
@@ -97,7 +99,7 @@ void de_win_button(DeWindow* win, const char* label, int32_t x, int32_t y, int32
                    DeColor bg, DeColor fg, int32_t tag, void (*on_click)(DeWindow*, int32_t));
 
 bool de_wm_handle_mouse(DeWindowManager* wm, const DeTheme* theme, int32_t mx, int32_t my,
-                        bool left_down, bool left_pressed, bool mouse_moved);
+                        uint32_t buttons, uint32_t prev_buttons, int32_t wheel, bool mouse_moved);
 void de_wm_send_key(DeWindowManager* wm, int sc);
 bool de_wm_poll_shm(DeWindowManager* wm, const DeTheme* theme, int* out_req_theme);
 bool de_wm_flush_dirty_shm(DeWindowManager* wm, const DeTheme* theme);

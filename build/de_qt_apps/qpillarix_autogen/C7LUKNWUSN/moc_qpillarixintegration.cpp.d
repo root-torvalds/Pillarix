@@ -193,7 +193,9 @@
   /opt/pillarix-musl/x86_64-linux-musl/include/wchar.h \
   /opt/pillarix-musl/x86_64-linux-musl/include/wctype.h \
   /opt/pillarix-qt6/include/QtCore/QEvent \
+  /opt/pillarix-qt6/include/QtCore/QList \
   /opt/pillarix-qt6/include/QtCore/QMargins \
+  /opt/pillarix-qt6/include/QtCore/QMimeData \
   /opt/pillarix-qt6/include/QtCore/QObject \
   /opt/pillarix-qt6/include/QtCore/QRect \
   /opt/pillarix-qt6/include/QtCore/QTimer \
@@ -267,6 +269,7 @@
   /opt/pillarix-qt6/include/QtCore/qmath.h \
   /opt/pillarix-qt6/include/QtCore/qmetacontainer.h \
   /opt/pillarix-qt6/include/QtCore/qmetatype.h \
+  /opt/pillarix-qt6/include/QtCore/qmimedata.h \
   /opt/pillarix-qt6/include/QtCore/qminmax.h \
   /opt/pillarix-qt6/include/QtCore/qnamespace.h \
   /opt/pillarix-qt6/include/QtCore/qnativeinterface.h \
@@ -337,6 +340,7 @@
   /opt/pillarix-qt6/include/QtCore/qxptype_traits.h \
   /opt/pillarix-qt6/include/QtCore/qyieldcpu.h \
   /opt/pillarix-qt6/include/QtGui/6.8.2/QtGui/qpa/qplatformbackingstore.h \
+  /opt/pillarix-qt6/include/QtGui/6.8.2/QtGui/qpa/qplatformclipboard.h \
   /opt/pillarix-qt6/include/QtGui/6.8.2/QtGui/qpa/qplatformintegration.h \
   /opt/pillarix-qt6/include/QtGui/6.8.2/QtGui/qpa/qplatformintegrationplugin.h \
   /opt/pillarix-qt6/include/QtGui/6.8.2/QtGui/qpa/qplatformopenglcontext.h \
@@ -344,8 +348,10 @@
   /opt/pillarix-qt6/include/QtGui/6.8.2/QtGui/qpa/qplatformscreen.h \
   /opt/pillarix-qt6/include/QtGui/6.8.2/QtGui/qpa/qplatformsurface.h \
   /opt/pillarix-qt6/include/QtGui/6.8.2/QtGui/qpa/qplatformwindow.h \
+  /opt/pillarix-qt6/include/QtGui/QClipboard \
   /opt/pillarix-qt6/include/QtGui/QImage \
   /opt/pillarix-qt6/include/QtGui/qbitmap.h \
+  /opt/pillarix-qt6/include/QtGui/qclipboard.h \
   /opt/pillarix-qt6/include/QtGui/qcolor.h \
   /opt/pillarix-qt6/include/QtGui/qcolorspace.h \
   /opt/pillarix-qt6/include/QtGui/qcolortransform.h \

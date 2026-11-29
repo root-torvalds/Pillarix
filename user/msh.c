@@ -451,7 +451,7 @@ static int exec_single(int argc, char* argv[], int in_fd, int out_fd, int bg) {
         return 0;
     }
     if (m_strcmp(cmd, "ps") == 0) {
-        PxTaskInfo list[32]; int cnt = sys_ps(list, 32);
+        PxTaskInfo list[128]; int cnt = sys_ps(list, 128);
         out_str(out_fd, "PID  CPU  TICKS  NAME\n");
         for (int i = 0; i < cnt; i++) {
             out_num(out_fd, list[i].id); out_str(out_fd, "    ");

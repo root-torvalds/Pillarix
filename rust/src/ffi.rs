@@ -77,7 +77,10 @@ extern "C" {
     pub static mut mouse_y: i32;
     pub static mut mouse_buttons: i32;
     pub static mut mouse_click_event: i32;
+    pub static mut mouse_wheel: i32;
     pub static mut virtual_framebuffer: *mut u8;
+    pub static g_screen_w: u32;
+    pub static g_screen_h: u32;
     pub static kbd_ring_buffer: [u8; 256];
     pub static mut kbd_head: i32;
     pub static mut kbd_tail: i32;

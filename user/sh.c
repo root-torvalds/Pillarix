@@ -404,8 +404,8 @@ static int exec_command(char* cmd, int* line_ptr) {
         }
         return n > 0 ? n : 1;
     } else if (str_cmp(argv[0], "ps") == 0) {
-        PxTaskInfo list[32];
-        int cnt = sys_ps(list, 32);
+        PxTaskInfo list[128];
+        int cnt = sys_ps(list, 128);
         if (cnt <= 0) { drawText("No active tasks", out_x, out_y, 180, 180, 180, 255); return 1; }
         char buf[16];
         for (int t = 0; t < cnt; t++) {

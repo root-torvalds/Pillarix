@@ -5,6 +5,8 @@
 #define DE_WM_REG_MAGIC 0x4445574Du /* "DEWM" */
 #define DE_WM_REG_PATH  "/system/de_wm_shm"
 
+#define DE_WIN_FLAG_FRAMELESS 1u
+
 typedef struct {
     volatile uint32_t magic;
     volatile uint32_t req_seq;
@@ -14,6 +16,14 @@ typedef struct {
     volatile int32_t  req_pid;
     volatile int32_t  resp_shm_id;
     char              req_title[64];
+    volatile uint32_t req_flags;
+    volatile int32_t  req_x;
+    volatile int32_t  req_y;
+
+    /* Системный буфер обмена (Clipboard) */
+    volatile uint32_t clip_seq;
+    volatile uint32_t clip_len;
+    char              clip_text[3072];
 } DeWmRegistry;
 #define DE_IPC_SHM_SIZE 65536
 #define DE_IPC_MAX_CMDS 512
@@ -35,6 +45,13 @@ typedef struct {
     volatile uint32_t magic;
     volatile int32_t  win_w;
     volatile int32_t  win_h;
+    volatile int32_t  win_x;
+    volatile int32_t  win_y;
+    volatile int32_t  req_win_x;
+    volatile int32_t  req_win_y;
+    volatile int32_t  req_win_w;
+    volatile int32_t  req_win_h;
+    volatile uint32_t geom_req_seq;
 
     /* Ввод от композитора DE -> приложению */
     volatile int32_t  mouse_x;
@@ -68,7 +85,7 @@ typedef struct {
     volatile uint32_t ev_write_idx;
     volatile uint32_t ev_read_idx;
     struct {
-        uint8_t  type;    /* 1=mouse_press, 2=mouse_release, 3=mouse_move, 4=key */
+        uint8_t  type;    /* 1=mouse_press, 2=mouse_release, 3=mouse_move, 4=key, 5=mouse_wheel */
         uint8_t  buttons;
         int16_t  x, y;
         int32_t  scancode;

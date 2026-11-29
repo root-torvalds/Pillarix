@@ -1,0 +1,6 @@
+Name=File Manager
+Comment=Browse ext4 filesystem
+Exec=/apps/GUI/de_files
+Icon=files
+Category=Utilities
+AppId=-1

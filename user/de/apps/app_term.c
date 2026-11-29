@@ -277,12 +277,42 @@ static void vt_handle_csi(char cmd) {
         }
         vt_used_ansi = 1;
     } else if (cmd == 'K') {
+        int mode = (cnt > 0) ? nums[0] : 0;
+        int start_c = (mode == 2 || mode == 1) ? 0 : vt_cx;
+        int end_c = (mode == 1) ? (vt_cx + 1) : VT_COLS;
+        if (end_c > VT_COLS) end_c = VT_COLS;
         uint32_t bg = vt_invert ? vt_cur_fg : vt_cur_bg;
-        for (int c = vt_cx; c < VT_COLS; c++) {
+        for (int c = start_c; c < end_c; c++) {
             vt_chars[vt_cy][c] = ' ';
             vt_fg[vt_cy][c] = vt_cur_fg;
             vt_bg[vt_cy][c] = bg;
         }
+        vt_used_ansi = 1;
+    } else if (cmd == 'D') {
+        int n = (cnt > 0 && nums[0] > 0) ? nums[0] : 1;
+        vt_cx -= n;
+        if (vt_cx < 0) vt_cx = 0;
+        vt_used_ansi = 1;
+    } else if (cmd == 'C') {
+        int n = (cnt > 0 && nums[0] > 0) ? nums[0] : 1;
+        vt_cx += n;
+        if (vt_cx >= VT_COLS) vt_cx = VT_COLS - 1;
+        vt_used_ansi = 1;
+    } else if (cmd == 'A') {
+        int n = (cnt > 0 && nums[0] > 0) ? nums[0] : 1;
+        vt_cy -= n;
+        if (vt_cy < 0) vt_cy = 0;
+        vt_used_ansi = 1;
+    } else if (cmd == 'B') {
+        int n = (cnt > 0 && nums[0] > 0) ? nums[0] : 1;
+        vt_cy += n;
+        if (vt_cy >= VT_ROWS) vt_cy = VT_ROWS - 1;
+        vt_used_ansi = 1;
+    } else if (cmd == 'G') {
+        int col = (cnt > 0 && nums[0] > 0) ? nums[0] : 1;
+        vt_cx = col - 1;
+        if (vt_cx < 0) vt_cx = 0;
+        if (vt_cx >= VT_COLS) vt_cx = VT_COLS - 1;
         vt_used_ansi = 1;
     } else if (cmd == 'H' || cmd == 'f') {
         int row = (cnt >= 1 && nums[0] > 0) ? nums[0] : 1;
@@ -857,7 +887,7 @@ int main(int argc, char** argv) {
     if (!ipc) return 1;
 
     app_font_init();
-    uint32_t last_kseq = ipc->key_seq;
+    ipc->ev_read_idx = ipc->ev_write_idx;
     int32_t last_w = ipc->win_w, last_h = ipc->win_h;
 
     vt_reset();
@@ -878,10 +908,15 @@ int main(int argc, char** argv) {
             last_w = ipc->win_w; last_h = ipc->win_h;
             dirty = true;
         }
-        if (ipc->key_seq != last_kseq) {
-            last_kseq = ipc->key_seq;
-            handle_scancode(ipc->key_scancode);
-            dirty = true;
+        while (ipc->ev_read_idx != ipc->ev_write_idx) {
+            uint32_t ri = ipc->ev_read_idx & 63u;
+            uint8_t etype = ipc->ev_ring[ri].type;
+            int32_t esc = ipc->ev_ring[ri].scancode;
+            ipc->ev_read_idx++;
+            if (etype == 4) {
+                handle_scancode(esc);
+                dirty = true;
+            }
         }
         if (term_mode == 2 && child_tid >= 0) {
             int n = sys_out_capture(2, cap_buf, sizeof(cap_buf));
@@ -889,8 +924,8 @@ int main(int argc, char** argv) {
                 vt_feed(cap_buf, n);
                 dirty = true;
             }
-            PxTaskInfo list[32];
-            int cnt = sys_ps(list, 32);
+            PxTaskInfo list[128];
+            int cnt = sys_ps(list, 128);
             int alive = 0;
             for (int i = 0; i < cnt; i++) {
                 if (list[i].id == child_tid) {
@@ -907,8 +942,10 @@ int main(int argc, char** argv) {
             if (term_mode == 1) render_edit(ipc);
             else if (term_mode == 2) render_vt(ipc);
             else render_shell(ipc);
+            sys_yield();
+        } else {
+            sys_sleep_ms(10);
         }
-        sys_yield();
     }
     if (term_mode == 2 && child_tid >= 0) {
         sys_out_capture(0, 0, 0);

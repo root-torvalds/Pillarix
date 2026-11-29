@@ -54,7 +54,9 @@ vpath %.asm system/kernel/idt
 
 all: clean build run
 
-$(RUST_LIB):
+RUST_SRCS = $(wildcard rust/src/*.rs) $(wildcard rust/src/*/*.rs) rust/Cargo.toml
+
+$(RUST_LIB): $(RUST_SRCS)
 	cargo build --manifest-path rust/Cargo.toml --target x86_64-unknown-uefi --release
 
 build: | build_dir $(OBJS) $(RUST_LIB)
@@ -105,7 +107,9 @@ run:
 		-device intel-hda \
 		-device hda-output,audiodev=snd0 \
 		-d int,cpu_reset \
-		-D qemu.log
+		-D qemu.log \
+		-no-reboot \
+		-no-shutdown
 
 APP ?= app
 DEST ?= /$(APP)
@@ -145,11 +149,12 @@ build/de_%.o: user/de/%.c | build_dir
 build/de_app_%.o: user/de/apps/app_%.c | build_dir
 	gcc $(DE_CFLAGS) -Iuser/de/apps -c $< -o $@
 
-de: icons bar | build_dir $(DE_OBJS) build/de_app_files.o build/de_app_mon.o build/de_app_term.o build/de_app_settings.o build/de_app_about.o
+de: icons bar | build_dir $(DE_OBJS) build/de_app_files.o build/de_app_mon.o build/de_app_settings.o build/de_app_about.o
 	nasm -f elf64 user/crt0.asm -o build/crt0.o
 	ld -z max-page-size=0x10 -T user/user.ld -o build/de.elf build/crt0.o $(DE_OBJS)
 	objcopy -O binary build/de.elf build/de.plx
 	./utils/put_plx disk.img build/de.plx /de
+	for f in config/apps/*.desktop; do ./utils/put_plx disk.img "$$f" "/config/apps/$$(basename $$f)"; done
 
 	ld -z max-page-size=0x10 -T user/user.ld -o build/de_files.elf build/crt0.o build/de_app_files.o
 	objcopy -O binary build/de_files.elf build/de_files.plx
@@ -158,10 +163,6 @@ de: icons bar | build_dir $(DE_OBJS) build/de_app_files.o build/de_app_mon.o bui
 	ld -z max-page-size=0x10 -T user/user.ld -o build/de_mon.elf build/crt0.o build/de_app_mon.o
 	objcopy -O binary build/de_mon.elf build/de_mon.plx
 	./utils/put_plx disk.img build/de_mon.plx /apps/GUI/de_mon
-
-	ld -z max-page-size=0x10 -T user/user.ld -o build/de_term.elf build/crt0.o build/de_app_term.o
-	objcopy -O binary build/de_term.elf build/de_term.plx
-	./utils/put_plx disk.img build/de_term.plx /apps/GUI/de_term
 
 	ld -z max-page-size=0x10 -T user/user.ld -o build/de_settings.elf build/crt0.o build/de_app_settings.o
 	objcopy -O binary build/de_settings.elf build/de_settings.plx
@@ -219,9 +220,20 @@ pillarix-shell: | build_dir
 	./utils/put_plx disk.img build/pillarix_shell/pillarix_shell /pillarix_shell
 
 
-de-qt-apps: | build_dir
+de-term: | build_dir
+	$(QT6_PREFIX)/bin/qt-cmake -S user/de_term_qt -B build/de_term_qt -G Ninja -DCMAKE_BUILD_TYPE=Release
+	cmake --build build/de_term_qt --parallel
+	./utils/put_plx disk.img build/de_term_qt/de_term /apps/GUI/de_term
+
+de-qt-apps: de-term | build_dir
 	$(QT6_PREFIX)/bin/qt-cmake -S user/de_qt_apps -B build/de_qt_apps -G Ninja -DCMAKE_BUILD_TYPE=Release
 	cmake --build build/de_qt_apps --parallel
 	./utils/put_plx disk.img build/de_qt_apps/de_qt_apps /apps/GUI/de_qt_apps
 
-.PHONY: all build run clean build_dir app de icons bar cpp-app cpp-test phase2-test qt-test qt-widgets-test pillarix-shell de-qt-apps
+
+qtest: | build_dir
+	$(QT6_PREFIX)/bin/qt-cmake -S user/qtest -B build/qtest -G Ninja -DCMAKE_BUILD_TYPE=Release
+	cmake --build build/qtest --parallel
+	./utils/put_plx disk.img build/qtest/qtest /apps/GUI/qtest
+
+.PHONY: all build run clean build_dir app de icons bar cpp-app cpp-test phase2-test qt-test qt-widgets-test pillarix-shell de-qt-apps qtest

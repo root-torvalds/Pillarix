@@ -1,0 +1,6 @@
+Name=System Monitor
+Comment=Processes, CPU & Memory
+Exec=/apps/GUI/de_qt_apps
+Icon=mon
+Category=System
+AppId=1

@@ -59,8 +59,8 @@ static void render(DeWindowIpc* ipc) {
     int ncpu = sys_cores(cpus, 8);
     if (ncpu <= 0) ncpu = 1;
 
-    PxTaskInfo tasks[16];
-    int ntasks = sys_ps(tasks, 16);
+    PxTaskInfo tasks[128];
+    int ntasks = sys_ps(tasks, 128);
     if (ntasks < 0) ntasks = 0;
 
     sample_cpu_load(cpus, ncpu, tasks, ntasks);

@@ -98,6 +98,7 @@ static inline int64_t _syscall6(uint64_t n, uint64_t a1, uint64_t a2, uint64_t a
 #define PROT_READ   0x1
 #define PROT_WRITE  0x2
 #define PROT_EXEC   0x4
+#define MAP_SHARED  0x01
 #define MAP_PRIVATE 0x02
 #define MAP_ANONYMOUS 0x20
 #define MAP_FAILED  ((void*)(-1))
@@ -292,3 +293,45 @@ static inline int     px_uname(struct px_utsname* u) { return (int)_sc1(63, u); 
 static inline int     px_sysinfo(struct px_sysinfo* si) { return (int)_sc1(99, si); }
 static inline int64_t px_getrandom(void* buf, size_t len, unsigned flags) { return _sc3(318, buf, len, flags); }
 static inline int     px_socketpair(int dom, int type, int proto, int sv[2]) { return (int)_sc4(53, dom, type, proto, sv); }
+
+/* ---- 5. memfd & AF_UNIX Sockets ---- */
+#define AF_UNIX       1
+#define SOCK_STREAM   1
+#define SOCK_NONBLOCK 04000
+#define SOCK_CLOEXEC  02000000
+#define SOL_SOCKET    1
+#define SCM_RIGHTS    1
+
+struct px_sockaddr_un {
+    uint16_t sun_family;
+    char     sun_path[108];
+};
+
+struct px_msghdr {
+    void*           msg_name;
+    uint32_t        msg_namelen;
+    uint32_t        __pad1;
+    struct px_iovec* msg_iov;
+    size_t          msg_iovlen;
+    void*           msg_control;
+    size_t          msg_controllen;
+    int             msg_flags;
+    int             __pad2;
+};
+
+struct px_cmsghdr {
+    size_t cmsg_len;
+    int    cmsg_level;
+    int    cmsg_type;
+};
+
+static inline int px_memfd_create(const char* name, unsigned int flags) { return (int)_sc2(319, name, flags); }
+static inline int px_socket(int dom, int type, int proto) { return (int)_sc3(41, dom, type, proto); }
+static inline int px_connect(int fd, const void* addr, uint32_t len) { return (int)_sc3(42, fd, addr, len); }
+static inline int px_accept(int fd, void* addr, uint32_t* len) { return (int)_sc3(43, fd, addr, len); }
+static inline int px_accept4(int fd, void* addr, uint32_t* len, int flags) { return (int)_sc4(288, fd, addr, len, flags); }
+static inline int64_t px_sendmsg(int fd, const struct px_msghdr* msg, int flags) { return _sc3(46, fd, msg, flags); }
+static inline int64_t px_recvmsg(int fd, struct px_msghdr* msg, int flags) { return _sc3(47, fd, msg, flags); }
+static inline int px_shutdown(int fd, int how) { return (int)_sc2(48, fd, how); }
+static inline int px_bind(int fd, const void* addr, uint32_t len) { return (int)_sc3(49, fd, addr, len); }
+static inline int px_listen(int fd, int backlog) { return (int)_sc2(50, fd, backlog); }

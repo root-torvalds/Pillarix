@@ -1,0 +1,6 @@
+Name=Settings
+Comment=Desktop & Theme Settings
+Exec=/apps/GUI/de_settings
+Icon=settings
+Category=System
+AppId=-1

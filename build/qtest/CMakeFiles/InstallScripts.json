@@ -1,0 +1,7 @@
+{
+	"InstallScripts" : 
+	[
+		"/home/kirill/pillarix/build/qtest/cmake_install.cmake"
+	],
+	"Parallel" : false
+}

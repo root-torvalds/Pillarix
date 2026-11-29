@@ -7,6 +7,8 @@ extern volatile uint8_t last_scancode;
 
 volatile int mouse_buttons = 0;
 volatile int mouse_click_event = 0;
+volatile int mouse_wheel = 0;
+static int mouse_has_wheel = 0;
 
 int mouse_last_x = 512;
 int mouse_last_y = 384;
@@ -65,6 +67,31 @@ void init_mouse() {
     mouse_wait_write(); outb(0x60, comp_status);
 
     mouse_write(0xF6); mouse_read();
+
+    /* Очищаем буфер перед согласованием IntelliMouse */
+    clean = 1000;
+    while ((inb(0x64) & 1) && --clean) {
+        inb(0x60);
+        io_wait();
+    }
+
+    /* Включаем IntelliMouse (4-байтовые пакеты с колесом прокрутки) */
+    mouse_write(0xF3); mouse_read(); mouse_write(200); mouse_read();
+    mouse_write(0xF3); mouse_read(); mouse_write(100); mouse_read();
+    mouse_write(0xF3); mouse_read(); mouse_write(80);  mouse_read();
+    mouse_write(0xF2);
+    uint8_t ack = mouse_read();
+    uint8_t dev_id = (ack == 0xFA) ? mouse_read() : ack;
+    if (dev_id != 3 && dev_id != 4) {
+        mouse_write(0xF3); mouse_read(); mouse_write(200); mouse_read();
+        mouse_write(0xF3); mouse_read(); mouse_write(200); mouse_read();
+        mouse_write(0xF3); mouse_read(); mouse_write(80);  mouse_read();
+        mouse_write(0xF2);
+        ack = mouse_read();
+        dev_id = (ack == 0xFA) ? mouse_read() : ack;
+    }
+    mouse_has_wheel = (dev_id == 3 || dev_id == 4) ? 1 : 0;
+
     mouse_write(0xF4); mouse_read();
 
     mouse_cycle = 0;
@@ -96,7 +123,8 @@ void mouse_handler_c() {
     mouse_bytes[mouse_cycle] = data;
     mouse_cycle++;
 
-    if (mouse_cycle == 3) {
+    int pkt_len = mouse_has_wheel ? 4 : 3;
+    if (mouse_cycle >= pkt_len) {
         mouse_cycle = 0;
 
         int32_t move_x = (int8_t)mouse_bytes[1];
@@ -116,6 +144,11 @@ void mouse_handler_c() {
             mouse_click_event = 1;
         }
 
+        if (mouse_has_wheel) {
+            int8_t dz = (int8_t)(mouse_bytes[3] & 0x0F);
+            if (dz & 0x08) dz |= (int8_t)0xF0;
+            mouse_wheel += (int)dz;
+        }
         has_mouse_event = 1;
         mouse_last_x = mouse_x;
         mouse_last_y = mouse_y;

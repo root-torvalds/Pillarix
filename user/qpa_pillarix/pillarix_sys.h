@@ -7,6 +7,7 @@ static constexpr uint64_t SYS_MAP_FB        = 33;
 static constexpr uint64_t SYS_SHM_ALLOC     = 35;
 static constexpr uint64_t SYS_SHM_MAP       = 36;
 static constexpr uint64_t SYS_FB_FLUSH_RECT = 39;
+static constexpr uint64_t SYS_SCREEN_INFO   = 41;
 
 inline int64_t syscall3(uint64_t n, uint64_t a1, uint64_t a2, uint64_t a3) {
     int64_t ret;
@@ -35,6 +36,17 @@ inline void fbFlushRect(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
              (static_cast<uint64_t>(x) << 32) | y,
              (static_cast<uint64_t>(w) << 32) | h,
              0);
+}
+
+inline bool screenInfo(int& w, int& h) {
+    struct { uint32_t width, height, pitch, bpp; } si{1920, 1080, 1920 * 4, 32};
+    if (syscall3(SYS_SCREEN_INFO, reinterpret_cast<uint64_t>(&si), 0, 0) == 0 && si.width > 0 && si.height > 0) {
+        w = static_cast<int>(si.width);
+        h = static_cast<int>(si.height);
+        return true;
+    }
+    w = 1920; h = 1080;
+    return false;
 }
 
 } // namespace PillarixSys

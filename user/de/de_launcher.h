@@ -3,10 +3,21 @@
 #include "de_theme.h"
 #include "de_panel.h"
 
+#define DE_MAX_DESKTOP_APPS 12
+
 typedef struct {
-    bool active;
-    char disk_apps[12][64];
-    int  disk_app_count;
+    char name[32];
+    char comment[48];
+    char exec_path[96];
+    char icon[16];
+    int  category; /* 1 = System, 2 = Utilities */
+    int  app_id;   /* >= 0 -> cb->on_open_app(app_id), -1 -> sys_spawn(exec_path) */
+} DeDesktopApp;
+
+typedef struct {
+    bool         active;
+    DeDesktopApp apps[DE_MAX_DESKTOP_APPS];
+    int          app_count;
 } DeLauncher;
 
 void de_launcher_init(DeLauncher* l);

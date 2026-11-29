@@ -12,11 +12,17 @@ extern "C"
 uint32_t *os_framebuffer;
 extern uint32_t* real_framebuffer;
 extern EFI_GRAPHICS_OUTPUT_BLT_PIXEL* virtual_framebuffer;
+uint32_t g_screen_w = 1920;
+uint32_t g_screen_h = 1080;
 
 void initScreenDriver(BootInfo* info) {
     if (info) {
         real_framebuffer = (uint32_t*)(*info).FrameBufferBase;
         virtual_framebuffer = (EFI_GRAPHICS_OUTPUT_BLT_PIXEL*)(*info).VirtualFrameBuffer;
+        if ((*info).HorizontalResolution > 0 && (*info).VerticalResolution > 0) {
+            g_screen_w = (*info).HorizontalResolution;
+            g_screen_h = (*info).VerticalResolution;
+        }
     }
 }
 
@@ -29,11 +35,11 @@ void screenSwitchToVirtio(void) {
 EFIAPI EFI_GRAPHICS_OUTPUT_BLT_PIXEL getPixel(uint32_t x, uint32_t y) {
     EFI_GRAPHICS_OUTPUT_BLT_PIXEL empty_pixel = {0, 0, 0, 0};
 
-    if (!virtual_framebuffer || x >= 1920 || y >= 1080) {
+    if (!virtual_framebuffer || x >= g_screen_w || y >= g_screen_h) {
         return empty_pixel;
     }
 
-    uint32_t index = y * 1920 + x;
+    uint32_t index = y * g_screen_w + x;
     return virtual_framebuffer[index];
 }
 
@@ -43,7 +49,7 @@ EFIAPI void swapBuffers(EFI_GRAPHICS_OUTPUT_PROTOCOL *gop) {
     uint64_t flags = spin_lock_irqsave(&gfx_swap_lock);
 
     UINT32* src = (UINT32*)virtual_framebuffer;
-    for (UINT32 i = 0; i < 1920 * 1080; i++) {
+    for (UINT32 i = 0; i < g_screen_w * g_screen_h; i++) {
         UINT32 color = src[i];
         UINT8 r = (color >> 16) & 0xFF;
         UINT8 g = (color >> 8) & 0xFF;
@@ -56,14 +62,14 @@ EFIAPI void swapBuffers(EFI_GRAPHICS_OUTPUT_PROTOCOL *gop) {
 
 EFIAPI void swapBuffersRect(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
     if (!real_framebuffer || !virtual_framebuffer || w == 0 || h == 0) return;
-    if (x >= 1920 || y >= 1080) return;
-    if (x + w > 1920) w = 1920 - x;
-    if (y + h > 1080) h = 1080 - y;
+    if (x >= g_screen_w || y >= g_screen_h) return;
+    if (x + w > g_screen_w) w = g_screen_w - x;
+    if (y + h > g_screen_h) h = g_screen_h - y;
     uint64_t flags = spin_lock_irqsave(&gfx_swap_lock);
 
     UINT32* src = (UINT32*)virtual_framebuffer;
     for (uint32_t py = y; py < y + h; py++) {
-        uint32_t row_off = py * 1920 + x;
+        uint32_t row_off = py * g_screen_w + x;
         for (uint32_t px = 0; px < w; px++) {
             real_framebuffer[row_off + px] = src[row_off + px] & 0x00FFFFFFu;
         }
@@ -72,9 +78,9 @@ EFIAPI void swapBuffersRect(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
 }
 
 EFIAPI void drawPoint(uint32_t x, uint32_t y, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
-    if (!virtual_framebuffer || x >= 1920 || y >= 1080 || a == 0) return;
+    if (!virtual_framebuffer || x >= g_screen_w || y >= g_screen_h || a == 0) return;
 
-    uint32_t index = y * 1920 + x;
+    uint32_t index = y * g_screen_w + x;
     if (a == 255) {
         virtual_framebuffer[index].Red   = r;
         virtual_framebuffer[index].Green = g;
@@ -136,13 +142,13 @@ void drawLine(int x0, int y0, int x1, int y1,
 }
 
 EFIAPI void drawRect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
-    if (!virtual_framebuffer || x >= 1920 || y >= 1080 || w == 0 || h == 0 || a == 0) return;
-    if (x + w > 1920) w = 1920 - x;
-    if (y + h > 1080) h = 1080 - y;
+    if (!virtual_framebuffer || x >= g_screen_w || y >= g_screen_h || w == 0 || h == 0 || a == 0) return;
+    if (x + w > g_screen_w) w = g_screen_w - x;
+    if (y + h > g_screen_h) h = g_screen_h - y;
 
     for (uint32_t i = 0; i < h; i++) {
         for (uint32_t j = 0; j < w; j++) {
-            uint32_t index = (y + i) * 1920 + (x + j);
+            uint32_t index = (y + i) * g_screen_w + (x + j);
 
             if (a == 255) {
                 virtual_framebuffer[index].Red   = r;
@@ -162,7 +168,7 @@ EFIAPI void drawRect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint8_t r, 
 }
 
 EFIAPI void fillScreen(uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
-    drawRect(0, 0, 1920, 1080, r, g, b, a);
+    drawRect(0, 0, g_screen_w, g_screen_h, r, g, b, a);
 }
 
 static uint32_t isqrt64(uint64_t n) {

@@ -1,0 +1,6 @@
+Name=QTest Diagnostics
+Comment=Mouse, Wheel, Clipboard & Keys
+Exec=/apps/GUI/qtest
+Icon=about
+Category=Utilities
+AppId=-1

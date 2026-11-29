@@ -18,6 +18,7 @@ extern void shrink_alloc(void* ptr, unsigned long new_size);
 #define ET_DYN    3
 #define EM_X86_64 62
 #define PT_LOAD   1
+#define PT_INTERP 3
 #define PT_PHDR   6
 #define PT_TLS    7
 
@@ -379,7 +380,7 @@ static uint64_t read_tsc_seed(void) {
 }
 
 static uint64_t setup_user_args_elf(uint8_t* mem, uint64_t total_size, const char* prog_name, const char* args,
-                                    uint64_t phdr_addr, uint16_t phent, uint16_t phnum, uint64_t entry) {
+                                    uint64_t phdr_addr, uint16_t phent, uint16_t phnum, uint64_t entry, uint64_t at_base) {
     uint64_t top = (uint64_t)(mem + total_size);
     char* str_area = (char*)(top - 1024);
     int str_pos = 0;
@@ -432,7 +433,7 @@ static uint64_t setup_user_args_elf(uint8_t* mem, uint64_t total_size, const cha
         AT_PHENT,  phent,
         AT_PHNUM,  phnum,
         AT_PAGESZ, 4096,
-        AT_BASE,   0,
+        AT_BASE,   at_base,
         AT_FLAGS,  0,
         AT_ENTRY,  entry,
         AT_UID,    0,
@@ -486,7 +487,7 @@ static int elf64_calc_span(const uint8_t* raw, int raw_len, uint64_t* out_min_pa
 static int load_elf64_into_slot(int slot, uint64_t target_cr3, const uint8_t* raw, int raw_len, uint8_t* mem, uint64_t mem_span,
                                 uint64_t* out_entry, uint64_t* out_phdr,
                                 uint16_t* out_phent, uint16_t* out_phnum,
-                                Elf64_TlsInfo* out_tls) {
+                                Elf64_TlsInfo* out_tls, char* out_interp, int interp_max) {
     uint64_t min_page = 0, span = 0;
     int cr = elf64_calc_span(raw, raw_len, &min_page, &span);
     if (cr != 0 || span > mem_span) return cr ? cr : -6;
@@ -498,6 +499,7 @@ static int load_elf64_into_slot(int slot, uint64_t target_cr3, const uint8_t* ra
     uint64_t phdr_va = 0;
     int has_pt_phdr = 0;
 
+    if (out_interp && interp_max > 0) out_interp[0] = '\0';
     if (out_tls) {
         out_tls->has_tls = 0;
         out_tls->tls_vaddr = 0;
@@ -508,7 +510,14 @@ static int load_elf64_into_slot(int slot, uint64_t target_cr3, const uint8_t* ra
     }
 
     for (uint16_t i = 0; i < eh->e_phnum; i++) {
-        if (phs[i].p_type == PT_PHDR) {
+        if (phs[i].p_type == PT_INTERP && out_interp && interp_max > 1) {
+            if (phs[i].p_offset + phs[i].p_filesz <= (uint64_t)raw_len && phs[i].p_filesz > 0) {
+                uint64_t ilen = phs[i].p_filesz;
+                if (ilen >= (uint64_t)interp_max) ilen = (uint64_t)(interp_max - 1);
+                for (uint64_t k = 0; k < ilen; k++) out_interp[k] = (char)raw[phs[i].p_offset + k];
+                out_interp[ilen] = '\0';
+            }
+        } else if (phs[i].p_type == PT_PHDR) {
             phdr_va = load_bias + phs[i].p_vaddr;
             has_pt_phdr = 1;
         } else if (phs[i].p_type == PT_TLS && out_tls) {
@@ -644,7 +653,8 @@ static int spawn_from_raw(const char* name, const char* path, const char* args,
         uint64_t phdr_addr = 0;
         uint16_t phent = 0, phnum = 0;
         Elf64_TlsInfo tls_info;
-        if (load_elf64_into_slot(slot, proc_cr3, raw, n, mem, image_bytes, &entry_addr, &phdr_addr, &phent, &phnum, &tls_info) != 0) {
+        char interp_path[128];
+        if (load_elf64_into_slot(slot, proc_cr3, raw, n, mem, image_bytes, &entry_addr, &phdr_addr, &phent, &phnum, &tls_info, interp_path, sizeof(interp_path)) != 0) {
             free_user_slot(slot);
             return -4;
         }
@@ -653,13 +663,37 @@ static int spawn_from_raw(const char* name, const char* path, const char* args,
             free_user_slot(slot);
             return -5;
         }
+        uint64_t at_base = 0;
+        uint64_t main_entry = entry_addr;
+        if (interp_path[0] != '\0') {
+            uint8_t* iraw = (uint8_t*)malloc(4 * 1024 * 1024);
+            if (iraw) {
+                int in = ext4_read_file_to_buffer(interp_path, iraw, 4 * 1024 * 1024);
+                uint64_t imin = 0, ispan = 0;
+                if (in > 0 && elf64_calc_span(iraw, in, &imin, &ispan) == 0 && ispan > 0) {
+                    void* ialloc_raw = 0;
+                    uint8_t* imem = (uint8_t*)alloc_aligned_4k(ispan, &ialloc_raw);
+                    if (imem) {
+                        memset(imem, 0, (unsigned long)ispan);
+                        uint64_t ientry = 0, iphdr = 0;
+                        uint16_t iphent = 0, iphnum = 0;
+                        if (load_elf64_into_slot(slot, proc_cr3, iraw, in, imem, ispan, &ientry, &iphdr, &iphent, &iphnum, 0, 0, 0) == 0 &&
+                            vm_map_user_in_cr3(proc_cr3, imem, ispan, 1) == 0) {
+                            at_base = (uint64_t)imem;
+                            entry_addr = ientry;
+                        }
+                    }
+                }
+                free(iraw);
+            }
+        }
         initial_fs = init_elf_tls_block(&tls_info, &heap_start);
-        user_rsp = setup_user_args_elf(mem, total_size, path, args, phdr_addr, phent, phnum, entry_addr);
+        user_rsp = setup_user_args_elf(mem, total_size, path, args, phdr_addr, phent, phnum, main_entry, at_base);
     } else {
         const PlxHeader* h = (const PlxHeader*)raw;
         memcpy(mem, raw, (unsigned long)n);
-        if (vm_map_user(mem, image_bytes + heap_res, 1) != 0 ||
-            vm_map_user(mem + image_bytes + heap_res, USER_STACK, 0) != 0) {
+        if (vm_map_user_in_cr3(g_kernel_cr3, mem, image_bytes + heap_res, 1) != 0 ||
+            vm_map_user_in_cr3(g_kernel_cr3, mem + image_bytes + heap_res, USER_STACK, 0) != 0) {
             free_user_slot(slot);
             return -5;
         }

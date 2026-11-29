@@ -9,10 +9,10 @@ use crate::ext4::types::Ext4DirItem;
 use crate::ffi::{
     drawArc, drawChord, drawEllipse, drawLine, drawPie, drawRect, drawRoundedRect, fillEllipse,
     fillRoundedRect, fillScreen, kbd_head, kbd_lock, kbd_ring_buffer, kbd_tail, kbd_wait_char,
-    free, malloc, measure_text, mouse_buttons, mouse_click_event, mouse_x, mouse_y, printf, px_spawn,
+    free, malloc, measure_text, mouse_buttons, mouse_click_event, mouse_wheel, mouse_x, mouse_y, printf, px_spawn,
     px_spawn_args, px_wait, sched_get_cpu_task_count, sched_get_cpu_ticks, sched_get_total_ticks,
-    sched_snapshot_tasks, sched_yield, smp_cpu_count, rs_spin_lock_irqsave, rs_spin_unlock_irqrestore,
-    swapBuffers, swapBuffersRect, sys_reset, sys_shutdown, user_ptr_ok, virtual_framebuffer, vm_map_user,
+    sched_block_current_until, sched_prepare_block_current, sched_snapshot_tasks, sched_yield, smp_cpu_count, rs_spin_lock_irqsave, rs_spin_unlock_irqrestore,
+    swapBuffers, swapBuffersRect, sys_reset, sys_shutdown, g_screen_h, g_screen_w, user_ptr_ok, virtual_framebuffer, vm_map_user,
 };
 use crate::sync::IrqSpinlock;
 
@@ -57,9 +57,11 @@ pub mod num {
     pub const SYS_OUT_BEGIN: u64 = 37;
     pub const SYS_OUT_CAPTURE: u64 = 38;
     pub const SYS_FB_FLUSH_RECT: u64 = 39;
+    pub const SYS_SLEEP_MS: u64 = 40;
+    pub const SYS_SCREEN_INFO: u64 = 41;
 }
 
-const MAX_TASKS: u64 = 32;
+const MAX_TASKS: u64 = 128;
 const TASK_INFO_SIZE: u64 = 96; // sizeof(task_info_t) из sched.h
 
 const OUT_LINE_H: i32 = 20;
@@ -573,6 +575,33 @@ pub extern "C" fn syscall_dispatch(num_id: u64, a1: u64, a2: u64, a3: u64) -> i6
             0
         }
         num::SYS_GET_MOUSE => {
+            if a2 == 3 {
+                #[repr(C, packed)]
+                #[derive(Copy, Clone)]
+                struct PxMouseEx {
+                    x: u32,
+                    y: u32,
+                    buttons: u32,
+                    wheel: i32,
+                }
+                if a1 == 0 || unsafe { user_ptr_ok(a1, size_of::<PxMouseEx>() as u64) == 0 } {
+                    return -1;
+                }
+                unsafe {
+                    let w = core::ptr::read_volatile(&raw const mouse_wheel);
+                    core::ptr::write_volatile(&raw mut mouse_wheel, 0);
+                    let m = PxMouseEx {
+                        x: mouse_x as u32,
+                        y: mouse_y as u32,
+                        buttons: mouse_buttons as u32,
+                        wheel: w,
+                    };
+                    if !write_to_user(a1, &m) {
+                        return -1;
+                    }
+                    return m.buttons as i64;
+                }
+            }
             if a1 == 0 || unsafe { user_ptr_ok(a1, size_of::<PxMouse>() as u64) == 0 } {
                 return -1;
             }
@@ -708,6 +737,42 @@ pub extern "C" fn syscall_dispatch(num_id: u64, a1: u64, a2: u64, a3: u64) -> i6
             unsafe { sched_yield() };
             0
         }
+        num::SYS_SCREEN_INFO => {
+            #[repr(C)]
+            #[derive(Copy, Clone)]
+            struct PxScreenInfo {
+                width: u32,
+                height: u32,
+                pitch: u32,
+                bpp: u32,
+            }
+            let (sw, sh) = unsafe { (g_screen_w, g_screen_h) };
+            let info = PxScreenInfo {
+                width: sw,
+                height: sh,
+                pitch: sw * 4,
+                bpp: 32,
+            };
+            if !write_to_user(a1, &info) {
+                return -1;
+            }
+            0
+        }
+        num::SYS_SLEEP_MS => {
+            let ticks = (a1 + 9) / 10;
+            if ticks == 0 {
+                unsafe { sched_yield() };
+            } else {
+                let target = unsafe { sched_get_total_ticks() }.saturating_add(ticks);
+                while unsafe { sched_get_total_ticks() } < target {
+                    unsafe {
+                        sched_prepare_block_current();
+                        sched_block_current_until(target);
+                    }
+                }
+            }
+            0
+        }
         num::SYS_GET_TICKS => unsafe { sched_get_total_ticks() as i64 },
         num::SYS_GET_SCANCODE => loop {
             unsafe {
@@ -803,16 +868,14 @@ pub extern "C" fn syscall_dispatch(num_id: u64, a1: u64, a2: u64, a3: u64) -> i6
         }
         num::SYS_WAIT => unsafe { px_wait(a1 as i32) as i64 },
         num::SYS_PS => {
-            if a2 > MAX_TASKS {
-                return -1;
-            }
-            let Some(bytes) = a2.checked_mul(TASK_INFO_SIZE) else {
+            let max_items = a2.min(MAX_TASKS);
+            let Some(bytes) = max_items.checked_mul(TASK_INFO_SIZE) else {
                 return -1;
             };
             if bytes > 0 && (a1 == 0 || unsafe { user_ptr_ok(a1, bytes) == 0 }) {
                 return -1;
             }
-            unsafe { sched_snapshot_tasks(a1 as *mut c_void, a2 as i32) as i64 }
+            unsafe { sched_snapshot_tasks(a1 as *mut c_void, max_items as i32) as i64 }
         }
         num::SYS_CORES => {
             let cpu_cnt = unsafe { smp_cpu_count() }.max(0) as u64;
@@ -853,7 +916,8 @@ pub extern "C" fn syscall_dispatch(num_id: u64, a1: u64, a2: u64, a3: u64) -> i6
             if virtual_framebuffer.is_null() {
                 return 0;
             }
-            if vm_map_user(virtual_framebuffer, 1920 * 1080 * 4, 0) != 0 {
+            let fb_bytes = (g_screen_w as u64) * (g_screen_h as u64) * 4;
+            if vm_map_user(virtual_framebuffer, fb_bytes, 0) != 0 {
                 return 0;
             }
             virtual_framebuffer as u64 as i64

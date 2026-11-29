@@ -1,0 +1,6 @@
+Name=Terminal
+Comment=Qt 6 Terminal & msh-qt
+Exec=/apps/GUI/de_term
+Icon=term
+Category=Utilities
+AppId=2

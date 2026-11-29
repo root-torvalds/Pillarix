@@ -1,0 +1,22 @@
+# ninja log v7
+5	39	1795971840219216695	qpillarix_autogen/timestamp	99219c5c241b259
+5	39	1795971840219216695	qpillarix_autogen/mocs_compilation.cpp	99219c5c241b259
+5	39	1795971840219216695	/home/kirill/pillarix/build/de_term_qt/qpillarix_autogen/timestamp	99219c5c241b259
+5	39	1795971840219216695	/home/kirill/pillarix/build/de_term_qt/qpillarix_autogen/mocs_compilation.cpp	99219c5c241b259
+279	1666	1795954078980373649	CMakeFiles/qpillarix.dir/qpillarix_autogen/mocs_compilation.cpp.o	6aed70577ff4b75a
+39	2545	1795971840253217434	CMakeFiles/qpillarix.dir/home/kirill/pillarix/user/qpa_pillarix/qpillarixintegration.cpp.o	f98925e6940888f7
+2545	2601	1795971842759271873	libqpillarix.a	129b67b787461011
+2601	2639	1795971842815273090	de_term_autogen/timestamp	1c40876a5941701d
+2601	2639	1795971842815273090	de_term_autogen/mocs_compilation.cpp	1c40876a5941701d
+2601	2639	1795971842815273090	/home/kirill/pillarix/build/de_term_qt/de_term_autogen/timestamp	1c40876a5941701d
+2601	2639	1795971842815273090	/home/kirill/pillarix/build/de_term_qt/de_term_autogen/mocs_compilation.cpp	1c40876a5941701d
+2829	2840	1795954081530431102	CMakeFiles/de_term.dir/de_term_autogen/mocs_compilation.cpp.o	2f926058da73d037
+2639	5122	1795971842853273915	CMakeFiles/de_term.dir/home/kirill/pillarix/user/de_term_qt.cpp.o	58ba8ab1eb0efa34
+5122	6252	1795971845336327855	de_term	73a6d2de7bbc91b6
+3	31	1795972992476031986	qpillarix_autogen/timestamp	99219c5c241b259
+3	31	1795972992476031986	qpillarix_autogen/mocs_compilation.cpp	99219c5c241b259
+3	31	1795972992476031986	/home/kirill/pillarix/build/de_term_qt/qpillarix_autogen/timestamp	99219c5c241b259
+3	31	1795972992476031986	/home/kirill/pillarix/build/de_term_qt/qpillarix_autogen/mocs_compilation.cpp	99219c5c241b259
+32	2504	1795972992505032675	CMakeFiles/qpillarix.dir/home/kirill/pillarix/user/qpa_pillarix/qpillarixintegration.cpp.o	f98925e6940888f7
+2504	2562	1795972994977091427	libqpillarix.a	129b67b787461011
+2563	3717	1795972995036092829	de_term	73a6d2de7bbc91b6

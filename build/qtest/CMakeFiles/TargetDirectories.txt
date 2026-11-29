@@ -1,0 +1,8 @@
+/home/kirill/pillarix/build/qtest/CMakeFiles/qpillarix.dir
+/home/kirill/pillarix/build/qtest/CMakeFiles/qtest.dir
+/home/kirill/pillarix/build/qtest/CMakeFiles/edit_cache.dir
+/home/kirill/pillarix/build/qtest/CMakeFiles/rebuild_cache.dir
+/home/kirill/pillarix/build/qtest/CMakeFiles/qpillarix_autogen_timestamp_deps.dir
+/home/kirill/pillarix/build/qtest/CMakeFiles/qpillarix_autogen.dir
+/home/kirill/pillarix/build/qtest/CMakeFiles/qtest_autogen_timestamp_deps.dir
+/home/kirill/pillarix/build/qtest/CMakeFiles/qtest_autogen.dir

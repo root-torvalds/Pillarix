@@ -745,8 +745,8 @@ events:
     checks:
       - "Detecting CXX compiler ABI info"
     directories:
-      source: "/home/kirill/pillarix/build/de_qt_apps/CMakeFiles/CMakeScratch/TryCompile-bQNU3J"
-      binary: "/home/kirill/pillarix/build/de_qt_apps/CMakeFiles/CMakeScratch/TryCompile-bQNU3J"
+      source: "/home/kirill/pillarix/build/de_qt_apps/CMakeFiles/CMakeScratch/TryCompile-uPgoBQ"
+      binary: "/home/kirill/pillarix/build/de_qt_apps/CMakeFiles/CMakeScratch/TryCompile-uPgoBQ"
     cmakeVariables:
       CMAKE_CXX_FLAGS: "-O2 -ffunction-sections -fdata-sections -pthread"
       CMAKE_CXX_FLAGS_DEBUG: "-g"
@@ -763,18 +763,18 @@ events:
       variable: "CMAKE_CXX_ABI_COMPILED"
       cached: true
       stdout: |
-        Change Dir: '/home/kirill/pillarix/build/de_qt_apps/CMakeFiles/CMakeScratch/TryCompile-bQNU3J'
+        Change Dir: '/home/kirill/pillarix/build/de_qt_apps/CMakeFiles/CMakeScratch/TryCompile-uPgoBQ'
         
-        Run Build Command(s): /usr/bin/ninja-build -v cmTC_5d211
-        [1/2] /opt/pillarix-musl/bin/x86_64-linux-musl-g++   -O2 -ffunction-sections -fdata-sections -pthread    -v -o CMakeFiles/cmTC_5d211.dir/CMakeCXXCompilerABI.cpp.o -c /usr/share/cmake/Modules/CMakeCXXCompilerABI.cpp
+        Run Build Command(s): /usr/bin/ninja-build -v cmTC_bf73c
+        [1/2] /opt/pillarix-musl/bin/x86_64-linux-musl-g++   -O2 -ffunction-sections -fdata-sections -pthread    -v -o CMakeFiles/cmTC_bf73c.dir/CMakeCXXCompilerABI.cpp.o -c /usr/share/cmake/Modules/CMakeCXXCompilerABI.cpp
         Using built-in specs.
         COLLECT_GCC=/opt/pillarix-musl/bin/x86_64-linux-musl-g++
         Target: x86_64-linux-musl
         Configured with: ../src_gcc/configure --enable-languages=c,c++ CFLAGS='-O2 -fPIC' CXXFLAGS='-O2 -fPIC' --enable-languages=c,c++ --disable-nls --disable-multilib --disable-libmudflap --disable-libsanitizer --enable-threads=posix --enable-tls --disable-bootstrap --disable-assembly --disable-werror --target=x86_64-linux-musl --prefix= --libdir=/lib --disable-multilib --with-sysroot=/x86_64-linux-musl --enable-tls --disable-libmudflap --disable-libsanitizer --disable-gnu-indirect-function --disable-libmpx --enable-initfini-array --enable-libstdcxx-time=rt --with-build-sysroot=/home/kirill/pillarix-toolchain/musl-cross-make/build/local/x86_64-linux-musl/obj_sysroot AR_FOR_TARGET=/home/kirill/pillarix-toolchain/musl-cross-make/build/local/x86_64-linux-musl/obj_binutils/binutils/ar AS_FOR_TARGET=/home/kirill/pillarix-toolchain/musl-cross-make/build/local/x86_64-linux-musl/obj_binutils/gas/as-new LD_FOR_TARGET=/home/kirill/pillarix-toolchain/musl-cross-make/build/local/x86_64-linux-musl/obj_binutils/ld/ld-new NM_FOR_TARGET=/home/kirill/pillarix-toolchain/musl-cross-make/build/local/x86_64-linux-musl/obj_binutils/binutils/nm-new OBJCOPY_FOR_TARGET=/home/kirill/pillarix-toolchain/musl-cross-make/build/local/x86_64-linux-musl/obj_binutils/binutils/objcopy OBJDUMP_FOR_TARGET=/home/kirill/pillarix-toolchain/musl-cross-make/build/local/x86_64-linux-musl/obj_binutils/binutils/objdump RANLIB_FOR_TARGET=/home/kirill/pillarix-toolchain/musl-cross-make/build/local/x86_64-linux-musl/obj_binutils/binutils/ranlib READELF_FOR_TARGET=/home/kirill/pillarix-toolchain/musl-cross-make/build/local/x86_64-linux-musl/obj_binutils/binutils/readelf STRIP_FOR_TARGET=/home/kirill/pillarix-toolchain/musl-cross-make/build/local/x86_64-linux-musl/obj_binutils/binutils/strip-new --build=x86_64-pc-linux-gnu --host=x86_64-pc-linux-gnu
         Thread model: posix
         gcc version 9.4.0 (GCC) 
-        COLLECT_GCC_OPTIONS='-O2' '-ffunction-sections' '-fdata-sections' '-pthread' '-v' '-o' 'CMakeFiles/cmTC_5d211.dir/CMakeCXXCompilerABI.cpp.o' '-c' '-shared-libgcc' '-mtune=generic' '-march=x86-64'
-         /opt/pillarix-musl/bin/../libexec/gcc/x86_64-linux-musl/9.4.0/cc1plus -quiet -v -iprefix /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/ -isysroot /opt/pillarix-musl/bin/../x86_64-linux-musl -D_GNU_SOURCE -D_REENTRANT /usr/share/cmake/Modules/CMakeCXXCompilerABI.cpp -quiet -dumpbase CMakeCXXCompilerABI.cpp -mtune=generic -march=x86-64 -auxbase-strip CMakeFiles/cmTC_5d211.dir/CMakeCXXCompilerABI.cpp.o -O2 -version -ffunction-sections -fdata-sections -o /tmp/cc6OJCQn.s
+        COLLECT_GCC_OPTIONS='-O2' '-ffunction-sections' '-fdata-sections' '-pthread' '-v' '-o' 'CMakeFiles/cmTC_bf73c.dir/CMakeCXXCompilerABI.cpp.o' '-c' '-shared-libgcc' '-mtune=generic' '-march=x86-64'
+         /opt/pillarix-musl/bin/../libexec/gcc/x86_64-linux-musl/9.4.0/cc1plus -quiet -v -iprefix /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/ -isysroot /opt/pillarix-musl/bin/../x86_64-linux-musl -D_GNU_SOURCE -D_REENTRANT /usr/share/cmake/Modules/CMakeCXXCompilerABI.cpp -quiet -dumpbase CMakeCXXCompilerABI.cpp -mtune=generic -march=x86-64 -auxbase-strip CMakeFiles/cmTC_bf73c.dir/CMakeCXXCompilerABI.cpp.o -O2 -version -ffunction-sections -fdata-sections -o /tmp/cc6XzQ4m.s
         GNU C++14 (GCC) version 9.4.0 (x86_64-linux-musl)
         	compiled by GNU C version 16.2.1 20261029 (Red Hat 16.2.1-3), GMP version 6.3.0, MPFR version 4.2.2, MPC version 1.3.1, isl version none
         GGC heuristics: --param ggc-min-expand=100 --param ggc-min-heapsize=131072
@@ -797,13 +797,13 @@ events:
         	compiled by GNU C version 16.2.1 20261029 (Red Hat 16.2.1-3), GMP version 6.3.0, MPFR version 4.2.2, MPC version 1.3.1, isl version none
         GGC heuristics: --param ggc-min-expand=100 --param ggc-min-heapsize=131072
         Compiler executable checksum: 378f0828e24a6fc5049327ea8e65fe5a
-        COLLECT_GCC_OPTIONS='-O2' '-ffunction-sections' '-fdata-sections' '-pthread' '-v' '-o' 'CMakeFiles/cmTC_5d211.dir/CMakeCXXCompilerABI.cpp.o' '-c' '-shared-libgcc' '-mtune=generic' '-march=x86-64'
-         /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/bin/as -v --64 -o CMakeFiles/cmTC_5d211.dir/CMakeCXXCompilerABI.cpp.o /tmp/cc6OJCQn.s
+        COLLECT_GCC_OPTIONS='-O2' '-ffunction-sections' '-fdata-sections' '-pthread' '-v' '-o' 'CMakeFiles/cmTC_bf73c.dir/CMakeCXXCompilerABI.cpp.o' '-c' '-shared-libgcc' '-mtune=generic' '-march=x86-64'
+         /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/bin/as -v --64 -o CMakeFiles/cmTC_bf73c.dir/CMakeCXXCompilerABI.cpp.o /tmp/cc6XzQ4m.s
         GNU assembler version 2.44 (x86_64-linux-musl) using BFD version (GNU Binutils) 2.44
         COMPILER_PATH=/opt/pillarix-musl/bin/../libexec/gcc/x86_64-linux-musl/9.4.0/:/opt/pillarix-musl/bin/../libexec/gcc/:/opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/bin/
         LIBRARY_PATH=/opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/:/opt/pillarix-musl/bin/../lib/gcc/:/opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/lib/:/opt/pillarix-musl/bin/../x86_64-linux-musl/lib/
-        COLLECT_GCC_OPTIONS='-O2' '-ffunction-sections' '-fdata-sections' '-pthread' '-v' '-o' 'CMakeFiles/cmTC_5d211.dir/CMakeCXXCompilerABI.cpp.o' '-c' '-shared-libgcc' '-mtune=generic' '-march=x86-64'
-        [2/2] : && /opt/pillarix-musl/bin/x86_64-linux-musl-g++ -O2 -ffunction-sections -fdata-sections -pthread -static -pthread -Wl,--gc-sections -v -Wl,-v CMakeFiles/cmTC_5d211.dir/CMakeCXXCompilerABI.cpp.o -o cmTC_5d211   && :
+        COLLECT_GCC_OPTIONS='-O2' '-ffunction-sections' '-fdata-sections' '-pthread' '-v' '-o' 'CMakeFiles/cmTC_bf73c.dir/CMakeCXXCompilerABI.cpp.o' '-c' '-shared-libgcc' '-mtune=generic' '-march=x86-64'
+        [2/2] : && /opt/pillarix-musl/bin/x86_64-linux-musl-g++ -O2 -ffunction-sections -fdata-sections -pthread -static -pthread -Wl,--gc-sections -v -Wl,-v CMakeFiles/cmTC_bf73c.dir/CMakeCXXCompilerABI.cpp.o -o cmTC_bf73c   && :
         Using built-in specs.
         COLLECT_GCC=/opt/pillarix-musl/bin/x86_64-linux-musl-g++
         COLLECT_LTO_WRAPPER=/opt/pillarix-musl/bin/../libexec/gcc/x86_64-linux-musl/9.4.0/lto-wrapper
@@ -813,12 +813,12 @@ events:
         gcc version 9.4.0 (GCC) 
         COMPILER_PATH=/opt/pillarix-musl/bin/../libexec/gcc/x86_64-linux-musl/9.4.0/:/opt/pillarix-musl/bin/../libexec/gcc/:/opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/bin/
         LIBRARY_PATH=/opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/:/opt/pillarix-musl/bin/../lib/gcc/:/opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/lib/:/opt/pillarix-musl/bin/../x86_64-linux-musl/lib/
-        COLLECT_GCC_OPTIONS='-O2' '-ffunction-sections' '-fdata-sections' '-pthread' '-static' '-pthread' '-v' '-o' 'cmTC_5d211' '-mtune=generic' '-march=x86-64'
-         /opt/pillarix-musl/bin/../libexec/gcc/x86_64-linux-musl/9.4.0/collect2 -plugin /opt/pillarix-musl/bin/../libexec/gcc/x86_64-linux-musl/9.4.0/liblto_plugin.so -plugin-opt=/opt/pillarix-musl/bin/../libexec/gcc/x86_64-linux-musl/9.4.0/lto-wrapper -plugin-opt=-fresolution=/tmp/ccSw9i8w.res -plugin-opt=-pass-through=-lgcc -plugin-opt=-pass-through=-lgcc_eh -plugin-opt=-pass-through=-lpthread -plugin-opt=-pass-through=-lc --sysroot=/opt/pillarix-musl/bin/../x86_64-linux-musl -m elf_x86_64 -static -o cmTC_5d211 /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/lib/crt1.o /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/lib/crti.o /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/crtbeginT.o -L/opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0 -L/opt/pillarix-musl/bin/../lib/gcc -L/opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/lib -L/opt/pillarix-musl/bin/../x86_64-linux-musl/lib --gc-sections -v CMakeFiles/cmTC_5d211.dir/CMakeCXXCompilerABI.cpp.o -lstdc++ -lm --start-group -lgcc -lgcc_eh -lpthread -lc --end-group /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/crtend.o /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/lib/crtn.o
+        COLLECT_GCC_OPTIONS='-O2' '-ffunction-sections' '-fdata-sections' '-pthread' '-static' '-pthread' '-v' '-o' 'cmTC_bf73c' '-mtune=generic' '-march=x86-64'
+         /opt/pillarix-musl/bin/../libexec/gcc/x86_64-linux-musl/9.4.0/collect2 -plugin /opt/pillarix-musl/bin/../libexec/gcc/x86_64-linux-musl/9.4.0/liblto_plugin.so -plugin-opt=/opt/pillarix-musl/bin/../libexec/gcc/x86_64-linux-musl/9.4.0/lto-wrapper -plugin-opt=-fresolution=/tmp/ccIp58lh.res -plugin-opt=-pass-through=-lgcc -plugin-opt=-pass-through=-lgcc_eh -plugin-opt=-pass-through=-lpthread -plugin-opt=-pass-through=-lc --sysroot=/opt/pillarix-musl/bin/../x86_64-linux-musl -m elf_x86_64 -static -o cmTC_bf73c /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/lib/crt1.o /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/lib/crti.o /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/crtbeginT.o -L/opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0 -L/opt/pillarix-musl/bin/../lib/gcc -L/opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/lib -L/opt/pillarix-musl/bin/../x86_64-linux-musl/lib --gc-sections -v CMakeFiles/cmTC_bf73c.dir/CMakeCXXCompilerABI.cpp.o -lstdc++ -lm --start-group -lgcc -lgcc_eh -lpthread -lc --end-group /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/crtend.o /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/lib/crtn.o
         collect2 version 9.4.0
-        /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/bin/ld -plugin /opt/pillarix-musl/bin/../libexec/gcc/x86_64-linux-musl/9.4.0/liblto_plugin.so -plugin-opt=/opt/pillarix-musl/bin/../libexec/gcc/x86_64-linux-musl/9.4.0/lto-wrapper -plugin-opt=-fresolution=/tmp/ccSw9i8w.res -plugin-opt=-pass-through=-lgcc -plugin-opt=-pass-through=-lgcc_eh -plugin-opt=-pass-through=-lpthread -plugin-opt=-pass-through=-lc --sysroot=/opt/pillarix-musl/bin/../x86_64-linux-musl -m elf_x86_64 -static -o cmTC_5d211 /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/lib/crt1.o /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/lib/crti.o /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/crtbeginT.o -L/opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0 -L/opt/pillarix-musl/bin/../lib/gcc -L/opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/lib -L/opt/pillarix-musl/bin/../x86_64-linux-musl/lib --gc-sections -v CMakeFiles/cmTC_5d211.dir/CMakeCXXCompilerABI.cpp.o -lstdc++ -lm --start-group -lgcc -lgcc_eh -lpthread -lc --end-group /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/crtend.o /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/lib/crtn.o
+        /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/bin/ld -plugin /opt/pillarix-musl/bin/../libexec/gcc/x86_64-linux-musl/9.4.0/liblto_plugin.so -plugin-opt=/opt/pillarix-musl/bin/../libexec/gcc/x86_64-linux-musl/9.4.0/lto-wrapper -plugin-opt=-fresolution=/tmp/ccIp58lh.res -plugin-opt=-pass-through=-lgcc -plugin-opt=-pass-through=-lgcc_eh -plugin-opt=-pass-through=-lpthread -plugin-opt=-pass-through=-lc --sysroot=/opt/pillarix-musl/bin/../x86_64-linux-musl -m elf_x86_64 -static -o cmTC_bf73c /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/lib/crt1.o /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/lib/crti.o /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/crtbeginT.o -L/opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0 -L/opt/pillarix-musl/bin/../lib/gcc -L/opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/lib -L/opt/pillarix-musl/bin/../x86_64-linux-musl/lib --gc-sections -v CMakeFiles/cmTC_bf73c.dir/CMakeCXXCompilerABI.cpp.o -lstdc++ -lm --start-group -lgcc -lgcc_eh -lpthread -lc --end-group /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/crtend.o /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/lib/crtn.o
         GNU ld (GNU Binutils) 2.44
-        COLLECT_GCC_OPTIONS='-O2' '-ffunction-sections' '-fdata-sections' '-pthread' '-static' '-pthread' '-v' '-o' 'cmTC_5d211' '-mtune=generic' '-march=x86-64'
+        COLLECT_GCC_OPTIONS='-O2' '-ffunction-sections' '-fdata-sections' '-pthread' '-static' '-pthread' '-v' '-o' 'cmTC_bf73c' '-mtune=generic' '-march=x86-64'
         
       exitCode: 0
   -
@@ -855,18 +855,18 @@ events:
       Parsed CXX implicit link information:
         link line regex: [^( *|.*[/\\])(ld[0-9]*(|\\.[a-rt-z][a-z]*|\\.s[a-np-z][a-z]*|\\.so[a-z]+)|CMAKE_LINK_STARTFILE-NOTFOUND|([^/\\]+-)?ld|collect2)[^/\\]*( |$)]
         linker tool regex: [^[ 	]*(->|"|[0-9]+>[ 	-]*Build:[ 	0-9]+ ms[ 	]*)?[ 	]*(([^"]*[/\\])?(ld[0-9]*(|\\.[a-rt-z][a-z]*|\\.s[a-np-z][a-z]*|\\.so[a-z]+)))("|,| |$)]
-        ignore line: [Change Dir: '/home/kirill/pillarix/build/de_qt_apps/CMakeFiles/CMakeScratch/TryCompile-bQNU3J']
+        ignore line: [Change Dir: '/home/kirill/pillarix/build/de_qt_apps/CMakeFiles/CMakeScratch/TryCompile-uPgoBQ']
         ignore line: []
-        ignore line: [Run Build Command(s): /usr/bin/ninja-build -v cmTC_5d211]
-        ignore line: [[1/2] /opt/pillarix-musl/bin/x86_64-linux-musl-g++   -O2 -ffunction-sections -fdata-sections -pthread    -v -o CMakeFiles/cmTC_5d211.dir/CMakeCXXCompilerABI.cpp.o -c /usr/share/cmake/Modules/CMakeCXXCompilerABI.cpp]
+        ignore line: [Run Build Command(s): /usr/bin/ninja-build -v cmTC_bf73c]
+        ignore line: [[1/2] /opt/pillarix-musl/bin/x86_64-linux-musl-g++   -O2 -ffunction-sections -fdata-sections -pthread    -v -o CMakeFiles/cmTC_bf73c.dir/CMakeCXXCompilerABI.cpp.o -c /usr/share/cmake/Modules/CMakeCXXCompilerABI.cpp]
         ignore line: [Using built-in specs.]
         ignore line: [COLLECT_GCC=/opt/pillarix-musl/bin/x86_64-linux-musl-g++]
         ignore line: [Target: x86_64-linux-musl]
         ignore line: [Configured with: ../src_gcc/configure --enable-languages=c,c++ CFLAGS='-O2 -fPIC' CXXFLAGS='-O2 -fPIC' --enable-languages=c,c++ --disable-nls --disable-multilib --disable-libmudflap --disable-libsanitizer --enable-threads=posix --enable-tls --disable-bootstrap --disable-assembly --disable-werror --target=x86_64-linux-musl --prefix= --libdir=/lib --disable-multilib --with-sysroot=/x86_64-linux-musl --enable-tls --disable-libmudflap --disable-libsanitizer --disable-gnu-indirect-function --disable-libmpx --enable-initfini-array --enable-libstdcxx-time=rt --with-build-sysroot=/home/kirill/pillarix-toolchain/musl-cross-make/build/local/x86_64-linux-musl/obj_sysroot AR_FOR_TARGET=/home/kirill/pillarix-toolchain/musl-cross-make/build/local/x86_64-linux-musl/obj_binutils/binutils/ar AS_FOR_TARGET=/home/kirill/pillarix-toolchain/musl-cross-make/build/local/x86_64-linux-musl/obj_binutils/gas/as-new LD_FOR_TARGET=/home/kirill/pillarix-toolchain/musl-cross-make/build/local/x86_64-linux-musl/obj_binutils/ld/ld-new NM_FOR_TARGET=/home/kirill/pillarix-toolchain/musl-cross-make/build/local/x86_64-linux-musl/obj_binutils/binutils/nm-new OBJCOPY_FOR_TARGET=/home/kirill/pillarix-toolchain/musl-cross-make/build/local/x86_64-linux-musl/obj_binutils/binutils/objcopy OBJDUMP_FOR_TARGET=/home/kirill/pillarix-toolchain/musl-cross-make/build/local/x86_64-linux-musl/obj_binutils/binutils/objdump RANLIB_FOR_TARGET=/home/kirill/pillarix-toolchain/musl-cross-make/build/local/x86_64-linux-musl/obj_binutils/binutils/ranlib READELF_FOR_TARGET=/home/kirill/pillarix-toolchain/musl-cross-make/build/local/x86_64-linux-musl/obj_binutils/binutils/readelf STRIP_FOR_TARGET=/home/kirill/pillarix-toolchain/musl-cross-make/build/local/x86_64-linux-musl/obj_binutils/binutils/strip-new --build=x86_64-pc-linux-gnu --host=x86_64-pc-linux-gnu]
         ignore line: [Thread model: posix]
         ignore line: [gcc version 9.4.0 (GCC) ]
-        ignore line: [COLLECT_GCC_OPTIONS='-O2' '-ffunction-sections' '-fdata-sections' '-pthread' '-v' '-o' 'CMakeFiles/cmTC_5d211.dir/CMakeCXXCompilerABI.cpp.o' '-c' '-shared-libgcc' '-mtune=generic' '-march=x86-64']
-        ignore line: [ /opt/pillarix-musl/bin/../libexec/gcc/x86_64-linux-musl/9.4.0/cc1plus -quiet -v -iprefix /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/ -isysroot /opt/pillarix-musl/bin/../x86_64-linux-musl -D_GNU_SOURCE -D_REENTRANT /usr/share/cmake/Modules/CMakeCXXCompilerABI.cpp -quiet -dumpbase CMakeCXXCompilerABI.cpp -mtune=generic -march=x86-64 -auxbase-strip CMakeFiles/cmTC_5d211.dir/CMakeCXXCompilerABI.cpp.o -O2 -version -ffunction-sections -fdata-sections -o /tmp/cc6OJCQn.s]
+        ignore line: [COLLECT_GCC_OPTIONS='-O2' '-ffunction-sections' '-fdata-sections' '-pthread' '-v' '-o' 'CMakeFiles/cmTC_bf73c.dir/CMakeCXXCompilerABI.cpp.o' '-c' '-shared-libgcc' '-mtune=generic' '-march=x86-64']
+        ignore line: [ /opt/pillarix-musl/bin/../libexec/gcc/x86_64-linux-musl/9.4.0/cc1plus -quiet -v -iprefix /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/ -isysroot /opt/pillarix-musl/bin/../x86_64-linux-musl -D_GNU_SOURCE -D_REENTRANT /usr/share/cmake/Modules/CMakeCXXCompilerABI.cpp -quiet -dumpbase CMakeCXXCompilerABI.cpp -mtune=generic -march=x86-64 -auxbase-strip CMakeFiles/cmTC_bf73c.dir/CMakeCXXCompilerABI.cpp.o -O2 -version -ffunction-sections -fdata-sections -o /tmp/cc6XzQ4m.s]
         ignore line: [GNU C++14 (GCC) version 9.4.0 (x86_64-linux-musl)]
         ignore line: [	compiled by GNU C version 16.2.1 20261029 (Red Hat 16.2.1-3)  GMP version 6.3.0  MPFR version 4.2.2  MPC version 1.3.1  isl version none]
         ignore line: [GGC heuristics: --param ggc-min-expand=100 --param ggc-min-heapsize=131072]
@@ -889,13 +889,13 @@ events:
         ignore line: [	compiled by GNU C version 16.2.1 20261029 (Red Hat 16.2.1-3)  GMP version 6.3.0  MPFR version 4.2.2  MPC version 1.3.1  isl version none]
         ignore line: [GGC heuristics: --param ggc-min-expand=100 --param ggc-min-heapsize=131072]
         ignore line: [Compiler executable checksum: 378f0828e24a6fc5049327ea8e65fe5a]
-        ignore line: [COLLECT_GCC_OPTIONS='-O2' '-ffunction-sections' '-fdata-sections' '-pthread' '-v' '-o' 'CMakeFiles/cmTC_5d211.dir/CMakeCXXCompilerABI.cpp.o' '-c' '-shared-libgcc' '-mtune=generic' '-march=x86-64']
-        ignore line: [ /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/bin/as -v --64 -o CMakeFiles/cmTC_5d211.dir/CMakeCXXCompilerABI.cpp.o /tmp/cc6OJCQn.s]
+        ignore line: [COLLECT_GCC_OPTIONS='-O2' '-ffunction-sections' '-fdata-sections' '-pthread' '-v' '-o' 'CMakeFiles/cmTC_bf73c.dir/CMakeCXXCompilerABI.cpp.o' '-c' '-shared-libgcc' '-mtune=generic' '-march=x86-64']
+        ignore line: [ /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/bin/as -v --64 -o CMakeFiles/cmTC_bf73c.dir/CMakeCXXCompilerABI.cpp.o /tmp/cc6XzQ4m.s]
         ignore line: [GNU assembler version 2.44 (x86_64-linux-musl) using BFD version (GNU Binutils) 2.44]
         ignore line: [COMPILER_PATH=/opt/pillarix-musl/bin/../libexec/gcc/x86_64-linux-musl/9.4.0/:/opt/pillarix-musl/bin/../libexec/gcc/:/opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/bin/]
         ignore line: [LIBRARY_PATH=/opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/:/opt/pillarix-musl/bin/../lib/gcc/:/opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/lib/:/opt/pillarix-musl/bin/../x86_64-linux-musl/lib/]
-        ignore line: [COLLECT_GCC_OPTIONS='-O2' '-ffunction-sections' '-fdata-sections' '-pthread' '-v' '-o' 'CMakeFiles/cmTC_5d211.dir/CMakeCXXCompilerABI.cpp.o' '-c' '-shared-libgcc' '-mtune=generic' '-march=x86-64']
-        ignore line: [[2/2] : && /opt/pillarix-musl/bin/x86_64-linux-musl-g++ -O2 -ffunction-sections -fdata-sections -pthread -static -pthread -Wl --gc-sections -v -Wl -v CMakeFiles/cmTC_5d211.dir/CMakeCXXCompilerABI.cpp.o -o cmTC_5d211   && :]
+        ignore line: [COLLECT_GCC_OPTIONS='-O2' '-ffunction-sections' '-fdata-sections' '-pthread' '-v' '-o' 'CMakeFiles/cmTC_bf73c.dir/CMakeCXXCompilerABI.cpp.o' '-c' '-shared-libgcc' '-mtune=generic' '-march=x86-64']
+        ignore line: [[2/2] : && /opt/pillarix-musl/bin/x86_64-linux-musl-g++ -O2 -ffunction-sections -fdata-sections -pthread -static -pthread -Wl --gc-sections -v -Wl -v CMakeFiles/cmTC_bf73c.dir/CMakeCXXCompilerABI.cpp.o -o cmTC_bf73c   && :]
         ignore line: [Using built-in specs.]
         ignore line: [COLLECT_GCC=/opt/pillarix-musl/bin/x86_64-linux-musl-g++]
         ignore line: [COLLECT_LTO_WRAPPER=/opt/pillarix-musl/bin/../libexec/gcc/x86_64-linux-musl/9.4.0/lto-wrapper]
@@ -905,13 +905,13 @@ events:
         ignore line: [gcc version 9.4.0 (GCC) ]
         ignore line: [COMPILER_PATH=/opt/pillarix-musl/bin/../libexec/gcc/x86_64-linux-musl/9.4.0/:/opt/pillarix-musl/bin/../libexec/gcc/:/opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/bin/]
         ignore line: [LIBRARY_PATH=/opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/:/opt/pillarix-musl/bin/../lib/gcc/:/opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/lib/:/opt/pillarix-musl/bin/../x86_64-linux-musl/lib/]
-        ignore line: [COLLECT_GCC_OPTIONS='-O2' '-ffunction-sections' '-fdata-sections' '-pthread' '-static' '-pthread' '-v' '-o' 'cmTC_5d211' '-mtune=generic' '-march=x86-64']
-        link line: [ /opt/pillarix-musl/bin/../libexec/gcc/x86_64-linux-musl/9.4.0/collect2 -plugin /opt/pillarix-musl/bin/../libexec/gcc/x86_64-linux-musl/9.4.0/liblto_plugin.so -plugin-opt=/opt/pillarix-musl/bin/../libexec/gcc/x86_64-linux-musl/9.4.0/lto-wrapper -plugin-opt=-fresolution=/tmp/ccSw9i8w.res -plugin-opt=-pass-through=-lgcc -plugin-opt=-pass-through=-lgcc_eh -plugin-opt=-pass-through=-lpthread -plugin-opt=-pass-through=-lc --sysroot=/opt/pillarix-musl/bin/../x86_64-linux-musl -m elf_x86_64 -static -o cmTC_5d211 /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/lib/crt1.o /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/lib/crti.o /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/crtbeginT.o -L/opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0 -L/opt/pillarix-musl/bin/../lib/gcc -L/opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/lib -L/opt/pillarix-musl/bin/../x86_64-linux-musl/lib --gc-sections -v CMakeFiles/cmTC_5d211.dir/CMakeCXXCompilerABI.cpp.o -lstdc++ -lm --start-group -lgcc -lgcc_eh -lpthread -lc --end-group /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/crtend.o /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/lib/crtn.o]
+        ignore line: [COLLECT_GCC_OPTIONS='-O2' '-ffunction-sections' '-fdata-sections' '-pthread' '-static' '-pthread' '-v' '-o' 'cmTC_bf73c' '-mtune=generic' '-march=x86-64']
+        link line: [ /opt/pillarix-musl/bin/../libexec/gcc/x86_64-linux-musl/9.4.0/collect2 -plugin /opt/pillarix-musl/bin/../libexec/gcc/x86_64-linux-musl/9.4.0/liblto_plugin.so -plugin-opt=/opt/pillarix-musl/bin/../libexec/gcc/x86_64-linux-musl/9.4.0/lto-wrapper -plugin-opt=-fresolution=/tmp/ccIp58lh.res -plugin-opt=-pass-through=-lgcc -plugin-opt=-pass-through=-lgcc_eh -plugin-opt=-pass-through=-lpthread -plugin-opt=-pass-through=-lc --sysroot=/opt/pillarix-musl/bin/../x86_64-linux-musl -m elf_x86_64 -static -o cmTC_bf73c /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/lib/crt1.o /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/lib/crti.o /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/crtbeginT.o -L/opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0 -L/opt/pillarix-musl/bin/../lib/gcc -L/opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/lib -L/opt/pillarix-musl/bin/../x86_64-linux-musl/lib --gc-sections -v CMakeFiles/cmTC_bf73c.dir/CMakeCXXCompilerABI.cpp.o -lstdc++ -lm --start-group -lgcc -lgcc_eh -lpthread -lc --end-group /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/crtend.o /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/lib/crtn.o]
           arg [/opt/pillarix-musl/bin/../libexec/gcc/x86_64-linux-musl/9.4.0/collect2] ==> ignore
           arg [-plugin] ==> ignore
           arg [/opt/pillarix-musl/bin/../libexec/gcc/x86_64-linux-musl/9.4.0/liblto_plugin.so] ==> ignore
           arg [-plugin-opt=/opt/pillarix-musl/bin/../libexec/gcc/x86_64-linux-musl/9.4.0/lto-wrapper] ==> ignore
-          arg [-plugin-opt=-fresolution=/tmp/ccSw9i8w.res] ==> ignore
+          arg [-plugin-opt=-fresolution=/tmp/ccIp58lh.res] ==> ignore
           arg [-plugin-opt=-pass-through=-lgcc] ==> ignore
           arg [-plugin-opt=-pass-through=-lgcc_eh] ==> ignore
           arg [-plugin-opt=-pass-through=-lpthread] ==> ignore
@@ -921,7 +921,7 @@ events:
           arg [elf_x86_64] ==> ignore
           arg [-static] ==> ignore
           arg [-o] ==> ignore
-          arg [cmTC_5d211] ==> ignore
+          arg [cmTC_bf73c] ==> ignore
           arg [/opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/lib/crt1.o] ==> obj [/opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/lib/crt1.o]
           arg [/opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/lib/crti.o] ==> obj [/opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/lib/crti.o]
           arg [/opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/crtbeginT.o] ==> obj [/opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/crtbeginT.o]
@@ -931,7 +931,7 @@ events:
           arg [-L/opt/pillarix-musl/bin/../x86_64-linux-musl/lib] ==> dir [/opt/pillarix-musl/bin/../x86_64-linux-musl/lib]
           arg [--gc-sections] ==> ignore
           arg [-v] ==> ignore
-          arg [CMakeFiles/cmTC_5d211.dir/CMakeCXXCompilerABI.cpp.o] ==> ignore
+          arg [CMakeFiles/cmTC_bf73c.dir/CMakeCXXCompilerABI.cpp.o] ==> ignore
           arg [-lstdc++] ==> lib [stdc++]
           arg [-lm] ==> lib [m]
           arg [--start-group] ==> ignore
@@ -943,7 +943,7 @@ events:
           arg [/opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/crtend.o] ==> obj [/opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/crtend.o]
           arg [/opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/lib/crtn.o] ==> obj [/opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/lib/crtn.o]
         ignore line: [collect2 version 9.4.0]
-        ignore line: [/opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/bin/ld -plugin /opt/pillarix-musl/bin/../libexec/gcc/x86_64-linux-musl/9.4.0/liblto_plugin.so -plugin-opt=/opt/pillarix-musl/bin/../libexec/gcc/x86_64-linux-musl/9.4.0/lto-wrapper -plugin-opt=-fresolution=/tmp/ccSw9i8w.res -plugin-opt=-pass-through=-lgcc -plugin-opt=-pass-through=-lgcc_eh -plugin-opt=-pass-through=-lpthread -plugin-opt=-pass-through=-lc --sysroot=/opt/pillarix-musl/bin/../x86_64-linux-musl -m elf_x86_64 -static -o cmTC_5d211 /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/lib/crt1.o /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/lib/crti.o /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/crtbeginT.o -L/opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0 -L/opt/pillarix-musl/bin/../lib/gcc -L/opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/lib -L/opt/pillarix-musl/bin/../x86_64-linux-musl/lib --gc-sections -v CMakeFiles/cmTC_5d211.dir/CMakeCXXCompilerABI.cpp.o -lstdc++ -lm --start-group -lgcc -lgcc_eh -lpthread -lc --end-group /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/crtend.o /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/lib/crtn.o]
+        ignore line: [/opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/bin/ld -plugin /opt/pillarix-musl/bin/../libexec/gcc/x86_64-linux-musl/9.4.0/liblto_plugin.so -plugin-opt=/opt/pillarix-musl/bin/../libexec/gcc/x86_64-linux-musl/9.4.0/lto-wrapper -plugin-opt=-fresolution=/tmp/ccIp58lh.res -plugin-opt=-pass-through=-lgcc -plugin-opt=-pass-through=-lgcc_eh -plugin-opt=-pass-through=-lpthread -plugin-opt=-pass-through=-lc --sysroot=/opt/pillarix-musl/bin/../x86_64-linux-musl -m elf_x86_64 -static -o cmTC_bf73c /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/lib/crt1.o /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/lib/crti.o /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/crtbeginT.o -L/opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0 -L/opt/pillarix-musl/bin/../lib/gcc -L/opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/lib -L/opt/pillarix-musl/bin/../x86_64-linux-musl/lib --gc-sections -v CMakeFiles/cmTC_bf73c.dir/CMakeCXXCompilerABI.cpp.o -lstdc++ -lm --start-group -lgcc -lgcc_eh -lpthread -lc --end-group /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/crtend.o /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/lib/crtn.o]
         linker tool for 'CXX': /opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/bin/ld
         remove lib [gcc_eh]
         collapse obj [/opt/pillarix-musl/bin/../lib/gcc/x86_64-linux-musl/9.4.0/../../../../x86_64-linux-musl/lib/crt1.o] ==> [/opt/pillarix-musl/x86_64-linux-musl/lib/crt1.o]
@@ -1126,8 +1126,8 @@ events:
     checks:
       - "Performing Test CMAKE_HAVE_LIBC_PTHREAD"
     directories:
-      source: "/home/kirill/pillarix/build/de_qt_apps/CMakeFiles/CMakeScratch/TryCompile-M6zthU"
-      binary: "/home/kirill/pillarix/build/de_qt_apps/CMakeFiles/CMakeScratch/TryCompile-M6zthU"
+      source: "/home/kirill/pillarix/build/de_qt_apps/CMakeFiles/CMakeScratch/TryCompile-FGiCBa"
+      binary: "/home/kirill/pillarix/build/de_qt_apps/CMakeFiles/CMakeScratch/TryCompile-FGiCBa"
     cmakeVariables:
       CMAKE_CXX_FLAGS: "-O2 -ffunction-sections -fdata-sections -pthread"
       CMAKE_CXX_FLAGS_DEBUG: "-g"
@@ -1143,11 +1143,11 @@ events:
       variable: "CMAKE_HAVE_LIBC_PTHREAD"
       cached: true
       stdout: |
-        Change Dir: '/home/kirill/pillarix/build/de_qt_apps/CMakeFiles/CMakeScratch/TryCompile-M6zthU'
+        Change Dir: '/home/kirill/pillarix/build/de_qt_apps/CMakeFiles/CMakeScratch/TryCompile-FGiCBa'
         
-        Run Build Command(s): /usr/bin/ninja-build -v cmTC_a1eb9
-        [1/2] /opt/pillarix-musl/bin/x86_64-linux-musl-g++ -DCMAKE_HAVE_LIBC_PTHREAD  -O2 -ffunction-sections -fdata-sections -pthread  -std=gnu++17 -o CMakeFiles/cmTC_a1eb9.dir/src.cxx.o -c /home/kirill/pillarix/build/de_qt_apps/CMakeFiles/CMakeScratch/TryCompile-M6zthU/src.cxx
-        [2/2] : && /opt/pillarix-musl/bin/x86_64-linux-musl-g++ -O2 -ffunction-sections -fdata-sections -pthread -static -pthread -Wl,--gc-sections CMakeFiles/cmTC_a1eb9.dir/src.cxx.o -o cmTC_a1eb9   && :
+        Run Build Command(s): /usr/bin/ninja-build -v cmTC_854e4
+        [1/2] /opt/pillarix-musl/bin/x86_64-linux-musl-g++ -DCMAKE_HAVE_LIBC_PTHREAD  -O2 -ffunction-sections -fdata-sections -pthread  -std=gnu++17 -o CMakeFiles/cmTC_854e4.dir/src.cxx.o -c /home/kirill/pillarix/build/de_qt_apps/CMakeFiles/CMakeScratch/TryCompile-FGiCBa/src.cxx
+        [2/2] : && /opt/pillarix-musl/bin/x86_64-linux-musl-g++ -O2 -ffunction-sections -fdata-sections -pthread -static -pthread -Wl,--gc-sections CMakeFiles/cmTC_854e4.dir/src.cxx.o -o cmTC_854e4   && :
         
       exitCode: 0
   -
@@ -1256,8 +1256,8 @@ events:
     checks:
       - "Performing Test HAVE_STDATOMIC"
     directories:
-      source: "/home/kirill/pillarix/build/de_qt_apps/CMakeFiles/CMakeScratch/TryCompile-FsOVJZ"
-      binary: "/home/kirill/pillarix/build/de_qt_apps/CMakeFiles/CMakeScratch/TryCompile-FsOVJZ"
+      source: "/home/kirill/pillarix/build/de_qt_apps/CMakeFiles/CMakeScratch/TryCompile-vyJDRY"
+      binary: "/home/kirill/pillarix/build/de_qt_apps/CMakeFiles/CMakeScratch/TryCompile-vyJDRY"
     cmakeVariables:
       CMAKE_CXX_FLAGS: "-O2 -ffunction-sections -fdata-sections -pthread"
       CMAKE_CXX_FLAGS_DEBUG: "-g"
@@ -1273,11 +1273,11 @@ events:
       variable: "HAVE_STDATOMIC"
       cached: true
       stdout: |
-        Change Dir: '/home/kirill/pillarix/build/de_qt_apps/CMakeFiles/CMakeScratch/TryCompile-FsOVJZ'
+        Change Dir: '/home/kirill/pillarix/build/de_qt_apps/CMakeFiles/CMakeScratch/TryCompile-vyJDRY'
         
-        Run Build Command(s): /usr/bin/ninja-build -v cmTC_0135e
-        [1/2] /opt/pillarix-musl/bin/x86_64-linux-musl-g++ -DHAVE_STDATOMIC  -O2 -ffunction-sections -fdata-sections -pthread  -std=gnu++17 -o CMakeFiles/cmTC_0135e.dir/src.cxx.o -c /home/kirill/pillarix/build/de_qt_apps/CMakeFiles/CMakeScratch/TryCompile-FsOVJZ/src.cxx
-        [2/2] : && /opt/pillarix-musl/bin/x86_64-linux-musl-g++ -O2 -ffunction-sections -fdata-sections -pthread -static -pthread -Wl,--gc-sections CMakeFiles/cmTC_0135e.dir/src.cxx.o -o cmTC_0135e   && :
+        Run Build Command(s): /usr/bin/ninja-build -v cmTC_4b167
+        [1/2] /opt/pillarix-musl/bin/x86_64-linux-musl-g++ -DHAVE_STDATOMIC  -O2 -ffunction-sections -fdata-sections -pthread  -std=gnu++17 -o CMakeFiles/cmTC_4b167.dir/src.cxx.o -c /home/kirill/pillarix/build/de_qt_apps/CMakeFiles/CMakeScratch/TryCompile-vyJDRY/src.cxx
+        [2/2] : && /opt/pillarix-musl/bin/x86_64-linux-musl-g++ -O2 -ffunction-sections -fdata-sections -pthread -static -pthread -Wl,--gc-sections CMakeFiles/cmTC_4b167.dir/src.cxx.o -o cmTC_4b167   && :
         
       exitCode: 0
   -
@@ -1444,8 +1444,8 @@ events:
     checks:
       - "Performing Test HAVE_GETTIME"
     directories:
-      source: "/home/kirill/pillarix/build/de_qt_apps/CMakeFiles/CMakeScratch/TryCompile-sY5D25"
-      binary: "/home/kirill/pillarix/build/de_qt_apps/CMakeFiles/CMakeScratch/TryCompile-sY5D25"
+      source: "/home/kirill/pillarix/build/de_qt_apps/CMakeFiles/CMakeScratch/TryCompile-b9mUwj"
+      binary: "/home/kirill/pillarix/build/de_qt_apps/CMakeFiles/CMakeScratch/TryCompile-b9mUwj"
     cmakeVariables:
       CMAKE_CXX_FLAGS: "-O2 -ffunction-sections -fdata-sections -pthread"
       CMAKE_CXX_FLAGS_DEBUG: "-g"
@@ -1461,11 +1461,11 @@ events:
       variable: "HAVE_GETTIME"
       cached: true
       stdout: |
-        Change Dir: '/home/kirill/pillarix/build/de_qt_apps/CMakeFiles/CMakeScratch/TryCompile-sY5D25'
+        Change Dir: '/home/kirill/pillarix/build/de_qt_apps/CMakeFiles/CMakeScratch/TryCompile-b9mUwj'
         
-        Run Build Command(s): /usr/bin/ninja-build -v cmTC_e1f08
-        [1/2] /opt/pillarix-musl/bin/x86_64-linux-musl-g++ -DHAVE_GETTIME  -O2 -ffunction-sections -fdata-sections -pthread  -std=gnu++17 -o CMakeFiles/cmTC_e1f08.dir/src.cxx.o -c /home/kirill/pillarix/build/de_qt_apps/CMakeFiles/CMakeScratch/TryCompile-sY5D25/src.cxx
-        [2/2] : && /opt/pillarix-musl/bin/x86_64-linux-musl-g++ -O2 -ffunction-sections -fdata-sections -pthread -static -pthread -Wl,--gc-sections CMakeFiles/cmTC_e1f08.dir/src.cxx.o -o cmTC_e1f08  /opt/pillarix-musl/x86_64-linux-musl/lib/librt.a && :
+        Run Build Command(s): /usr/bin/ninja-build -v cmTC_60ba1
+        [1/2] /opt/pillarix-musl/bin/x86_64-linux-musl-g++ -DHAVE_GETTIME  -O2 -ffunction-sections -fdata-sections -pthread  -std=gnu++17 -o CMakeFiles/cmTC_60ba1.dir/src.cxx.o -c /home/kirill/pillarix/build/de_qt_apps/CMakeFiles/CMakeScratch/TryCompile-b9mUwj/src.cxx
+        [2/2] : && /opt/pillarix-musl/bin/x86_64-linux-musl-g++ -O2 -ffunction-sections -fdata-sections -pthread -static -pthread -Wl,--gc-sections CMakeFiles/cmTC_60ba1.dir/src.cxx.o -o cmTC_60ba1  /opt/pillarix-musl/x86_64-linux-musl/lib/librt.a && :
         
       exitCode: 0
   -
@@ -1484,8 +1484,8 @@ events:
     checks:
       - "Performing Test HAVE_SHM_OPEN_SHM_UNLINK"
     directories:
-      source: "/home/kirill/pillarix/build/de_qt_apps/CMakeFiles/CMakeScratch/TryCompile-gCVF8I"
-      binary: "/home/kirill/pillarix/build/de_qt_apps/CMakeFiles/CMakeScratch/TryCompile-gCVF8I"
+      source: "/home/kirill/pillarix/build/de_qt_apps/CMakeFiles/CMakeScratch/TryCompile-NTnmXA"
+      binary: "/home/kirill/pillarix/build/de_qt_apps/CMakeFiles/CMakeScratch/TryCompile-NTnmXA"
     cmakeVariables:
       CMAKE_CXX_FLAGS: "-O2 -ffunction-sections -fdata-sections -pthread"
       CMAKE_CXX_FLAGS_DEBUG: "-g"
@@ -1501,11 +1501,11 @@ events:
       variable: "HAVE_SHM_OPEN_SHM_UNLINK"
       cached: true
       stdout: |
-        Change Dir: '/home/kirill/pillarix/build/de_qt_apps/CMakeFiles/CMakeScratch/TryCompile-gCVF8I'
+        Change Dir: '/home/kirill/pillarix/build/de_qt_apps/CMakeFiles/CMakeScratch/TryCompile-NTnmXA'
         
-        Run Build Command(s): /usr/bin/ninja-build -v cmTC_2a762
-        [1/2] /opt/pillarix-musl/bin/x86_64-linux-musl-g++ -DHAVE_SHM_OPEN_SHM_UNLINK  -O2 -ffunction-sections -fdata-sections -pthread  -std=gnu++17 -o CMakeFiles/cmTC_2a762.dir/src.cxx.o -c /home/kirill/pillarix/build/de_qt_apps/CMakeFiles/CMakeScratch/TryCompile-gCVF8I/src.cxx
-        [2/2] : && /opt/pillarix-musl/bin/x86_64-linux-musl-g++ -O2 -ffunction-sections -fdata-sections -pthread -static -pthread -Wl,--gc-sections CMakeFiles/cmTC_2a762.dir/src.cxx.o -o cmTC_2a762  /opt/pillarix-musl/x86_64-linux-musl/lib/librt.a && :
+        Run Build Command(s): /usr/bin/ninja-build -v cmTC_b4d4f
+        [1/2] /opt/pillarix-musl/bin/x86_64-linux-musl-g++ -DHAVE_SHM_OPEN_SHM_UNLINK  -O2 -ffunction-sections -fdata-sections -pthread  -std=gnu++17 -o CMakeFiles/cmTC_b4d4f.dir/src.cxx.o -c /home/kirill/pillarix/build/de_qt_apps/CMakeFiles/CMakeScratch/TryCompile-NTnmXA/src.cxx
+        [2/2] : && /opt/pillarix-musl/bin/x86_64-linux-musl-g++ -O2 -ffunction-sections -fdata-sections -pthread -static -pthread -Wl,--gc-sections CMakeFiles/cmTC_b4d4f.dir/src.cxx.o -o cmTC_b4d4f  /opt/pillarix-musl/x86_64-linux-musl/lib/librt.a && :
         
       exitCode: 0
   -

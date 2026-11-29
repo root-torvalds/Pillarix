@@ -2,8 +2,10 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-#define SCREEN_W 1920
-#define SCREEN_H 1080
+extern int32_t g_de_screen_w;
+extern int32_t g_de_screen_h;
+#define SCREEN_W g_de_screen_w
+#define SCREEN_H g_de_screen_h
 
 #define DE_MAX_WINDOWS   16
 #define DE_MAX_WORKSPACES 4

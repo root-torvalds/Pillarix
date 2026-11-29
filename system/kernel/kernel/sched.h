@@ -1,7 +1,7 @@
 #pragma once
 #include <stdint.h>
 
-#define MAX_TASKS 32
+#define MAX_TASKS 128
 
 typedef enum {
     TASK_FREE = 0,
