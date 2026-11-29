@@ -64,6 +64,8 @@ extern "C" {
     pub fn smp_cpu_count() -> i32;
     pub fn px_spawn(path: *const u8) -> i32;
     pub fn px_spawn_args(path: *const u8, args: *const u8) -> i32;
+    pub fn px_spawn_async(path: *const u8, args: *const u8) -> i32;
+    pub fn mouse_pop_event(out_ev: *mut c_void) -> i32;
     pub fn px_wait(tid: i32) -> u64;
     pub fn sys_reset();
     pub fn sys_shutdown();
@@ -78,6 +80,7 @@ extern "C" {
     pub static mut mouse_buttons: i32;
     pub static mut mouse_click_event: i32;
     pub static mut mouse_wheel: i32;
+    pub static mut mouse_left_clicks: i32;
     pub static mut virtual_framebuffer: *mut u8;
     pub static g_screen_w: u32;
     pub static g_screen_h: u32;

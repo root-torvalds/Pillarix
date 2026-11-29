@@ -814,3 +814,77 @@ uint64_t px_wait(int tid) {
     }
     return code;
 }
+
+typedef struct {
+    char path[300];
+    char args[512];
+    int  has_args;
+} SpawnAsyncReq;
+
+#define SPAWN_Q_CAP 16
+static SpawnAsyncReq spawn_q[SPAWN_Q_CAP];
+static volatile int spawn_q_head = 0;
+static volatile int spawn_q_tail = 0;
+static volatile int spawn_worker_tid = -1;
+static spinlock_t spawn_q_lock = SPINLOCK_INIT;
+
+static void spawn_async_worker(uint64_t arg) {
+    (void)arg;
+    for (;;) {
+        SpawnAsyncReq req;
+        int has = 0;
+        uint64_t flags = spin_lock_irqsave(&spawn_q_lock);
+        if (spawn_q_head != spawn_q_tail) {
+            req = spawn_q[spawn_q_tail];
+            spawn_q_tail = (spawn_q_tail + 1) % SPAWN_Q_CAP;
+            has = 1;
+        }
+        spin_unlock_irqrestore(&spawn_q_lock, flags);
+        if (has) {
+            px_spawn_args(req.path, req.has_args ? req.args : 0);
+        } else {
+            sched_prepare_block_current();
+            flags = spin_lock_irqsave(&spawn_q_lock);
+            int empty = (spawn_q_head == spawn_q_tail);
+            spin_unlock_irqrestore(&spawn_q_lock, flags);
+            if (empty) {
+                sched_block_current();
+            }
+        }
+    }
+}
+
+int px_spawn_async(const char* path, const char* args) {
+    if (!path || !path[0]) return -1;
+    uint64_t flags = spin_lock_irqsave(&spawn_q_lock);
+    if (spawn_worker_tid < 0) {
+        int ktid = sched_spawn_kthread("spawn_worker", spawn_async_worker, 0);
+        if (ktid < 0) {
+            spin_unlock_irqrestore(&spawn_q_lock, flags);
+            return -1;
+        }
+        spawn_worker_tid = ktid;
+    }
+    int next = (spawn_q_head + 1) % SPAWN_Q_CAP;
+    if (next == spawn_q_tail) {
+        spin_unlock_irqrestore(&spawn_q_lock, flags);
+        return -1;
+    }
+    SpawnAsyncReq* req = &spawn_q[spawn_q_head];
+    int i = 0;
+    while (path[i] && i < 299) { req->path[i] = path[i]; i++; }
+    req->path[i] = '\0';
+    req->has_args = 0;
+    req->args[0] = '\0';
+    if (args && args[0]) {
+        int j = 0;
+        while (args[j] && j < 511) { req->args[j] = args[j]; j++; }
+        req->args[j] = '\0';
+        req->has_args = 1;
+    }
+    spawn_q_head = next;
+    int wtid = spawn_worker_tid;
+    spin_unlock_irqrestore(&spawn_q_lock, flags);
+    sched_wake_task(wtid);
+    return 0;
+}

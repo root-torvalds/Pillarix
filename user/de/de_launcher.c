@@ -171,7 +171,7 @@ bool de_launcher_handle_mouse(DeLauncher* l, const DeTheme* theme, const DeShell
             if (a->app_id >= 0 && cb && cb->on_open_app) {
                 cb->on_open_app(a->app_id);
             } else if (a->exec_path[0]) {
-                sys_spawn(a->exec_path);
+                sys_spawn_async(a->exec_path, 0);
             }
             return true;
         }

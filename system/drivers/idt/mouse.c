@@ -8,6 +8,60 @@ extern volatile uint8_t last_scancode;
 volatile int mouse_buttons = 0;
 volatile int mouse_click_event = 0;
 volatile int mouse_wheel = 0;
+volatile int mouse_left_clicks = 0;
+
+static spinlock_t mouse_lock = SPINLOCK_INIT;
+
+typedef struct __attribute__((packed)) {
+    uint32_t type;    /* 1=DOWN, 2=UP, 3=MOVE, 5=WHEEL */
+    uint32_t buttons;
+    int32_t  x;
+    int32_t  y;
+    int32_t  wheel;
+    uint32_t tick;
+} mouse_ev_t;
+
+#define MOUSE_EV_CAP 64
+static mouse_ev_t mouse_ev_ring[MOUSE_EV_CAP];
+static volatile int mouse_ev_head = 0;
+static volatile int mouse_ev_tail = 0;
+
+static void mouse_push_ev_locked(uint32_t type, uint32_t btns, int32_t x, int32_t y, int32_t wheel, uint32_t tick) {
+    if (type == 3 && mouse_ev_head != mouse_ev_tail) {
+        int last = (mouse_ev_head - 1 + MOUSE_EV_CAP) % MOUSE_EV_CAP;
+        if (mouse_ev_ring[last].type == 3 && mouse_ev_ring[last].buttons == btns) {
+            mouse_ev_ring[last].x = x;
+            mouse_ev_ring[last].y = y;
+            mouse_ev_ring[last].tick = tick;
+            return;
+        }
+    }
+    int next = (mouse_ev_head + 1) % MOUSE_EV_CAP;
+    if (next == mouse_ev_tail) {
+        /* Drop oldest MOVE if full, or oldest event */
+        mouse_ev_tail = (mouse_ev_tail + 1) % MOUSE_EV_CAP;
+    }
+    mouse_ev_ring[mouse_ev_head].type = type;
+    mouse_ev_ring[mouse_ev_head].buttons = btns;
+    mouse_ev_ring[mouse_ev_head].x = x;
+    mouse_ev_ring[mouse_ev_head].y = y;
+    mouse_ev_ring[mouse_ev_head].wheel = wheel;
+    mouse_ev_ring[mouse_ev_head].tick = tick;
+    mouse_ev_head = next;
+}
+
+int mouse_pop_event(void* out_ev) {
+    if (!out_ev) return 0;
+    uint64_t flags = spin_lock_irqsave(&mouse_lock);
+    if (mouse_ev_head == mouse_ev_tail) {
+        spin_unlock_irqrestore(&mouse_lock, flags);
+        return 0;
+    }
+    *(mouse_ev_t*)out_ev = mouse_ev_ring[mouse_ev_tail];
+    mouse_ev_tail = (mouse_ev_tail + 1) % MOUSE_EV_CAP;
+    spin_unlock_irqrestore(&mouse_lock, flags);
+    return 1;
+}
 static int mouse_has_wheel = 0;
 
 int mouse_last_x = 512;
@@ -17,7 +71,6 @@ int mouse_x = 512;
 int mouse_y = 384;
 
 uint8_t mouse_bytes[4];
-static spinlock_t mouse_lock = SPINLOCK_INIT;
 
 void mouse_wait_write() {
     volatile uint32_t timeout = 1000000;
@@ -140,14 +193,30 @@ void mouse_handler_c() {
 
         int prev_btn = mouse_buttons;
         mouse_buttons = mouse_bytes[0] & 0x07;
-        if ((mouse_buttons & ~prev_btn) != 0) {
+        uint32_t now_t = (uint32_t)sched_get_total_ticks();
+        uint32_t pressed_mask = (uint32_t)(mouse_buttons & ~prev_btn) & 0x07u;
+        uint32_t released_mask = (uint32_t)(prev_btn & ~mouse_buttons) & 0x07u;
+        if (pressed_mask != 0) {
             mouse_click_event = 1;
+            if ((pressed_mask & 1u) != 0) {
+                mouse_left_clicks++;
+            }
+            mouse_push_ev_locked(1, (uint32_t)mouse_buttons, mouse_x, mouse_y, (int32_t)pressed_mask, now_t);
+        }
+        if (released_mask != 0) {
+            mouse_push_ev_locked(2, (uint32_t)mouse_buttons, mouse_x, mouse_y, (int32_t)released_mask, now_t);
+        }
+        if (move_x != 0 || move_y != 0) {
+            mouse_push_ev_locked(3, (uint32_t)mouse_buttons, mouse_x, mouse_y, 0, now_t);
         }
 
         if (mouse_has_wheel) {
             int8_t dz = (int8_t)(mouse_bytes[3] & 0x0F);
             if (dz & 0x08) dz |= (int8_t)0xF0;
-            mouse_wheel += (int)dz;
+            if (dz != 0) {
+                mouse_wheel += (int)dz;
+                mouse_push_ev_locked(5, (uint32_t)mouse_buttons, mouse_x, mouse_y, (int32_t)dz, now_t);
+            }
         }
         has_mouse_event = 1;
         mouse_last_x = mouse_x;

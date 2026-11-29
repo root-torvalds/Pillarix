@@ -38,7 +38,11 @@ static const DeDesktopIcon g_desk_icons[4] = {
     { "Monitor",   1,  1, "/apps/GUI/de_qt_apps" },
     { "QTest",     4, -1, "/apps/GUI/qtest"      }
 };
-static int g_desk_sel = -1;
+static int      g_desk_sel = -1;
+static uint32_t g_desk_click_tick = 0;
+static int32_t  g_desk_click_x = 0;
+static int32_t  g_desk_click_y = 0;
+static int32_t  g_desk_tw[4] = { 56, 36, 52, 40 };
 
 static void de_osd_show(const char* text) {
     if (!text) return;
@@ -58,31 +62,53 @@ static void de_desktop_render(int32_t mx, int32_t my) {
             if (sel) de_gfx_stroke_round_rect(r.x, r.y, r.w, r.h, 8, g_theme.accent);
         }
         de_gfx_draw_icon(g_desk_icons[i].icon_id, r.x + 21, r.y + 8, 40, g_theme.accent);
-        uint32_t tw = de_gfx_measure_text(g_desk_icons[i].label);
+        int32_t tw = g_desk_tw[i];
         int32_t tx = r.x + (r.w - (int32_t)tw) / 2;
         if (tx < r.x + 2) tx = r.x + 2;
         de_gfx_draw_text(g_desk_icons[i].label, tx, r.y + 66, DE_RGB(240, 244, 250));
     }
 }
 
-static bool de_desktop_handle_mouse(int32_t mx, int32_t my, bool left_pressed) {
-    if (!left_pressed) return false;
+static int iabs32(int32_t v) { return v < 0 ? -v : v; }
+
+static bool de_desktop_handle_click(int32_t mx, int32_t my, uint32_t ev_tick) {
     for (int i = 0; i < 4; i++) {
         DeRect r = { 18, 22 + i * 92, 82, 78 };
         if (de_pt_in_rect(mx, my, r)) {
-            g_desk_sel = i;
-            if (g_desk_icons[i].app_id >= 0) {
-                de_apps_open(&g_wm, &g_theme, g_desk_icons[i].app_id);
-            } else {
-                sys_spawn(g_desk_icons[i].exec_path);
+            bool is_dbl = (g_desk_sel == i) &&
+                          ((ev_tick - g_desk_click_tick) <= 60) &&
+                          (iabs32(mx - g_desk_click_x) <= 16) &&
+                          (iabs32(my - g_desk_click_y) <= 16);
+            if (is_dbl) {
+                g_desk_sel = -1;
+                g_desk_click_tick = 0;
+                if (g_desk_icons[i].app_id >= 0) {
+                    de_apps_open(&g_wm, &g_theme, g_desk_icons[i].app_id);
+                } else {
+                    sys_spawn_async(g_desk_icons[i].exec_path, 0);
+                }
+                de_osd_show(g_desk_icons[i].label);
+                return true;
             }
-            de_osd_show(g_desk_icons[i].label);
-            return true;
+            g_desk_sel = i;
+            g_desk_click_tick = ev_tick;
+            g_desk_click_x = mx;
+            g_desk_click_y = my;
+            de_gfx_set_clip((DeRect){ 12, 16, 96, 380 });
+            de_gfx_draw_wallpaper();
+            de_desktop_render(mx, my);
+            de_gfx_reset_clip();
+            de_gfx_swap_rect(12, 16, 96, 380);
+            return false;
         }
     }
     if (g_desk_sel >= 0) {
         g_desk_sel = -1;
-        return true;
+        de_gfx_set_clip((DeRect){ 12, 16, 96, 380 });
+        de_gfx_draw_wallpaper();
+        de_desktop_render(mx, my);
+        de_gfx_reset_clip();
+        de_gfx_swap_rect(12, 16, 96, 380);
     }
     return false;
 }
@@ -161,44 +187,58 @@ int main(int argc, char** argv) {
 
     DeShellCallbacks shell_cb = { cb_open_app, cb_toggle_launcher, cb_cycle_theme };
 
+    for (int i = 0; i < 4; i++) {
+        uint32_t w = de_gfx_measure_text(g_desk_icons[i].label);
+        if (w > 0) g_desk_tw[i] = (int32_t)w;
+    }
     de_apps_open(&g_wm, &g_theme, 2);
 
-    PxMouseEx mouse = { (uint32_t)(SCREEN_W / 2), (uint32_t)(SCREEN_H / 2), 0, 0 };
+    int32_t cur_mx = SCREEN_W / 2;
+    int32_t cur_my = SCREEN_H / 2;
     uint32_t prev_buttons = 0;
-    int32_t prev_mx = -1, prev_my = -1;
     uint64_t last_tick = sys_get_ticks();
     bool osd_was_active = false;
 
     for (;;) {
-        get_mouse_ex(&mouse);
-        int32_t mx = (int32_t)mouse.x;
-        int32_t my = (int32_t)mouse.y;
-        int32_t wheel = mouse.wheel;
-        bool left_down = (mouse.buttons & MOUSE_LEFT) != 0;
-        bool left_pressed = left_down && !(prev_buttons & MOUSE_LEFT);
-        bool btn_changed = (mouse.buttons != prev_buttons);
-        bool mouse_moved = (mx != prev_mx || my != prev_my);
+        bool had_ev = false;
 
-        if (mouse_moved || btn_changed) {
-            g_dirty = true;
-        }
 
-        if (btn_changed || wheel != 0 || (left_down && g_wm.drag_win) || (!left_down && g_wm.drag_win) || mouse_moved) {
-            if (g_launcher.active && de_launcher_handle_mouse(&g_launcher, &g_theme, &shell_cb, mx, my, left_pressed)) {
-                g_dirty = true;
-            } else if (left_pressed && de_panel_handle_mouse(&g_panel, &g_theme, &shell_cb, mx, my, left_pressed)) {
-                g_dirty = true;
-            } else if (left_pressed && de_dock_handle_mouse(&g_wm, &g_theme, &shell_cb, mx, my, left_pressed)) {
-                g_dirty = true;
-            } else if (!g_launcher.active && de_wm_handle_mouse(&g_wm, &g_theme, mx, my, mouse.buttons, prev_buttons, wheel, mouse_moved)) {
-                g_dirty = true;
-            } else if (!g_launcher.active && left_pressed && de_desktop_handle_mouse(mx, my, left_pressed)) {
+        PxMouseEv mev;
+        while (poll_mouse_event(&mev) > 0) {
+            had_ev = true;
+            cur_mx = mev.x;
+            cur_my = mev.y;
+            bool left_pressed = (mev.type == 1 && (mev.wheel & MOUSE_LEFT) != 0);
+            bool btn_changed = (mev.type == 1 || mev.type == 2);
+            bool mouse_moved = (mev.type == 3);
+            int32_t wheel = (mev.type == 5) ? mev.wheel : 0;
+            uint32_t ev_btns = mev.buttons;
+            uint32_t ev_prev = prev_buttons;
+            if (mev.type == 1) ev_prev = ev_btns & ~(uint32_t)mev.wheel;
+            else if (mev.type == 2) ev_prev = ev_btns | (uint32_t)mev.wheel;
+
+            if (btn_changed || (mouse_moved && (g_launcher.active || g_wm.drag_win || g_alt_tab_active))) {
                 g_dirty = true;
             }
+
+            if (g_launcher.active && de_launcher_handle_mouse(&g_launcher, &g_theme, &shell_cb, cur_mx, cur_my, left_pressed)) {
+                g_dirty = true;
+            } else if (left_pressed && de_panel_handle_mouse(&g_panel, &g_theme, &shell_cb, cur_mx, cur_my, left_pressed)) {
+                g_dirty = true;
+            } else if (left_pressed && de_dock_handle_mouse(&g_wm, &g_theme, &shell_cb, cur_mx, cur_my, left_pressed)) {
+                g_dirty = true;
+            } else if (!g_launcher.active && de_wm_handle_mouse(&g_wm, &g_theme, cur_mx, cur_my, ev_btns, ev_prev, wheel, mouse_moved)) {
+                if (btn_changed || wheel != 0 || g_wm.drag_win) g_dirty = true;
+            } else if (!g_launcher.active && left_pressed && de_desktop_handle_click(cur_mx, cur_my, mev.tick)) {
+                g_dirty = true;
+            }
+
+            prev_buttons = ev_btns;
         }
 
         int sc;
         while ((sc = get_scancode(0)) > 0) {
+            had_ev = true;
             if (sc == 0x38) {
                 g_alt_down = true;
             } else if (sc == 0xB8) {
@@ -249,22 +289,36 @@ int main(int argc, char** argv) {
         bool osd_now = (g_osd_text[0] && now < g_osd_until);
         if (osd_was_active && !osd_now) {
             g_osd_text[0] = '\0';
-            g_dirty = true;
+            if (!g_dirty) {
+                int32_t ox = SCREEN_W - 306, oy = 10, ow = 296, oh = 58;
+                de_gfx_set_clip((DeRect){ ox, oy, ow, oh });
+                de_gfx_draw_wallpaper();
+                de_wm_render(&g_wm, &g_theme, cur_mx, cur_my);
+                de_gfx_reset_clip();
+                de_gfx_swap_rect(ox, oy, ow, oh);
+                rendered = true;
+            }
         }
         osd_was_active = osd_now;
 
-        if (now - last_tick >= 100) {
+        if (!g_dirty && now - last_tick >= 100) {
             last_tick = now;
-            g_dirty = true;
+            /* Partial update for panel clock only (no 8.3 MB full-screen copy!) */
+            int32_t py = SCREEN_H - g_theme.dock_h;
+            de_gfx_set_clip((DeRect){ SCREEN_W - 220, py, 220, g_theme.dock_h });
+            de_panel_render(&g_panel, &g_wm, &g_theme, cur_mx, cur_my, now);
+            de_gfx_reset_clip();
+            de_gfx_swap_rect(SCREEN_W - 220, py, 220, g_theme.dock_h);
+            rendered = true;
         }
 
         if (g_dirty) {
             de_gfx_draw_wallpaper();
-            de_desktop_render(mx, my);
-            de_wm_render(&g_wm, &g_theme, mx, my);
-            de_dock_render(&g_wm, &g_theme, mx, my);
-            de_panel_render(&g_panel, &g_wm, &g_theme, mx, my, now);
-            de_launcher_render(&g_launcher, &g_theme, mx, my);
+            de_desktop_render(cur_mx, cur_my);
+            de_wm_render(&g_wm, &g_theme, cur_mx, cur_my);
+            de_dock_render(&g_wm, &g_theme, cur_mx, cur_my);
+            de_panel_render(&g_panel, &g_wm, &g_theme, cur_mx, cur_my, now);
+            de_launcher_render(&g_launcher, &g_theme, cur_mx, cur_my);
             de_alttab_render();
             de_osd_render(now);
             de_gfx_swap();
@@ -272,10 +326,7 @@ int main(int argc, char** argv) {
             rendered = true;
         }
 
-        prev_buttons = mouse.buttons;
-        prev_mx = mx;
-        prev_my = my;
-        if (!rendered && !mouse_moved && !btn_changed && wheel == 0) {
+        if (!rendered && !had_ev && !g_wm.drag_win) {
             sys_sleep_ms(10);
         } else {
             sys_yield();

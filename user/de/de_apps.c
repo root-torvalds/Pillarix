@@ -80,7 +80,7 @@ void de_apps_open(DeWindowManager* wm, const DeTheme* theme, int app_id) {
     }
     arg_buf[len] = '\0';
 
-    int tid = sys_spawn_args(get_app_bin(app_id), arg_buf);
+    int tid = sys_spawn_async(get_app_bin(app_id), arg_buf);
     if (tid < 0) {
         de_win_text(win, "Error: failed to spawn process:", 20, 40, DE_RGB(255, 90, 90));
         de_win_text(win, get_app_bin(app_id), 20, 66, DE_RGB(240, 240, 245));
@@ -89,5 +89,5 @@ void de_apps_open(DeWindowManager* wm, const DeTheme* theme, int app_id) {
 
     win->shm_ipc = ipc;
     win->shm_id = shm_id;
-    win->child_tid = tid;
+    win->child_tid = -1; (void)tid;
 }

@@ -299,10 +299,19 @@ bool de_wm_poll_shm(DeWindowManager* wm, const DeTheme* theme, int* out_req_them
     for (int i = 0; i < DE_MAX_WINDOWS; i++) {
         if (wm->reap_tids[i] >= 0) { has_reap = 1; break; }
     }
-    if (has_reap) {
+    static uint32_t reap_poll_div = 0;
+    reap_poll_div++;
+    if (has_reap || (reap_poll_div & 31u) == 0) {
         PxTaskInfo list[128];
         int cnt = sys_ps(list, 128);
-        if (cnt >= 0) for (int i = 0; i < DE_MAX_WINDOWS; i++) {
+        if (cnt >= 0) {
+            for (int k = 0; k < cnt; k++) {
+                if (list[k].state == 2 && list[k].is_user) {
+                    sys_wait(list[k].id);
+                }
+            }
+        }
+        if (cnt >= 0 && has_reap) for (int i = 0; i < DE_MAX_WINDOWS; i++) {
             int tid = wm->reap_tids[i];
             if (tid < 0) continue;
             int found = 0, zombie = 0;

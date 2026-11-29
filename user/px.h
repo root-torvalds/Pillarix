@@ -27,7 +27,17 @@ typedef struct __attribute__((packed)) {
     uint32_t y;
     uint32_t buttons;
     int32_t  wheel;
+    uint32_t left_clicks;
 } PxMouseEx;
+
+typedef struct __attribute__((packed)) {
+    uint32_t type;
+    uint32_t buttons;
+    int32_t  x;
+    int32_t  y;
+    int32_t  wheel;
+    uint32_t tick;
+} PxMouseEv;
 
 typedef struct __attribute__((packed)) {
     uint64_t text;
@@ -84,6 +94,7 @@ static inline void sys_clear(void) { syscall3(3, 0, 0, 0); }
 
 static inline uint32_t get_mouse(PxMouse* m) { return (uint32_t)syscall3(7, (uint64_t)m, 0, 0); }
 static inline uint32_t get_mouse_ex(PxMouseEx* m) { return (uint32_t)syscall3(7, (uint64_t)m, 3, 0); }
+static inline int poll_mouse_event(PxMouseEv* ev) { return (int)syscall3(7, (uint64_t)ev, 4, 0); }
 static inline uint32_t wait_click(PxMouse* m) { return (uint32_t)syscall3(7, (uint64_t)m, 1, 0); }
 static inline uint32_t wait_mouse(PxMouse* m) { return (uint32_t)syscall3(7, (uint64_t)m, 2, 0); }
 
@@ -102,6 +113,7 @@ typedef struct {
 } PxScreenInfo;
 static inline void sys_sleep_ms(uint64_t ms) { syscall3(40, ms, 0, 0); }
 static inline int sys_screen_info(PxScreenInfo* out) { return (int)syscall3(41, (uint64_t)out, 0, 0); }
+static inline int sys_spawn_async(const char* p, const char* args) { return (int)syscall3(42, (uint64_t)p, (uint64_t)args, 0); }
 static inline uint64_t sys_get_ticks(void) { return (uint64_t)syscall3(18, 0, 0, 0); }
 static inline int get_scancode(int blocking) { return (int)syscall3(19, (uint64_t)blocking, 0, 0); }
 static inline int fs_read(const char* p, void* b, uint64_t max) { return (int)syscall3(20, (uint64_t)p, (uint64_t)b, max); }

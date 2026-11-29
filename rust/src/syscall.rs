@@ -9,8 +9,8 @@ use crate::ext4::types::Ext4DirItem;
 use crate::ffi::{
     drawArc, drawChord, drawEllipse, drawLine, drawPie, drawRect, drawRoundedRect, fillEllipse,
     fillRoundedRect, fillScreen, kbd_head, kbd_lock, kbd_ring_buffer, kbd_tail, kbd_wait_char,
-    free, malloc, measure_text, mouse_buttons, mouse_click_event, mouse_wheel, mouse_x, mouse_y, printf, px_spawn,
-    px_spawn_args, px_wait, sched_get_cpu_task_count, sched_get_cpu_ticks, sched_get_total_ticks,
+    free, malloc, measure_text, mouse_buttons, mouse_click_event, mouse_left_clicks, mouse_pop_event, mouse_wheel, mouse_x, mouse_y, printf, px_spawn,
+    px_spawn_args, px_spawn_async, px_wait, sched_get_cpu_task_count, sched_get_cpu_ticks, sched_get_total_ticks,
     sched_block_current_until, sched_prepare_block_current, sched_snapshot_tasks, sched_yield, smp_cpu_count, rs_spin_lock_irqsave, rs_spin_unlock_irqrestore,
     swapBuffers, swapBuffersRect, sys_reset, sys_shutdown, g_screen_h, g_screen_w, user_ptr_ok, virtual_framebuffer, vm_map_user,
 };
@@ -59,6 +59,7 @@ pub mod num {
     pub const SYS_FB_FLUSH_RECT: u64 = 39;
     pub const SYS_SLEEP_MS: u64 = 40;
     pub const SYS_SCREEN_INFO: u64 = 41;
+    pub const SYS_SPAWN_ASYNC: u64 = 42;
 }
 
 const MAX_TASKS: u64 = 128;
@@ -575,6 +576,12 @@ pub extern "C" fn syscall_dispatch(num_id: u64, a1: u64, a2: u64, a3: u64) -> i6
             0
         }
         num::SYS_GET_MOUSE => {
+            if a2 == 4 {
+                if a1 == 0 || unsafe { user_ptr_ok(a1, 24) == 0 } {
+                    return -1;
+                }
+                return unsafe { mouse_pop_event(a1 as *mut c_void) as i64 };
+            }
             if a2 == 3 {
                 #[repr(C, packed)]
                 #[derive(Copy, Clone)]
@@ -583,6 +590,7 @@ pub extern "C" fn syscall_dispatch(num_id: u64, a1: u64, a2: u64, a3: u64) -> i6
                     y: u32,
                     buttons: u32,
                     wheel: i32,
+                    left_clicks: u32,
                 }
                 if a1 == 0 || unsafe { user_ptr_ok(a1, size_of::<PxMouseEx>() as u64) == 0 } {
                     return -1;
@@ -590,11 +598,14 @@ pub extern "C" fn syscall_dispatch(num_id: u64, a1: u64, a2: u64, a3: u64) -> i6
                 unsafe {
                     let w = core::ptr::read_volatile(&raw const mouse_wheel);
                     core::ptr::write_volatile(&raw mut mouse_wheel, 0);
+                    let lc = core::ptr::read_volatile(&raw const mouse_left_clicks);
+                    core::ptr::write_volatile(&raw mut mouse_left_clicks, 0);
                     let m = PxMouseEx {
                         x: mouse_x as u32,
                         y: mouse_y as u32,
                         buttons: mouse_buttons as u32,
                         wheel: w,
+                        left_clicks: if lc > 0 { lc as u32 } else { 0 },
                     };
                     if !write_to_user(a1, &m) {
                         return -1;
@@ -850,6 +861,21 @@ pub extern "C" fn syscall_dispatch(num_id: u64, a1: u64, a2: u64, a3: u64) -> i6
         num::SYS_FS_MKFS => {
             ext4::mkfs_ext4();
             0
+        }
+        num::SYS_SPAWN_ASYNC => {
+            let mut path_buf = [0u8; 300];
+            if copy_user_cstr(a1, &mut path_buf).is_none() {
+                return -1;
+            }
+            if a2 != 0 {
+                let mut args_buf = [0u8; 512];
+                if copy_user_cstr(a2, &mut args_buf).is_none() {
+                    return -1;
+                }
+                unsafe { px_spawn_async(path_buf.as_ptr(), args_buf.as_ptr()) as i64 }
+            } else {
+                unsafe { px_spawn_async(path_buf.as_ptr(), core::ptr::null()) as i64 }
+            }
         }
         num::SYS_SPAWN => {
             let mut path_buf = [0u8; 300];

@@ -686,6 +686,11 @@ int sched_snapshot_tasks(task_info_t* out, int max_items) {
             out[n].cpu_id = tasks[i].cpu_id;
             out[n].is_user = tasks[i].is_user;
             out[n].state = tasks[i].state;
+            out[n].rsp = tasks[i].rsp;
+            out[n].kstack_top = tasks[i].kstack_top;
+            out[n].user_mem_base = tasks[i].user_mem_base;
+            out[n].user_mem_size = tasks[i].user_mem_size;
+            out[n].exit_code = tasks[i].exit_code;
             out[n].ticks_used = tasks[i].ticks_used;
             copy_name(out[n].name, tasks[i].name);
             n++;
