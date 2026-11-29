@@ -4,7 +4,7 @@ use crate::ext4;
 use crate::ext4::types::Ext4DirItem;
 use crate::ffi::{
     free, kbd_wait_char, malloc, px_spawn, px_wait, sched_block_current, sched_block_current_until,
-    sched_clone_user_thread, sched_current_exe_path, sched_current_heap_bounds,
+    sched_clone_user_thread, sched_fork_user_process, sched_current_exe_path, sched_current_heap_bounds,
     sched_current_tgid, sched_current_tid, sched_current_user_bounds, sched_exit_current,
     sched_exit_group, sched_get_current_fs_base, sched_get_total_ticks,
     g_screen_h, g_screen_w, sched_prepare_block_current, sched_set_current_fs_base, sched_wake_task, sched_yield,
@@ -2733,7 +2733,29 @@ pub extern "C" fn posix_syscall_dispatch(
             }
             child_tid as i64
         }
-        57 | 58 => -ENOSYS,                                                            // fork, vfork
+        57 | 58 => {                                                                   // fork, vfork
+            let ptgid = current_tgid();
+            let ctid = unsafe { sched_fork_user_process() };
+            if ctid < 0 || (ctid as usize) >= MAX_TASKS {
+                return -ENOMEM;
+            }
+            let cidx = ctid as usize;
+            let mut tbl = POSIX_LOCK.lock();
+            ensure_task_init(&mut tbl.tasks[ptgid], ptgid);
+            let parent_copy = tbl.tasks[ptgid];
+            tbl.tasks[cidx] = parent_copy;
+            tbl.tasks[cidx].inited = true;
+            tbl.tasks[cidx].tgid = cidx;
+            tbl.tasks[cidx].ppid = ptgid as i32;
+            tbl.tasks[cidx].tid_address = 0;
+            for fd in 0..MAX_FDS {
+                let ent = tbl.tasks[cidx].fds[fd];
+                if ent.kind != FdKind::Empty {
+                    retain_fd_entry_locked(&mut tbl, &ent);
+                }
+            }
+            ctid as i64
+        }
         59 => {                                                                        // execve (spawns + exits)
             let mut pbuf = [0u8; MAX_PATH];
             if read_user_cstr(a1, &mut pbuf).is_none() { return -EFAULT; }

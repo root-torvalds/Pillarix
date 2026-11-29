@@ -39,6 +39,7 @@ int sched_spawn_kthread(const char* name, void (*entry)(uint64_t arg), uint64_t 
 int sched_spawn_user(const char* name, uint64_t entry, uint64_t user_rsp,
                      uint64_t mem_base, uint64_t mem_size);
 int sched_clone_user_thread(uint64_t child_rsp, uint64_t tls_base, int has_tls);
+int sched_fork_user_process(void);
 uint64_t sched_wait(int task_id);
 void sched_exit_current(uint64_t code);
 void sched_exit_group(uint64_t code);

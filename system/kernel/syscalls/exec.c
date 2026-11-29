@@ -636,7 +636,9 @@ static int spawn_from_raw(const char* name, const char* path, const char* args,
     }
     if (slot < 0) return -2;
     uint8_t* mem = slot_mem_base[slot];
-    memset(mem, 0, (unsigned long)total_size);
+    memset(mem, 0, (unsigned long)image_bytes);
+    memset(mem + image_bytes + heap_res, 0, (unsigned long)USER_STACK);
+    memset(mem + image_bytes, 0, 16384);
 
     uint64_t entry_addr = 0;
     uint64_t user_rsp = 0;
@@ -658,7 +660,8 @@ static int spawn_from_raw(const char* name, const char* path, const char* args,
             free_user_slot(slot);
             return -4;
         }
-        if (vm_map_user_in_cr3(proc_cr3, mem, image_bytes + heap_res, 1) != 0 ||
+        uint64_t init_heap_map = (heap_res > 16384) ? 16384 : heap_res;
+        if (vm_map_user_in_cr3(proc_cr3, mem, image_bytes + init_heap_map, 1) != 0 ||
             vm_map_user_in_cr3(proc_cr3, mem + image_bytes + heap_res, USER_STACK, 0) != 0) {
             free_user_slot(slot);
             return -5;
@@ -887,4 +890,87 @@ int px_spawn_async(const char* path, const char* args) {
     spin_unlock_irqrestore(&spawn_q_lock, flags);
     sched_wake_task(wtid);
     return 0;
+}
+
+int vm_demand_map_page(uint64_t target_cr3, uint64_t fault_va) {
+    uint64_t page_va = fault_va & ~0xFFFULL;
+    if (page_va < 0x1000) return 0;
+
+    uint64_t irq_flags = spin_lock_irqsave(&vm_lock);
+    uint64_t cur_cr3;
+    __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
+    uint64_t cr3 = target_cr3 ? target_cr3 : cur_cr3;
+    uint64_t* t = (uint64_t*)(cr3 & PTE_ADDR);
+    int already_user = 0;
+    for (int lvl = 3; lvl >= 0; lvl--) {
+        uint64_t idx = (page_va >> (12 + 9 * lvl)) & 0x1FF;
+        uint64_t e = t[idx];
+        if (!(e & PTE_P)) break;
+        if (lvl == 0 || (e & PTE_PS)) {
+            if (e & PTE_US) already_user = 1;
+            break;
+        }
+        t = (uint64_t*)(e & PTE_ADDR);
+    }
+    spin_unlock_irqrestore(&vm_lock, irq_flags);
+    if (already_user) return 0;
+
+    if (vm_map_user_in_cr3(cr3, (void*)page_va, 4096, 1) != 0) return 0;
+    return 1;
+}
+
+int vm_fork_prepare(int parent_tid, uint64_t* out_cr3, uint64_t* out_mem_base, uint64_t* out_mem_size, int* out_slot) {
+    if (parent_tid < 0 || parent_tid >= MAX_TASKS) return -1;
+    int pslot = tid_to_slot_plus1[parent_tid] - 1;
+    if (pslot < 0 || pslot >= USER_SLOTS || !user_slot_used[pslot]) return -1;
+
+    uint64_t p_base = (uint64_t)slot_mem_base[pslot];
+    uint64_t p_size = slot_mem_size[pslot];
+    uint64_t p_ebase = slot_elf_va_base[pslot];
+    uint64_t p_esize = slot_elf_va_size[pslot];
+
+    int cslot = alloc_user_slot(p_size);
+    if (cslot < 0) return -1;
+
+    uint64_t child_cr3 = vm_create_user_cr3();
+    if (!child_cr3) {
+        free_user_slot(cslot);
+        return -1;
+    }
+
+    uint8_t* cmem = slot_mem_base[cslot];
+    memcpy(cmem, (const void*)p_base, (unsigned long)p_size);
+
+    if (p_esize > 0) {
+        slot_elf_va_base[cslot] = p_ebase;
+        slot_elf_va_size[cslot] = p_esize;
+        if (vm_map_va_to_pa_in_cr3(child_cr3, p_ebase, (uint64_t)cmem, p_esize, 1) != 0) {
+            free_user_slot(cslot);
+            return -1;
+        }
+        uint64_t tail_off = p_esize;
+        if (p_size > tail_off) {
+            if (vm_map_va_to_pa_in_cr3(child_cr3, p_base + tail_off, (uint64_t)cmem + tail_off, p_size - tail_off, 1) != 0) {
+                free_user_slot(cslot);
+                return -1;
+            }
+        }
+    } else {
+        if (vm_map_va_to_pa_in_cr3(child_cr3, p_base, (uint64_t)cmem, p_size, 1) != 0) {
+            free_user_slot(cslot);
+            return -1;
+        }
+    }
+
+    *out_cr3 = child_cr3;
+    *out_mem_base = p_base;
+    *out_mem_size = p_size;
+    *out_slot = cslot;
+    return 0;
+}
+
+void exec_register_task_slot(int tid, int slot) {
+    if (tid >= 0 && tid < MAX_TASKS) {
+        tid_to_slot_plus1[tid] = slot + 1;
+    }
 }

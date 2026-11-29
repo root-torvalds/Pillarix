@@ -714,13 +714,136 @@ static void dbg_com_hex(uint64_t v) {
         __asm__ volatile("outb %0, %1" :: "a"((uint8_t)h[d]), "Nd"((uint16_t)0x3F8));
     }
 }
-void sched_exc_dbg(uint64_t vec, uint64_t err, uint64_t rip, uint64_t cr2) {
+extern int vm_demand_map_page(uint64_t target_cr3, uint64_t fault_va);
+extern int vm_fork_prepare(int parent_tid, uint64_t* out_cr3, uint64_t* out_mem_base, uint64_t* out_mem_size, int* out_slot);
+extern void exec_register_task_slot(int tid, int slot);
+
+int sched_exc_dbg(uint64_t vec, uint64_t err, uint64_t rip, uint64_t cr2) {
+    if (vec == 14 && (err & 0x04ULL) != 0 && cr2 >= 0x1000ULL) {
+        int cpu = smp_current_cpu();
+        int tid = (cpu >= 0 && cpu < MAX_CPUS) ? cpu_current_task[cpu] : -1;
+        if (tid >= 0 && tid < MAX_TASKS && tasks[tid].is_user) {
+            uint64_t hs = tasks[tid].user_heap_start;
+            uint64_t he = tasks[tid].user_heap_end;
+            if (he > hs && cr2 >= hs && cr2 < he) {
+                if (vm_demand_map_page(tasks[tid].cr3, cr2)) {
+                    return 1;
+                }
+            }
+        }
+    }
     dbg_com_str("[exc] vec="); dbg_com_hex(vec);
     dbg_com_str(" err="); dbg_com_hex(err);
     dbg_com_str(" rip="); dbg_com_hex(rip);
     dbg_com_str(" cr2="); dbg_com_hex(cr2);
     dbg_com_str("\n");
     sched_exit_group(0xDEAD0000ULL | (vec & 0xFF));
+    return 0;
+}
+
+int sched_fork_user_process(void) {
+    int cpu = smp_current_cpu();
+    if (cpu < 0 || cpu >= MAX_CPUS) return -1;
+
+    uint64_t flags = spin_lock_irqsave(&sched_lock);
+    int ptid = cpu_current_task[cpu];
+    if (ptid < 0 || ptid >= MAX_TASKS || !tasks[ptid].is_user) {
+        spin_unlock_irqrestore(&sched_lock, flags);
+        return -1;
+    }
+    spin_unlock_irqrestore(&sched_lock, flags);
+
+    uint64_t child_cr3 = 0, cmem_base = 0, cmem_size = 0;
+    int cslot = -1;
+    if (vm_fork_prepare(ptid, &child_cr3, &cmem_base, &cmem_size, &cslot) != 0) {
+        return -1;
+    }
+
+    flags = spin_lock_irqsave(&sched_lock);
+    int ctid = -1;
+    for (int i = 0; i < MAX_TASKS; i++) {
+        if (tasks[i].state == TASK_FREE) { ctid = i; break; }
+    }
+    if (ctid < 0) {
+        spin_unlock_irqrestore(&sched_lock, flags);
+        return -1;
+    }
+
+    task_t* parent = &tasks[ptid];
+    uint64_t ptop = parent->kstack_top;
+    uint64_t p_user_rsp = *(const uint64_t*)(ptop - 16);
+    uint64_t p_rflags   = *(const uint64_t*)(ptop - 24);
+    uint64_t p_rip      = *(const uint64_t*)(ptop - 40);
+    uint64_t p_rbx      = *(const uint64_t*)(ptop - 48);
+    uint64_t p_rbp      = *(const uint64_t*)(ptop - 56);
+    uint64_t p_r12      = *(const uint64_t*)(ptop - 64);
+    uint64_t p_r13      = *(const uint64_t*)(ptop - 72);
+    uint64_t p_r14      = *(const uint64_t*)(ptop - 80);
+    uint64_t p_r15      = *(const uint64_t*)(ptop - 88);
+    uint64_t p_rdi      = *(const uint64_t*)(ptop - 96);
+    uint64_t p_rsi      = *(const uint64_t*)(ptop - 104);
+    uint64_t p_rdx      = *(const uint64_t*)(ptop - 112);
+    uint64_t p_r8       = *(const uint64_t*)(ptop - 120);
+    uint64_t p_r9       = *(const uint64_t*)(ptop - 128);
+    uint64_t p_r10      = *(const uint64_t*)(ptop - 136);
+
+    task_t* t = &tasks[ctid];
+    t->id = ctid;
+    t->tgid = ctid;
+    t->wake_pending = 0;
+    t->cpu_id = pick_least_loaded_cpu_locked();
+    t->is_user = 1;
+    t->user_mem_base = cmem_base;
+    t->user_mem_size = cmem_size;
+    t->user_heap_start = parent->user_heap_start;
+    t->user_heap_end = parent->user_heap_end;
+    t->fs_base = parent->fs_base;
+    t->cr3 = child_cr3;
+    t->sleep_until_tick = 0;
+    t->exit_code = 0;
+    t->ticks_used = 0;
+    copy_name(t->name, parent->name);
+    for (int k = 0; k < 256; k++) t->exe_path[k] = parent->exe_path[k];
+
+    t->prio = parent->prio;
+    t->weight = parent->weight;
+    t->base_slice = parent->base_slice;
+    t->slice_left = t->base_slice;
+    t->boost_ticks = 3;
+    t->vruntime = cpu_min_vruntime[t->cpu_id];
+
+    uint64_t ktop = (uint64_t)(task_kstacks[ctid] + TASK_KSTACK_SIZE);
+    t->kstack_top = ktop;
+    uint64_t* sp = (uint64_t*)ktop;
+
+    *(--sp) = USER_DS;
+    *(--sp) = p_user_rsp;
+    *(--sp) = p_rflags | 0x200ULL;
+    *(--sp) = USER_CS;
+    *(--sp) = p_rip;
+
+    *(--sp) = 0;        /* rax = 0 in child process! */
+    *(--sp) = p_rbx;
+    *(--sp) = p_rip;
+    *(--sp) = p_rdx;
+    *(--sp) = p_rsi;
+    *(--sp) = p_rdi;
+    *(--sp) = p_rbp;
+    *(--sp) = p_r8;
+    *(--sp) = p_r9;
+    *(--sp) = p_r10;
+    *(--sp) = p_rflags;
+    *(--sp) = p_r12;
+    *(--sp) = p_r13;
+    *(--sp) = p_r14;
+    *(--sp) = p_r15;
+
+    t->rsp = (uint64_t)sp;
+    t->state = TASK_RUNNABLE;
+    spin_unlock_irqrestore(&sched_lock, flags);
+
+    exec_register_task_slot(ctid, cslot);
+    return ctid;
 }
 int sched_current_tid(void) {
     int cpu = smp_current_cpu();

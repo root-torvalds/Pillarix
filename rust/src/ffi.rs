@@ -46,6 +46,7 @@ extern "C" {
     pub fn sched_exit_current(code: u64);
     pub fn sched_exit_group(code: u64);
     pub fn sched_clone_user_thread(child_rsp: u64, tls_base: u64, has_tls: i32) -> i32;
+    pub fn sched_fork_user_process() -> i32;
     pub fn sched_current_tid() -> i32;
     pub fn sched_current_tgid() -> i32;
     pub fn sched_set_current_fs_base(base: u64);

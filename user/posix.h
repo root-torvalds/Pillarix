@@ -335,3 +335,5 @@ static inline int64_t px_recvmsg(int fd, struct px_msghdr* msg, int flags) { ret
 static inline int px_shutdown(int fd, int how) { return (int)_sc2(48, fd, how); }
 static inline int px_bind(int fd, const void* addr, uint32_t len) { return (int)_sc3(49, fd, addr, len); }
 static inline int px_listen(int fd, int backlog) { return (int)_sc2(50, fd, backlog); }
+static inline int px_fork(void) { return (int)_sc0(57); }
+static inline int px_vfork(void) { return (int)_sc0(58); }

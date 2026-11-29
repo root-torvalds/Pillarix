@@ -351,13 +351,51 @@ exception_common:
     ; [rsp] = вектор, [rsp+8] = код ошибки, [rsp+16] = rip, [rsp+24] = cs
     test qword [rsp + 24], 3
     jz .kernel_fault
-    mov rcx, [rsp]
-    mov rdx, [rsp + 8]
-    mov r8, [rsp + 16]
-    mov r9, cr2
+    push rax
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push rbp
+    push r8
+    push r9
+    push r10
+    push r11
+    mov rbp, rsp
+    mov rcx, [rbp + 80]     ; вектор
+    mov rdx, [rbp + 88]     ; err_code
+    mov r8,  [rbp + 96]     ; rip
+    mov r9,  cr2            ; cr2
     sub rsp, 32
     and rsp, ~0xF
     call sched_exc_dbg
+    mov rsp, rbp
+    test eax, eax
+    jnz .pf_handled
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rbp
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rax
+    jmp .kernel_fault
+.pf_handled:
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rbp
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rax
+    add rsp, 16
+    iretq
 .kernel_fault:
     cli
 .hang:

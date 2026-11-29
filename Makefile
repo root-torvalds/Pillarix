@@ -107,9 +107,7 @@ run:
 		-device intel-hda \
 		-device hda-output,audiodev=snd0 \
 		-d int,cpu_reset \
-		-D qemu.log \
-		-no-reboot \
-		-no-shutdown
+		-D qemu.log
 
 APP ?= app
 DEST ?= /$(APP)
