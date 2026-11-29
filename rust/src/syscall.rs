@@ -1,5 +1,4 @@
-#[path = "posix.rs"]
-pub mod posix;
+pub use crate::posix;
 
 use core::ffi::c_void;
 use core::mem::size_of;

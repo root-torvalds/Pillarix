@@ -78,9 +78,7 @@ typedef struct {
     PxMouse  mouse;
 } WindowManager;
 
-// ============================================================================
 // МЕТОДЫ ОКНА
-// ============================================================================
 
 static inline void _win_clear(Window* self, PxColor color) {
     if (!self) return;
@@ -128,9 +126,7 @@ static inline void _win_add_button(Window* self, const char* label, int32_t rx, 
     while (label && label[i] && i < 31) { b->label[i] = label[i]; i++; }
     b->label[i] = '\0';
 }
-// ============================================================================
 // МЕНЕДЖЕР ОКОН (Часть 2: Инициализация, события мыши и рендер)
-// ============================================================================
 
 static inline void wm_init(WindowManager* wm) {
     wm->count        = 0;

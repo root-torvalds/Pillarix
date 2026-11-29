@@ -31,15 +31,17 @@ int init_virtio_gpu(void) {
         return res;
     }
 
-    (*my_gpu.common_cfg).device_status |= VIRTIO_STATUS_DRIVER_OK;
-    return 0;
-    int status = virtio_gpu_configure_cursor_hardware_queue();
-    if (status == 0) {
+    my_gpu.common_cfg->device_status |= VIRTIO_STATUS_DRIVER_OK;
 
-
+#if 0
+    /* TODO: включить после отладки очереди аппаратного курсора в virtio-gpu */
+    if (virtio_gpu_configure_cursor_hardware_queue() == 0) {
         extern int display_manager_init_hardware_cursor(void *buf);
         display_manager_init_hardware_cursor(0);
     }
+#endif
+
+    return 0;
 }
 
 #ifdef __cplusplus

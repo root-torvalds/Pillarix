@@ -1,4 +1,4 @@
-CC = x86_64-w64-mingw32-gcc
+CC  = x86_64-w64-mingw32-gcc
 CXX = x86_64-w64-mingw32-g++
 ASM = nasm
 
@@ -14,47 +14,49 @@ LDFLAGS = -Wl,--subsystem,10 \
           -Wl,--dll \
           -s
 
-RUST_LIB = rust/target/x86_64-unknown-uefi/release/libpillarix_rs.a
+# ---------------------------------------------------------------------------
+# Kernel, Drivers & Rust Core
+# ---------------------------------------------------------------------------
+
+RUST_LIB  = rust/target/x86_64-unknown-uefi/release/libpillarix_rs.a
+RUST_SRCS = $(wildcard rust/src/*.rs) $(wildcard rust/src/*/*.rs) rust/Cargo.toml
 
 C_SRCS = boot/bootloader.c \
          system/kernel/kernel/kernel.c \
          system/kernel/kernel/smp.c \
          system/kernel/kernel/sched.c \
-         system/graphic/screen.c \
+         system/kernel/kernel/lib.c \
+         system/kernel/alloc/allocate.c \
          system/kernel/idt/idt.c \
+         system/kernel/idt/acpi.c \
+         system/kernel/idt/apic.c \
+         system/kernel/syscalls/gdt.c \
+         system/kernel/syscalls/exec.c \
+         system/drivers/fs/ahci.c \
          system/drivers/idt/keyboard.c \
          system/drivers/idt/mouse.c \
-         system/kernel/kernel/lib.c \
-         system/kernel/idt/ahci.c \
-         system/graphic/print.c \
-         system/kernel/alloc/allocate.c \
+         system/drivers/idt/hda.c \
          system/drivers/virtio/virtio_pci.c \
          system/drivers/virtio/virtio_gpu.c \
          system/drivers/virtio/virtio_gpu_proto.c \
-         system/kernel/idt/acpi.c \
-         system/kernel/idt/apic.c \
-         system/drivers/idt/hda.c \
+         system/graphic/screen.c \
+         system/graphic/print.c \
          system/graphic/display_manager.c \
-         system/kernel/syscalls/gdt.c \
-         system/kernel/syscalls/exec.c \
          system/graphic/qt.c
 
 CXX_SRCS = system/drivers/virtio/virtio_gpu_cmd.cpp
 ASM_SRCS = system/kernel/idt/interrupts.asm
 
-C_OBJS = $(addprefix build/, $(notdir $(C_SRCS:.c=.o)))
-ASM_OBJS = $(addprefix build/, $(notdir $(ASM_SRCS:.asm=.o)))
+C_OBJS   = $(addprefix build/, $(notdir $(C_SRCS:.c=.o)))
 CXX_OBJS = $(addprefix build/, $(notdir $(CXX_SRCS:.cpp=_cpp.o)))
+ASM_OBJS = $(addprefix build/, $(notdir $(ASM_SRCS:.asm=.o)))
+OBJS     = $(C_OBJS) $(CXX_OBJS) $(ASM_OBJS)
 
-OBJS = $(C_OBJS) $(CXX_OBJS) $(ASM_OBJS)
-
-vpath %.c boot system system/kernel/kernel system/graphic system/kernel/idt system/drivers/idt system/kernel/alloc system/drivers/fs system/drivers/virtio system/kernel/syscalls
-vpath %.cpp system/drivers/idt system/drivers/virtio
+vpath %.c boot system system/kernel/kernel system/kernel/alloc system/kernel/idt system/kernel/syscalls system/drivers/fs system/drivers/idt system/drivers/virtio system/graphic
+vpath %.cpp system/drivers/virtio
 vpath %.asm system/kernel/idt
 
 all: clean build run
-
-RUST_SRCS = $(wildcard rust/src/*.rs) $(wildcard rust/src/*/*.rs) rust/Cargo.toml
 
 $(RUST_LIB): $(RUST_SRCS)
 	cargo build --manifest-path rust/Cargo.toml --target x86_64-unknown-uefi --release
@@ -109,12 +111,19 @@ run:
 		-d int,cpu_reset \
 		-D qemu.log
 
-APP ?= app
+# ---------------------------------------------------------------------------
+# Userland (Freestanding PLX & AetherDE)
+# ---------------------------------------------------------------------------
+
+APP  ?= app
 DEST ?= /$(APP)
+
+USER_CFLAGS = -ffreestanding -nostdlib -mno-red-zone -fPIE -fvisibility=hidden -Os \
+              -fno-asynchronous-unwind-tables -I. -Iuser
 
 app: | build_dir
 	nasm -f elf64 user/crt0.asm -o build/crt0.o
-	gcc -ffreestanding -nostdlib -mno-red-zone -fPIE -fvisibility=hidden -Os -fno-asynchronous-unwind-tables -I. -Iuser -c user/$(APP).c -o build/$(APP).o
+	gcc $(USER_CFLAGS) -c user/$(APP).c -o build/$(APP).o
 	ld -z max-page-size=0x10 -T user/user.ld -o build/$(APP).elf build/crt0.o build/$(APP).o
 	objcopy -O binary build/$(APP).elf build/$(APP).plx
 	./utils/put_plx disk.img build/$(APP).plx $(DEST)
@@ -138,8 +147,9 @@ DE_SRCS = user/de/main.c \
           user/de/de_launcher.c \
           user/de/de_apps.c
 
-DE_OBJS = $(patsubst user/de/%.c,build/de_%.o,$(DE_SRCS))
-DE_CFLAGS = -ffreestanding -nostdlib -mno-red-zone -fPIE -fvisibility=hidden -Os -fno-asynchronous-unwind-tables -I. -Iuser -Iuser/de
+DE_OBJS   = $(patsubst user/de/%.c,build/de_%.o,$(DE_SRCS))
+DE_APPS   = files mon settings about
+DE_CFLAGS = $(USER_CFLAGS) -Iuser/de
 
 build/de_%.o: user/de/%.c | build_dir
 	gcc $(DE_CFLAGS) -c $< -o $@
@@ -147,43 +157,37 @@ build/de_%.o: user/de/%.c | build_dir
 build/de_app_%.o: user/de/apps/app_%.c | build_dir
 	gcc $(DE_CFLAGS) -Iuser/de/apps -c $< -o $@
 
-de: icons bar | build_dir $(DE_OBJS) build/de_app_files.o build/de_app_mon.o build/de_app_settings.o build/de_app_about.o
+build/de_%.plx: build/de_app_%.o | build_dir
+	nasm -f elf64 user/crt0.asm -o build/crt0.o
+	ld -z max-page-size=0x10 -T user/user.ld -o build/de_$*.elf build/crt0.o $<
+	objcopy -O binary build/de_$*.elf $@
+
+de: icons bar | build_dir $(DE_OBJS) $(patsubst %,build/de_%.plx,$(DE_APPS))
 	nasm -f elf64 user/crt0.asm -o build/crt0.o
 	ld -z max-page-size=0x10 -T user/user.ld -o build/de.elf build/crt0.o $(DE_OBJS)
 	objcopy -O binary build/de.elf build/de.plx
 	./utils/put_plx disk.img build/de.plx /de
 	for f in config/apps/*.desktop; do ./utils/put_plx disk.img "$$f" "/config/apps/$$(basename $$f)"; done
-
-	ld -z max-page-size=0x10 -T user/user.ld -o build/de_files.elf build/crt0.o build/de_app_files.o
-	objcopy -O binary build/de_files.elf build/de_files.plx
-	./utils/put_plx disk.img build/de_files.plx /apps/GUI/de_files
-
-	ld -z max-page-size=0x10 -T user/user.ld -o build/de_mon.elf build/crt0.o build/de_app_mon.o
-	objcopy -O binary build/de_mon.elf build/de_mon.plx
-	./utils/put_plx disk.img build/de_mon.plx /apps/GUI/de_mon
-
-	ld -z max-page-size=0x10 -T user/user.ld -o build/de_settings.elf build/crt0.o build/de_app_settings.o
-	objcopy -O binary build/de_settings.elf build/de_settings.plx
-	./utils/put_plx disk.img build/de_settings.plx /apps/GUI/de_settings
-
-	ld -z max-page-size=0x10 -T user/user.ld -o build/de_about.elf build/crt0.o build/de_app_about.o
-	objcopy -O binary build/de_about.elf build/de_about.plx
-	./utils/put_plx disk.img build/de_about.plx /apps/GUI/de_about
+	for app in $(DE_APPS); do \
+		./utils/put_plx disk.img build/de_$${app}.plx /apps/GUI/de_$${app}; \
+	done
 
 clean:
 	rm -f BOOTX64.EFI pillarix.iso
-	rm -rf iso_root
-	rm -rf build
+	rm -rf iso_root build
 	cargo clean --manifest-path rust/Cargo.toml
 
+# ---------------------------------------------------------------------------
+# Userland (musl C++17 & Qt 6)
+# ---------------------------------------------------------------------------
 
-MUSL_PREFIX ?= /opt/pillarix-musl
-MUSL_CC     = $(MUSL_PREFIX)/bin/x86_64-linux-musl-gcc
-MUSL_CXX    = $(MUSL_PREFIX)/bin/x86_64-linux-musl-g++
-MUSL_CXXFLAGS = -std=c++17 -O2 -pthread
-MUSL_LDFLAGS  = -static -pthread -s
+MUSL_PREFIX   ?= /opt/pillarix-musl
+MUSL_CC        = $(MUSL_PREFIX)/bin/x86_64-linux-musl-gcc
+MUSL_CXX       = $(MUSL_PREFIX)/bin/x86_64-linux-musl-g++
+MUSL_CXXFLAGS  = -std=c++17 -O2 -pthread
+MUSL_LDFLAGS   = -static -pthread -s
 
-CPP_APP ?= test_cpp_runtime
+CPP_APP  ?= test_cpp_runtime
 CPP_DEST ?= /$(CPP_APP)
 
 cpp-app: | build_dir
@@ -198,14 +202,12 @@ phase2-test: | build_dir
 	$(MUSL_CXX) $(MUSL_CXXFLAGS) user/test_phase2.cpp $(MUSL_LDFLAGS) -o build/test_phase2.elf
 	./utils/put_plx disk.img build/test_phase2.elf /test_phase2
 
-
 QT6_PREFIX ?= /opt/pillarix-qt6
 
 qt-test: | build_dir
 	$(QT6_PREFIX)/bin/qt-cmake -S user/qt_test -B build/qt_test -G Ninja -DCMAKE_BUILD_TYPE=Release
 	cmake --build build/qt_test --parallel
 	./utils/put_plx disk.img build/qt_test/test_qt_core /test_qt_core
-
 
 qt-widgets-test: | build_dir
 	$(QT6_PREFIX)/bin/qt-cmake -S user/qt_widgets_test -B build/qt_widgets_test -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -217,7 +219,6 @@ pillarix-shell: | build_dir
 	cmake --build build/pillarix_shell --parallel
 	./utils/put_plx disk.img build/pillarix_shell/pillarix_shell /pillarix_shell
 
-
 de-term: | build_dir
 	$(QT6_PREFIX)/bin/qt-cmake -S user/de_term_qt -B build/de_term_qt -G Ninja -DCMAKE_BUILD_TYPE=Release
 	cmake --build build/de_term_qt --parallel
@@ -228,10 +229,10 @@ de-qt-apps: de-term | build_dir
 	cmake --build build/de_qt_apps --parallel
 	./utils/put_plx disk.img build/de_qt_apps/de_qt_apps /apps/GUI/de_qt_apps
 
-
 qtest: | build_dir
 	$(QT6_PREFIX)/bin/qt-cmake -S user/qtest -B build/qtest -G Ninja -DCMAKE_BUILD_TYPE=Release
 	cmake --build build/qtest --parallel
 	./utils/put_plx disk.img build/qtest/qtest /apps/GUI/qtest
 
-.PHONY: all build run clean build_dir app de icons bar cpp-app cpp-test phase2-test qt-test qt-widgets-test pillarix-shell de-qt-apps qtest
+.PHONY: all build run clean build_dir app de icons bar cpp-app cpp-test phase2-test \
+        qt-test qt-widgets-test pillarix-shell de-term de-qt-apps qtest

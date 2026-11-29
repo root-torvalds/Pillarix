@@ -180,9 +180,7 @@ static int spawn_core(const char* p1, const char* p2, const char* p3, const char
     return tid;
 }
 
-/* ======================================================================
- * VT100 / ANSI Terminal Emulator for Child Processes
- * ====================================================================== */
+/* VT100 / ANSI Terminal Emulator for Child Processes */
 
 static uint32_t vt_ansi_color(int idx, int bright) {
     if (!bright) {
@@ -507,9 +505,7 @@ static void finish_fg_child(void) {
     term_mode = 0;
 }
 
-/* ======================================================================
- * Built-in Editor & Shell
- * ====================================================================== */
+/* Built-in Editor & Shell */
 
 static void edit_get_lc(int pos, int* out_line, int* out_col) {
     int line = 0, col = 0;

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Фаза 03: Статическая кросс-сборка Qt 6 (qtbase: Core, Gui, Widgets)
+# Статическая кросс-сборка Qt 6 (qtbase: Core, Gui, Widgets)
 # для Pillarix OS под тулчейн /opt/pillarix-musl (x86_64-linux-musl).
 
 QT_TAG="${QT_TAG:-v6.8.2}"
@@ -13,7 +13,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TOOLCHAIN_FILE="$SCRIPT_DIR/pillarix-toolchain.cmake"
 
 if [ ! -x /opt/pillarix-musl/bin/x86_64-linux-musl-g++ ]; then
-    echo "Ошибка: сначала собери тулчейн /opt/pillarix-musl (Фаза 01)."
+    echo "Ошибка: тулчейн /opt/pillarix-musl не найден. Сначала запусти ./build_toolchain.sh"
     exit 1
 fi
 
@@ -26,8 +26,7 @@ fi
 
 echo "=== 1/2 Сборка хост-инструментов Qt ($QT_TAG: moc, rcc, uic) ==="
 mkdir -p build-host
-cd build-host
-cmake ../qtbase \
+cmake -S qtbase -B build-host \
     -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX="$HOST_PREFIX" \
@@ -42,14 +41,12 @@ cmake ../qtbase \
     -DFEATURE_concurrent=OFF \
     -DFEATURE_testlib=OFF \
     -DFEATURE_printsupport=OFF
-cmake --build . --parallel "$JOBS"
-cmake --install .
-cd "$WORKDIR"
+cmake --build build-host --parallel "$JOBS"
+cmake --install build-host
 
 echo "=== 2/2 Статическая кросс-сборка qtbase под Pillarix ==="
 mkdir -p build-target
-cd build-target
-cmake ../qtbase \
+cmake -S qtbase -B build-target \
     -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX="$TARGET_PREFIX" \
@@ -95,9 +92,13 @@ cmake ../qtbase \
     -DQT_FEATURE_gui=ON \
     -DQT_FEATURE_widgets=ON
 
-cmake --build . --parallel "$JOBS"
-sudo cmake --install .
+cmake --build build-target --parallel "$JOBS"
+
+if mkdir -p "$TARGET_PREFIX" 2>/dev/null && [ -w "$TARGET_PREFIX" ]; then
+    cmake --install build-target
+else
+    sudo cmake --install build-target
+fi
 
 echo ""
 echo "Qt 6 ($QT_TAG) статически установлен в $TARGET_PREFIX"
-echo "Проверь: ls $TARGET_PREFIX/lib/libQt6Core.a $TARGET_PREFIX/lib/libQt6Gui.a $TARGET_PREFIX/lib/libQt6Widgets.a"

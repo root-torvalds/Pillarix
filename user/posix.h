@@ -2,9 +2,7 @@
 #include <stdint.h>
 #include <stddef.h>
 
-/* =========================================================================
- * Pillarix User-Space POSIX ABI (x86-64 syscall -> Ring 0 posix.rs)
- * ========================================================================= */
+/* Pillarix User-Space POSIX ABI (x86-64 syscall -> Ring 0 posix.rs) */
 
 static int px_errno = 0;
 

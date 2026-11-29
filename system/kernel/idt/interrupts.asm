@@ -185,9 +185,7 @@ dummy_handler_asm:
     pop rax
     iretq
 
-; ======================================================================
 ; Ring 3: системные вызовы и исключения
-; ======================================================================
 extern syscall_dispatch
 extern posix_syscall_dispatch
 extern sched_exit_current
@@ -402,9 +400,7 @@ exception_common:
     hlt
     jmp .hang
 
-; ======================================================================
 ; SMP Трамплин для пробуждения AP-ядер (копируется по физическому адресу 0x8000)
-; ======================================================================
 global ap_trampoline_start
 global ap_trampoline_end
 global ap_trampoline_data

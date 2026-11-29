@@ -171,7 +171,7 @@ static int spawn_core(const char* p1, const char* p2, const char* p3, const char
     return tid;
 }
 
-/* ==================== Встроенный песочный EDIT ==================== */
+/* Встроенный песочный EDIT */
 static int str_eq_len(const char* s, int len, const char* lit) {
     int i = 0;
     while (i < len && lit[i]) { if (s[i] != lit[i]) return 0; i++; }
@@ -368,7 +368,7 @@ static void edit_paint_sandbox(int32_t cx, int32_t cy, int32_t cw, int32_t ch) {
     de_gfx_fill_rect(cur_sx, cur_sy - 14, 2, 18, DE_RGB(0, 255, 255));
 }
 
-/* ==================== Оболочка sh ==================== */
+/* Оболочка sh */
 static void term_exec(char* raw) {
     char echo_line[TERM_LINE_LEN];
     de_strcpy(echo_line, term_cwd, TERM_LINE_LEN);

@@ -5,6 +5,7 @@ use core::panic::PanicInfo;
 
 pub mod ext4;
 pub mod ffi;
+pub mod posix;
 pub mod sync;
 pub mod syscall;
 
@@ -18,6 +19,24 @@ pub unsafe extern "C" fn memcmp(s1: *const u8, s2: *const u8, n: usize) -> i32 {
         }
     }
     0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn memmove(dst: *mut u8, src: *const u8, n: usize) -> *mut u8 {
+    if (dst as usize) < (src as usize) {
+        let mut i = 0;
+        while i < n {
+            core::ptr::write_volatile(dst.add(i), core::ptr::read_volatile(src.add(i)));
+            i += 1;
+        }
+    } else if (dst as usize) > (src as usize) {
+        let mut i = n;
+        while i > 0 {
+            i -= 1;
+            core::ptr::write_volatile(dst.add(i), core::ptr::read_volatile(src.add(i)));
+        }
+    }
+    dst
 }
 
 #[panic_handler]

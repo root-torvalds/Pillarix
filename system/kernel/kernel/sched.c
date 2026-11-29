@@ -6,8 +6,8 @@
 extern void posix_cleanup_task(int tid);
 
 /*
- * Коммерческий гибридный планировщик (EEVDF + Windows 11 Foreground Boost + SMP Work Stealing)
- * Расширен для POSIX pthreads (tgid, clone, TASK_BLOCKED, futex wake/block, fs_base).
+ * SMP-планировщик (EEVDF с бустом интерактивных задач и work stealing).
+ * Поддерживает группы потоков (tgid), clone/fork, futex-блокировки и fs_base.
  */
 typedef struct {
     int id;

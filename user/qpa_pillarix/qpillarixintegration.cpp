@@ -92,11 +92,11 @@ static DeWindowIpc* findInitialDeIpc(DeWmRegistry* reg) {
                                      0, -1, -1);
 }
 
-/* ======================== QPillarixScreen ======================== */
+/* QPillarixScreen */
 
 QPillarixScreen::QPillarixScreen(int w, int h) : m_w(w), m_h(h) {}
 
-/* ======================== QPillarixClipboard ======================== */
+/* QPillarixClipboard */
 
 QPillarixClipboard::QPillarixClipboard(DeWmRegistry* reg)
     : m_reg(reg), m_mime(new QMimeData()) {}
@@ -140,7 +140,7 @@ void QPillarixClipboard::setMimeData(QMimeData* data, QClipboard::Mode mode) {
     emitChanged(mode);
 }
 
-/* ======================== QPillarixWindow ======================== */
+/* QPillarixWindow */
 
 QPillarixWindow::QPillarixWindow(QWindow* window, DeWindowIpc* ipc, bool isPrimary, const QPillarixIntegration* integ)
     : QPlatformWindow(window), m_integ(integ), m_ipc(ipc), m_isPrimary(isPrimary) {
@@ -243,7 +243,7 @@ void QPillarixWindow::ensureSurface(int w, int h) {
     }
 }
 
-/* ======================== QPillarixBackingStore ======================== */
+/* QPillarixBackingStore */
 
 QPillarixBackingStore::QPillarixBackingStore(QWindow* window)
     : QPlatformBackingStore(window) {
@@ -287,7 +287,7 @@ void QPillarixBackingStore::flush(QWindow* window, const QRegion& region, const 
     }
 }
 
-/* ======================== QPillarixIntegration ======================== */
+/* QPillarixIntegration */
 
 QPillarixIntegration::QPillarixIntegration() {
     m_reg = findWmRegistry();
@@ -521,7 +521,7 @@ void QPillarixIntegration::handleScancode(QWindow* qwin, int sc) {
     }
 }
 
-/* ======================== Plugin Factory ======================== */
+/* Plugin Factory */
 
 QPlatformIntegration* QPillarixIntegrationPlugin::create(const QString& system, const QStringList&) {
     if (system.compare(QLatin1String("pillarix"), Qt::CaseInsensitive) == 0) {

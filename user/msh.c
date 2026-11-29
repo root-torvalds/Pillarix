@@ -2,11 +2,6 @@
 #include "px.h"
 #include "posix.h"
 
-/* =========================================================================
- * msh — Modern Commercial-Grade Shell for Pillarix OS
- * Zero unrelocated global pointers (-fPIE PLX0 safe), autostart (/config/autostart.sh)
- * ========================================================================= */
-
 #define MSH_MAX_LINE   512
 #define MSH_HIST_MAX   64
 #define MSH_MAX_ARGS   32
