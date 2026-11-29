@@ -5,7 +5,7 @@ use super::{
     ext4_cat as rs_cat, ext4_create_dir as rs_create_dir, ext4_create_file as rs_create_file,
     ext4_find_inode_by_path as rs_find_inode, ext4_is_dir as rs_is_dir,
     ext4_list_dir as rs_list_dir, ext4_ls as rs_ls, ext4_read_file_to_buffer as rs_read_file,
-    ext4_remove as rs_remove, ext4_split_path as rs_split_path, mkfs_ext4 as rs_mkfs,
+    ext4_remove as rs_remove, ext4_split_path as rs_split_path,
     EXT4_MAX_FILE_SIZE,
 };
 
@@ -21,10 +21,7 @@ unsafe fn cstr_to_str<'a>(ptr: *const u8) -> Option<&'a str> {
     core::str::from_utf8(bytes).ok()
 }
 
-#[no_mangle]
-pub extern "C" fn mkfs_ext4() {
-    rs_mkfs();
-}
+
 
 #[no_mangle]
 pub unsafe extern "C" fn ext4_create_file(

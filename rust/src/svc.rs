@@ -1,0 +1,347 @@
+use crate::ffi::{
+    sched_block_current, sched_current_tid, sched_prepare_block_current, sched_wake_task,
+    sched_yield,
+};
+use crate::sync::IrqSpinlock;
+use crate::syscall::shm_get_region;
+
+pub const MAX_SERVICES: usize = 16;
+pub const SVC_NAME_LEN: usize = 32;
+pub const SVC_Q_CAP: usize = 8;
+pub const SVC_SLOT_STRIDE: usize = 262144; // 256 KiB per request slot (8 * 256 KiB = 2 MiB SHM)
+
+#[derive(Copy, Clone, Eq, PartialEq)]
+#[repr(u8)]
+pub enum ReqState {
+    Free = 0,
+    Pending = 1,
+    InProgress = 2,
+    Done = 3,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct SvcMsg {
+    pub op: u32,
+    pub flags: u32,
+    pub arg0: u64,
+    pub arg1: u64,
+    pub arg2: u64,
+    pub arg3: u64,
+    pub data_ptr: u64,
+    pub data_len: u32,
+    pub out_cap: u32,
+    pub out_ptr: u64,
+    pub out_len: u32,
+    pub reserved: u32,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct SvcReq {
+    pub req_id: u32,
+    pub op: u32,
+    pub arg0: u64,
+    pub arg1: u64,
+    pub arg2: u64,
+    pub arg3: u64,
+    pub shm_off: u32,
+    pub data_len: u32,
+    pub out_cap: u32,
+    pub caller_tid: i32,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct SvcReply {
+    pub ret_val: i64,
+    pub out_len: u32,
+    pub reserved: u32,
+}
+
+#[derive(Copy, Clone)]
+struct ReqSlot {
+    state: ReqState,
+    caller_tid: i32,
+    op: u32,
+    arg0: u64,
+    arg1: u64,
+    arg2: u64,
+    arg3: u64,
+    data_len: u32,
+    out_cap: u32,
+    ret_val: i64,
+    out_len: u32,
+}
+
+impl ReqSlot {
+    const fn empty() -> Self {
+        Self {
+            state: ReqState::Free,
+            caller_tid: -1,
+            op: 0,
+            arg0: 0,
+            arg1: 0,
+            arg2: 0,
+            arg3: 0,
+            data_len: 0,
+            out_cap: 0,
+            ret_val: 0,
+            out_len: 0,
+        }
+    }
+}
+
+#[derive(Copy, Clone)]
+struct ServiceEntry {
+    used: bool,
+    name: [u8; SVC_NAME_LEN],
+    name_len: usize,
+    owner_tid: i32,
+    shm_ptr: usize,
+    shm_size: usize,
+    reqs: [ReqSlot; SVC_Q_CAP],
+}
+
+impl ServiceEntry {
+    const fn empty() -> Self {
+        Self {
+            used: false,
+            name: [0; SVC_NAME_LEN],
+            name_len: 0,
+            owner_tid: -1,
+            shm_ptr: 0,
+            shm_size: 0,
+            reqs: [ReqSlot::empty(); SVC_Q_CAP],
+        }
+    }
+}
+
+struct SvcTable {
+    entries: [ServiceEntry; MAX_SERVICES],
+}
+
+static SVC_LOCK: IrqSpinlock<SvcTable> = IrqSpinlock::new(SvcTable {
+    entries: [ServiceEntry::empty(); MAX_SERVICES],
+});
+
+fn find_svc_idx(tbl: &SvcTable, name: &[u8]) -> Option<usize> {
+    for i in 0..MAX_SERVICES {
+        if tbl.entries[i].used && tbl.entries[i].name_len == name.len() {
+            if &tbl.entries[i].name[..name.len()] == name {
+                return Some(i);
+            }
+        }
+    }
+    None
+}
+
+pub fn svc_exists(name: &str) -> bool {
+    let tbl = SVC_LOCK.lock();
+    find_svc_idx(&tbl, name.as_bytes()).is_some()
+}
+
+pub fn svc_owner_tid(name: &str) -> Option<i32> {
+    let tbl = SVC_LOCK.lock();
+    find_svc_idx(&tbl, name.as_bytes()).map(|i| tbl.entries[i].owner_tid)
+}
+
+pub fn svc_register(name: &str, shm_id: i32) -> i64 {
+    let nb = name.as_bytes();
+    if nb.is_empty() || nb.len() >= SVC_NAME_LEN {
+        return -22; // EINVAL
+    }
+    let Some((shm_ptr, shm_size)) = shm_get_region(shm_id) else {
+        return -22;
+    };
+    if shm_size < SVC_Q_CAP * SVC_SLOT_STRIDE {
+        return -12; // ENOMEM
+    }
+    let tid = unsafe { sched_current_tid() };
+    let mut tbl = SVC_LOCK.lock();
+    let idx = if let Some(existing) = find_svc_idx(&tbl, nb) {
+        existing
+    } else {
+        let mut free_idx = None;
+        for i in 0..MAX_SERVICES {
+            if !tbl.entries[i].used {
+                free_idx = Some(i);
+                break;
+            }
+        }
+        let Some(i) = free_idx else {
+            return -28; // ENOSPC
+        };
+        i
+    };
+
+    tbl.entries[idx] = ServiceEntry::empty();
+    tbl.entries[idx].used = true;
+    tbl.entries[idx].name[..nb.len()].copy_from_slice(nb);
+    tbl.entries[idx].name_len = nb.len();
+    tbl.entries[idx].owner_tid = tid;
+    tbl.entries[idx].shm_ptr = shm_ptr;
+    tbl.entries[idx].shm_size = shm_size;
+    idx as i64
+}
+
+pub fn svc_recv(svc_id: usize, out_req: &mut SvcReq) -> i64 {
+    if svc_id >= MAX_SERVICES {
+        return -22;
+    }
+    loop {
+        {
+            let mut tbl = SVC_LOCK.lock();
+            if !tbl.entries[svc_id].used {
+                return -2;
+            }
+            for r in 0..SVC_Q_CAP {
+                if tbl.entries[svc_id].reqs[r].state == ReqState::Pending {
+                    tbl.entries[svc_id].reqs[r].state = ReqState::InProgress;
+                    let slot = tbl.entries[svc_id].reqs[r];
+                    *out_req = SvcReq {
+                        req_id: r as u32,
+                        op: slot.op,
+                        arg0: slot.arg0,
+                        arg1: slot.arg1,
+                        arg2: slot.arg2,
+                        arg3: slot.arg3,
+                        shm_off: (r * SVC_SLOT_STRIDE) as u32,
+                        data_len: slot.data_len,
+                        out_cap: slot.out_cap,
+                        caller_tid: slot.caller_tid,
+                    };
+                    return 0;
+                }
+            }
+            unsafe { sched_prepare_block_current() };
+        }
+        unsafe { sched_block_current() };
+    }
+}
+
+pub fn svc_reply(svc_id: usize, req_id: usize, ret_val: i64, out_len: u32) -> i64 {
+    if svc_id >= MAX_SERVICES || req_id >= SVC_Q_CAP {
+        return -22;
+    }
+    let caller_tid = {
+        let mut tbl = SVC_LOCK.lock();
+        if !tbl.entries[svc_id].used {
+            return -2;
+        }
+        let slot = &mut tbl.entries[svc_id].reqs[req_id];
+        if slot.state != ReqState::InProgress {
+            return -22;
+        }
+        slot.ret_val = ret_val;
+        slot.out_len = out_len.min(slot.out_cap);
+        slot.state = ReqState::Done;
+        slot.caller_tid
+    };
+    if caller_tid >= 0 {
+        unsafe { sched_wake_task(caller_tid) };
+    }
+    0
+}
+
+pub fn svc_call_kernel(
+    name: &str,
+    op: u32,
+    args: [u64; 4],
+    in_data: &[u8],
+    out_data: &mut [u8],
+) -> Result<(i64, usize), i64> {
+    if in_data.len() > SVC_SLOT_STRIDE || out_data.len() > SVC_SLOT_STRIDE {
+        return Err(-22);
+    }
+    let caller_tid = unsafe { sched_current_tid() };
+    let (svc_id, req_id, owner_tid, shm_ptr);
+
+    loop {
+        let mut tbl = SVC_LOCK.lock();
+        let Some(sid) = find_svc_idx(&tbl, name.as_bytes()) else {
+            return Err(-2); // ENOENT
+        };
+        if tbl.entries[sid].owner_tid == caller_tid && caller_tid >= 0 {
+            return Err(-35); // EDEADLK
+        }
+        let mut free_r = None;
+        for r in 0..SVC_Q_CAP {
+            if tbl.entries[sid].reqs[r].state == ReqState::Free {
+                free_r = Some(r);
+                break;
+            }
+        }
+        if let Some(r) = free_r {
+            let sptr = tbl.entries[sid].shm_ptr;
+            let otid = tbl.entries[sid].owner_tid;
+            let slot_addr = sptr + r * SVC_SLOT_STRIDE;
+            if !in_data.is_empty() {
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        in_data.as_ptr(),
+                        slot_addr as *mut u8,
+                        in_data.len(),
+                    );
+                }
+            }
+            tbl.entries[sid].reqs[r] = ReqSlot {
+                state: ReqState::Pending,
+                caller_tid,
+                op,
+                arg0: args[0],
+                arg1: args[1],
+                arg2: args[2],
+                arg3: args[3],
+                data_len: in_data.len() as u32,
+                out_cap: out_data.len() as u32,
+                ret_val: 0,
+                out_len: 0,
+            };
+            svc_id = sid;
+            req_id = r;
+            owner_tid = otid;
+            shm_ptr = sptr;
+            break;
+        }
+        drop(tbl);
+        unsafe { sched_yield() };
+    }
+
+    if owner_tid >= 0 {
+        unsafe { sched_wake_task(owner_tid) };
+    }
+
+    loop {
+        {
+            let mut tbl = SVC_LOCK.lock();
+            if tbl.entries[svc_id].reqs[req_id].state == ReqState::Done {
+                let ret = tbl.entries[svc_id].reqs[req_id].ret_val;
+                let olen = (tbl.entries[svc_id].reqs[req_id].out_len as usize).min(out_data.len());
+                if olen > 0 {
+                    let slot_addr = shm_ptr + req_id * SVC_SLOT_STRIDE;
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(
+                            slot_addr as *const u8,
+                            out_data.as_mut_ptr(),
+                            olen,
+                        );
+                    }
+                }
+                tbl.entries[svc_id].reqs[req_id] = ReqSlot::empty();
+                return Ok((ret, olen));
+            }
+            if caller_tid >= 0 {
+                unsafe { sched_prepare_block_current() };
+            }
+        }
+        if caller_tid >= 0 {
+            unsafe { sched_block_current() };
+        } else {
+            unsafe {
+                sched_yield();
+                core::arch::asm!("sti; hlt", options(nomem, nostack));
+            }
+        }
+    }
+}

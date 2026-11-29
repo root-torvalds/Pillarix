@@ -41,6 +41,25 @@ extern "C" {
     pub fn free(ptr: *mut u8);
     pub fn user_ptr_ok(ptr: u64, size: u64) -> i32;
     pub fn vm_map_user(addr: *mut u8, size: u64, flags: i32) -> i32;
+    // Legacy I/O, MMIO, DMA, и гибридный VirtIO-транспорт
+    pub fn inb(port: u16) -> u8;
+    pub fn outb(port: u16, val: u8);
+    pub fn inw(port: u16) -> u16;
+    pub fn outw(port: u16, val: u16);
+    pub fn inl(port: u16) -> u32;
+    pub fn outl(port: u16, val: u32);
+    pub fn insw(port: u16, addr: *mut c_void, count: usize);
+    pub fn outsw(port: u16, addr: *const c_void, count: usize);
+    pub fn vm_map_mmio_user(phys_addr: u64, len: u64) -> i32;
+    pub fn vm_virt_to_phys(va: u64) -> u64;
+    pub fn virtio_dma_register(tgid: i32, phys_addr: u64, len: u64);
+    pub fn virtio_hybrid_enum(index: u32, out_info: *mut c_void) -> i32;
+    pub fn virtio_hybrid_open(dev_id: u32, feat_low: u32, feat_high: u32, tgid: i32) -> i32;
+    pub fn virtio_hybrid_setup_queue(dev_id: u32, queue_idx: u16, out_q: *mut c_void, tgid: i32) -> i32;
+    pub fn virtio_hybrid_ready(dev_id: u32, ok: u32, tgid: i32) -> i32;
+    pub fn virtio_hybrid_kick(dev_id: u32, queue_idx: u16, flags: u32, tgid: i32) -> i32;
+    pub fn virtio_hybrid_read_cfg(dev_id: u32, offset: u32, len: u32, out_buf: *mut c_void) -> i32;
+
     pub fn kbd_wait_char() -> i32;
     pub fn sched_yield();
     pub fn sched_exit_current(code: u64);

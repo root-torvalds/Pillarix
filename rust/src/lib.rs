@@ -7,6 +7,7 @@ pub mod ext4;
 pub mod ffi;
 pub mod posix;
 pub mod sync;
+pub mod svc;
 pub mod syscall;
 
 #[no_mangle]

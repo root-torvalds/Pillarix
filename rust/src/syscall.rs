@@ -5,13 +5,18 @@ use core::mem::size_of;
 
 use crate::ext4;
 use crate::ext4::types::Ext4DirItem;
+use crate::svc::{self, SvcMsg, SvcReply, SvcReq};
 use crate::ffi::{
     drawArc, drawChord, drawEllipse, drawLine, drawPie, drawRect, drawRoundedRect, fillEllipse,
     fillRoundedRect, fillScreen, kbd_head, kbd_lock, kbd_ring_buffer, kbd_tail, kbd_wait_char,
     free, malloc, measure_text, mouse_buttons, mouse_click_event, mouse_left_clicks, mouse_pop_event, mouse_wheel, mouse_x, mouse_y, printf, px_spawn,
     px_spawn_args, px_spawn_async, px_wait, sched_get_cpu_task_count, sched_get_cpu_ticks, sched_get_total_ticks,
     sched_block_current_until, sched_prepare_block_current, sched_snapshot_tasks, sched_yield, smp_cpu_count, rs_spin_lock_irqsave, rs_spin_unlock_irqrestore,
-    swapBuffers, swapBuffersRect, sys_reset, sys_shutdown, g_screen_h, g_screen_w, user_ptr_ok, virtual_framebuffer, vm_map_user,
+    ahci_read_sector, ahci_write_sector, inb, inl, insw, inw, outb, outl, outsw, outw,
+    sched_current_tgid, swapBuffers, swapBuffersRect, sys_reset, sys_shutdown, g_screen_h, g_screen_w,
+    user_ptr_ok, virtual_framebuffer, virtio_dma_register, virtio_hybrid_enum, virtio_hybrid_kick,
+    virtio_hybrid_open, virtio_hybrid_read_cfg, virtio_hybrid_ready, virtio_hybrid_setup_queue,
+    vm_map_mmio_user, vm_map_user, vm_virt_to_phys,
 };
 use crate::sync::IrqSpinlock;
 
@@ -59,6 +64,25 @@ pub mod num {
     pub const SYS_SLEEP_MS: u64 = 40;
     pub const SYS_SCREEN_INFO: u64 = 41;
     pub const SYS_SPAWN_ASYNC: u64 = 42;
+    pub const SYS_IO_IN: u64 = 43;
+    pub const SYS_IO_OUT: u64 = 44;
+    pub const SYS_IO_REP_INSW: u64 = 45;
+    pub const SYS_IO_REP_OUTSW: u64 = 46;
+    pub const SYS_MAP_MMIO: u64 = 47;
+    pub const SYS_DMA_ALLOC: u64 = 48;
+    pub const SYS_VIRT_TO_PHYS: u64 = 49;
+    pub const SYS_BLK_FALLBACK: u64 = 50;
+    pub const SYS_VIO_ENUM: u64 = 51;
+    pub const SYS_VIO_OPEN: u64 = 52;
+    pub const SYS_VIO_SETUP_QUEUE: u64 = 53;
+    pub const SYS_VIO_READY: u64 = 54;
+    pub const SYS_VIO_KICK: u64 = 55;
+    pub const SYS_VIO_DEV_CFG: u64 = 56;
+    pub const SYS_SVC_REGISTER: u64 = 57;
+    pub const SYS_SVC_CALL: u64 = 58;
+    pub const SYS_SVC_RECV: u64 = 59;
+    pub const SYS_SVC_REPLY: u64 = 60;
+    pub const SYS_SVC_EXISTS: u64 = 61;
 }
 
 const MAX_TASKS: u64 = 128;
@@ -206,6 +230,7 @@ static OUT_LOCK: IrqSpinlock<OutState> = IrqSpinlock::new(OutState {
 });
 
 #[derive(Copy, Clone)]
+#[allow(dead_code)]
 struct ShmSlot {
     used: bool,
     raw_ptr: usize,
@@ -220,6 +245,19 @@ struct ShmPool {
 static SHM_LOCK: IrqSpinlock<ShmPool> = IrqSpinlock::new(ShmPool {
     slots: [ShmSlot { used: false, raw_ptr: 0, aligned_ptr: 0, size: 0 }; SHM_SLOTS],
 });
+
+pub(crate) fn shm_get_region(id: i32) -> Option<(usize, usize)> {
+    if id < 0 || (id as usize) >= SHM_SLOTS {
+        return None;
+    }
+    let shm = SHM_LOCK.lock();
+    let s = shm.slots[id as usize];
+    if s.used {
+        Some((s.aligned_ptr, s.size))
+    } else {
+        None
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Безопасные обёртки для работы с памятью user-space (Ring 3 -> Ring 0)
@@ -858,8 +896,17 @@ pub extern "C" fn syscall_dispatch(num_id: u64, a1: u64, a2: u64, a3: u64) -> i6
             ext4::ext4_list_dir(path, out) as i64
         }
         num::SYS_FS_MKFS => {
-            ext4::mkfs_ext4();
-            0
+            let tid = unsafe { px_spawn(b"/apps/core/mkfs.ext4\0".as_ptr()) };
+            if tid >= 0 {
+                unsafe { px_wait(tid) as i64 }
+            } else {
+                let tid2 = unsafe { px_spawn(b"/drivers/mkfs_ext4\0".as_ptr()) };
+                if tid2 >= 0 {
+                    unsafe { px_wait(tid2) as i64 }
+                } else {
+                    -2
+                }
+            }
         }
         num::SYS_SPAWN_ASYNC => {
             let mut path_buf = [0u8; 300];
@@ -1068,6 +1115,202 @@ pub extern "C" fn syscall_dispatch(num_id: u64, a1: u64, a2: u64, a3: u64) -> i6
             } else {
                 -1
             }
+        }
+        num::SYS_IO_IN => {
+            let port = a1 as u16;
+            match a2 {
+                1 => unsafe { inb(port) as i64 },
+                2 => unsafe { inw(port) as i64 },
+                4 => unsafe { inl(port) as i64 },
+                _ => -22,
+            }
+        }
+        num::SYS_IO_OUT => {
+            let port = a1 as u16;
+            match a2 {
+                1 => unsafe { outb(port, a3 as u8) },
+                2 => unsafe { outw(port, a3 as u16) },
+                4 => unsafe { outl(port, a3 as u32) },
+                _ => return -22,
+            }
+            0
+        }
+        num::SYS_IO_REP_INSW => {
+            let port = a1 as u16;
+            let words = a3 as usize;
+            let bytes = match words.checked_mul(2) {
+                Some(b) => b as u64,
+                None => return -22,
+            };
+            if bytes > 0 && (a2 == 0 || unsafe { user_ptr_ok(a2, bytes) == 0 }) {
+                return -14;
+            }
+            if words > 0 {
+                unsafe { insw(port, a2 as *mut c_void, words) };
+            }
+            0
+        }
+        num::SYS_IO_REP_OUTSW => {
+            let port = a1 as u16;
+            let words = a3 as usize;
+            let bytes = match words.checked_mul(2) {
+                Some(b) => b as u64,
+                None => return -22,
+            };
+            if bytes > 0 && (a2 == 0 || unsafe { user_ptr_ok(a2, bytes) == 0 }) {
+                return -14;
+            }
+            if words > 0 {
+                unsafe { outsw(port, a2 as *const c_void, words) };
+            }
+            0
+        }
+        num::SYS_MAP_MMIO => {
+            if a1 == 0 || a2 == 0 || a2 > 64 * 1024 * 1024 {
+                return 0;
+            }
+            if unsafe { vm_map_mmio_user(a1, a2) } != 0 {
+                return 0;
+            }
+            a1 as i64
+        }
+        num::SYS_DMA_ALLOC => {
+            if a1 == 0 || a1 > 16 * 1024 * 1024 {
+                return 0;
+            }
+            let sz = ((a1 as usize) + 4095) & !4095;
+            let raw = unsafe { malloc(sz + 4096) };
+            if raw.is_null() {
+                return 0;
+            }
+            let aligned = ((raw as usize) + 4095) & !4095;
+            unsafe { core::ptr::write_bytes(aligned as *mut u8, 0, sz) };
+            if unsafe { vm_map_user(aligned as *mut u8, sz as u64, 0) } != 0 {
+                unsafe { free(raw) };
+                return 0;
+            }
+            let tgid = unsafe { sched_current_tgid() };
+            unsafe { virtio_dma_register(tgid, aligned as u64, sz as u64) };
+            aligned as u64 as i64
+        }
+        num::SYS_VIRT_TO_PHYS => {
+            if a1 == 0 {
+                return 0;
+            }
+            unsafe { vm_virt_to_phys(a1) as i64 }
+        }
+        num::SYS_BLK_FALLBACK => {
+            if a3 == 0 || unsafe { user_ptr_ok(a3, 512) == 0 } {
+                return -14;
+            }
+            let ok = if a1 == 0 {
+                unsafe { ahci_read_sector(a2, a3 as *mut u8) }
+            } else {
+                unsafe { ahci_write_sector(a2, a3 as *const u8) }
+            };
+            if ok { 0 } else { -5 }
+        }
+        num::SYS_VIO_ENUM => {
+            if a2 == 0 || unsafe { user_ptr_ok(a2, 32) == 0 } {
+                return -14;
+            }
+            unsafe { virtio_hybrid_enum(a1 as u32, a2 as *mut c_void) as i64 }
+        }
+        num::SYS_VIO_OPEN => {
+            let tgid = unsafe { sched_current_tgid() };
+            unsafe { virtio_hybrid_open(a1 as u32, a2 as u32, a3 as u32, tgid) as i64 }
+        }
+        num::SYS_VIO_SETUP_QUEUE => {
+            if a3 == 0 || unsafe { user_ptr_ok(a3, 32) == 0 } {
+                return -14;
+            }
+            let tgid = unsafe { sched_current_tgid() };
+            unsafe { virtio_hybrid_setup_queue(a1 as u32, a2 as u16, a3 as *mut c_void, tgid) as i64 }
+        }
+        num::SYS_VIO_READY => {
+            let tgid = unsafe { sched_current_tgid() };
+            unsafe { virtio_hybrid_ready(a1 as u32, a2 as u32, tgid) as i64 }
+        }
+        num::SYS_VIO_KICK => {
+            let tgid = unsafe { sched_current_tgid() };
+            unsafe { virtio_hybrid_kick(a1 as u32, a2 as u16, a3 as u32, tgid) as i64 }
+        }
+        num::SYS_VIO_DEV_CFG => {
+            #[repr(C)]
+            #[derive(Copy, Clone)]
+            struct VirtioCfgReq {
+                offset: u32,
+                len: u32,
+                buf_va: u64,
+            }
+            let Some(req) = copy_from_user::<VirtioCfgReq>(a2) else {
+                return -14;
+            };
+            if req.len == 0 || req.len > 256 || req.buf_va == 0 || unsafe { user_ptr_ok(req.buf_va, req.len as u64) == 0 } {
+                return -14;
+            }
+            unsafe { virtio_hybrid_read_cfg(a1 as u32, req.offset, req.len, req.buf_va as *mut c_void) as i64 }
+        }
+        num::SYS_SVC_REGISTER => {
+            let mut nbuf = [0u8; svc::SVC_NAME_LEN];
+            let Some(name) = copy_user_cstr(a1, &mut nbuf) else {
+                return -14;
+            };
+            svc::svc_register(name, a2 as i32)
+        }
+        num::SYS_SVC_CALL => {
+            let mut nbuf = [0u8; svc::SVC_NAME_LEN];
+            let Some(name) = copy_user_cstr(a1, &mut nbuf) else {
+                return -14;
+            };
+            let Some(mut msg) = copy_from_user::<SvcMsg>(a2) else {
+                return -14;
+            };
+            let in_slice = if msg.data_len > 0 {
+                let Some(s) = user_bytes_slice(msg.data_ptr, msg.data_len as u64) else {
+                    return -14;
+                };
+                s
+            } else {
+                &[]
+            };
+            let out_slice = if msg.out_cap > 0 {
+                let Some(s) = user_bytes_slice_mut(msg.out_ptr, msg.out_cap as u64) else {
+                    return -14;
+                };
+                s
+            } else {
+                &mut []
+            };
+            match svc::svc_call_kernel(name, msg.op, [msg.arg0, msg.arg1, msg.arg2, msg.arg3], in_slice, out_slice) {
+                Ok((ret, olen)) => {
+                    msg.out_len = olen as u32;
+                    let _ = write_to_user(a2, &msg);
+                    ret
+                }
+                Err(e) => e,
+            }
+        }
+        num::SYS_SVC_RECV => {
+            let mut req = unsafe { core::mem::zeroed::<SvcReq>() };
+            let r = svc::svc_recv(a1 as usize, &mut req);
+            if r == 0 && !write_to_user(a2, &req) {
+                return -14;
+            }
+            r
+        }
+        num::SYS_SVC_REPLY => {
+            let Some(rep) = copy_from_user::<SvcReply>(a3) else {
+                return -14;
+            };
+            svc::svc_reply(a1 as usize, a2 as usize, rep.ret_val, rep.out_len)
+        }
+        num::SYS_SVC_EXISTS => {
+            let mut nbuf = [0u8; svc::SVC_NAME_LEN];
+            let Some(name) = copy_user_cstr(a1, &mut nbuf) else {
+                return 0;
+            };
+            i64::from(svc::svc_exists(name))
         }
         _ => -1,
     }

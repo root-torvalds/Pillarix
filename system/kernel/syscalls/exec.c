@@ -115,7 +115,28 @@ int user_ptr_ok(uint64_t ptr, uint64_t len) {
             if (len <= es && ptr >= eb && (ptr - eb <= es - len)) return 1;
         }
     }
-    return 0;
+
+    /* Проверяем, что все страницы [ptr, ptr+len) замаплены с PTE_US (DMA / SHM / MMIO) */
+    if (len == 0) return 1;
+    uint64_t cur_cr3 = 0;
+    __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
+    uint64_t va = ptr & ~0xFFFULL;
+    uint64_t end = ptr + len;
+    if (end < ptr) return 0;
+    for (; va < end; va += 4096) {
+        uint64_t* t = (uint64_t*)(cur_cr3 & 0x000FFFFFFFFFF000ULL);
+        int ok = 0;
+        for (int lvl = 3; lvl >= 0; lvl--) {
+            uint64_t idx = (va >> (12 + 9 * lvl)) & 0x1FF;
+            uint64_t e = t[idx];
+            if (!(e & 1ULL)) break;
+            if (!(e & 4ULL)) break; /* PTE_US */
+            if (lvl == 0 || (lvl <= 2 && (e & 0x80ULL))) { ok = 1; break; }
+            t = (uint64_t*)(e & 0x000FFFFFFFFFF000ULL);
+        }
+        if (!ok) return 0;
+    }
+    return 1;
 }
 
 #define PTE_P     1ULL
@@ -243,6 +264,78 @@ out:
 
 int vm_map_user(void* addr, uint64_t len, int exec) {
     return vm_map_user_in_cr3(0, addr, len, exec);
+}
+
+#define PTE_PWT (1ULL << 3)
+#define PTE_PCD (1ULL << 4)
+
+int vm_map_mmio_user(uint64_t phys_addr, uint64_t len) {
+    if (len == 0) return -1;
+    uint64_t irq_flags = spin_lock_irqsave(&vm_lock);
+    uint64_t cr0, cur_cr3;
+    __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
+    __asm__ volatile("mov %0, %%cr0" : : "r"(cr0 & ~(1ULL << 16)) : "memory");
+    __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
+
+    uint64_t va = phys_addr & ~0xFFFULL;
+    uint64_t pa = va;
+    uint64_t end = (phys_addr + len + 4095ULL) & ~0xFFFULL;
+    int err = 0;
+
+    for (; va < end; va += 4096, pa += 4096) {
+        uint64_t* t = (uint64_t*)(cur_cr3 & PTE_ADDR);
+        for (int lvl = 3; lvl >= 1; lvl--) {
+            uint64_t idx = (va >> (12 + 9 * lvl)) & 0x1FF;
+            uint64_t e = t[idx];
+            if (!(e & PTE_P)) {
+                uint64_t* nt = alloc_pt_page();
+                if (!nt) { err = -1; goto mmio_out; }
+                e = (uint64_t)nt | PTE_P | PTE_RW | PTE_US;
+                t[idx] = e;
+            } else if (lvl <= 2 && (e & PTE_PS)) {
+                uint64_t* nt = split_large(e, lvl);
+                if (!nt) { err = -1; goto mmio_out; }
+                e = (uint64_t)nt | PTE_P | PTE_RW | PTE_US;
+                t[idx] = e;
+            } else {
+                t[idx] = (e | PTE_RW | PTE_US) & ~PTE_NX;
+            }
+            t = (uint64_t*)(t[idx] & PTE_ADDR);
+        }
+        uint64_t idx0 = (va >> 12) & 0x1FF;
+        t[idx0] = (pa & PTE_ADDR) | PTE_P | PTE_RW | PTE_US | PTE_PWT | PTE_PCD | PTE_NX;
+    }
+    __asm__ volatile("mov %%cr3, %%rax\n\tmov %%rax, %%cr3" ::: "rax", "memory");
+
+mmio_out:
+    __asm__ volatile("mov %0, %%cr0" : : "r"(cr0) : "memory");
+    spin_unlock_irqrestore(&vm_lock, irq_flags);
+    return err;
+}
+
+uint64_t vm_virt_to_phys(uint64_t va) {
+    uint64_t irq_flags = spin_lock_irqsave(&vm_lock);
+    uint64_t cur_cr3 = 0;
+    __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
+    uint64_t* t = (uint64_t*)(cur_cr3 & PTE_ADDR);
+    uint64_t phys = 0;
+    for (int lvl = 3; lvl >= 0; lvl--) {
+        uint64_t idx = (va >> (12 + 9 * lvl)) & 0x1FF;
+        uint64_t e = t[idx];
+        if (!(e & PTE_P)) break;
+        if (lvl == 0) {
+            phys = (e & PTE_ADDR) | (va & 0xFFFULL);
+            break;
+        }
+        if (lvl <= 2 && (e & PTE_PS)) {
+            uint64_t mask = (lvl == 2) ? 0x3FFFFFFFULL : 0x1FFFFFULL;
+            phys = (e & PTE_ADDR & ~mask) | (va & mask);
+            break;
+        }
+        t = (uint64_t*)(e & PTE_ADDR);
+    }
+    spin_unlock_irqrestore(&vm_lock, irq_flags);
+    return phys;
 }
 
 static int vm_map_va_to_pa_in_cr3(uint64_t target_cr3, uint64_t va_start, uint64_t pa_start, uint64_t len, int exec) {
@@ -807,6 +900,14 @@ int px_spawn_args(const char* name, const char* args) {
 
 int px_spawn(const char* name) {
     return px_spawn_args(name, 0);
+}
+
+int px_spawn_from_memory(const char* name, const uint8_t* raw, int raw_len, const char* args) {
+    if (!name || !raw || raw_len <= 0) return -1;
+    int slot = -1;
+    int tid = spawn_from_raw(name, name, args, raw, raw_len, &slot);
+    if (tid >= 0 && tid < MAX_TASKS) tid_to_slot_plus1[tid] = slot + 1;
+    return tid;
 }
 
 uint64_t px_wait(int tid) {

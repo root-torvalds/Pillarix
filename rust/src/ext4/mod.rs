@@ -5,7 +5,6 @@ pub mod file;
 pub mod inode;
 pub mod io;
 pub mod journal;
-pub mod mkfs;
 pub mod namei;
 pub mod types;
 
@@ -83,5 +82,4 @@ pub const EXT4_E_ISDIR: i32 = -3;
 
 pub use dir::{ext4_cat, ext4_list_dir, ext4_ls};
 pub use file::{ext4_create_dir, ext4_create_file, ext4_read_file_to_buffer, ext4_remove};
-pub use mkfs::mkfs_ext4;
 pub use namei::{ext4_find_inode_by_path, ext4_is_dir, ext4_split_path};

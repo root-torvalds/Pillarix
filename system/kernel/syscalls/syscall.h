@@ -42,6 +42,28 @@
 #define SYS_OUT_BEGIN       37
 #define SYS_OUT_CAPTURE     38
 #define SYS_FB_FLUSH_RECT   39
+#define SYS_SLEEP_MS        40
+#define SYS_SCREEN_INFO     41
+#define SYS_SPAWN_ASYNC     42
+#define SYS_IO_IN           43
+#define SYS_IO_OUT          44
+#define SYS_IO_REP_INSW     45
+#define SYS_IO_REP_OUTSW    46
+#define SYS_MAP_MMIO        47
+#define SYS_DMA_ALLOC       48
+#define SYS_VIRT_TO_PHYS    49
+#define SYS_BLK_FALLBACK    50
+#define SYS_VIO_ENUM        51
+#define SYS_VIO_OPEN        52
+#define SYS_VIO_SETUP_QUEUE 53
+#define SYS_VIO_READY       54
+#define SYS_VIO_KICK        55
+#define SYS_VIO_DEV_CFG     56
+#define SYS_SVC_REGISTER    57
+#define SYS_SVC_CALL        58
+#define SYS_SVC_RECV        59
+#define SYS_SVC_REPLY       60
+#define SYS_SVC_EXISTS      61
 
 #define SYSCALL_VECTOR 0x80
 #define PLX_MAGIC 0x30584C50u
@@ -64,5 +86,8 @@ int      px_spawn(const char* name);
 int      px_spawn_args(const char* name, const char* args);
 uint64_t px_wait(int tid);
 int      vm_map_user(void* addr, uint64_t len, int exec);
+int      vm_map_mmio_user(uint64_t phys_addr, uint64_t len);
+uint64_t vm_virt_to_phys(uint64_t va);
+int      px_spawn_from_memory(const char* name, const uint8_t* raw, int raw_len, const char* args);
 
 int kbd_wait_char(void);

@@ -206,3 +206,101 @@ static inline void fillRoundedRect(uint32_t x, uint32_t y, uint32_t w, uint32_t 
     syscall3(16, (uint64_t)&args, 0, 0);
 }
 #endif
+
+/* ---------------------------------------------------------------------------
+ * User-space Driver Hardware, Hybrid VirtIO & Service IPC Primitives (43..61)
+ * --------------------------------------------------------------------------- */
+
+typedef struct {
+    uint32_t dev_id;
+    uint16_t vendor_id;
+    uint16_t device_id;
+    uint32_t device_type;
+    uint8_t  bus;
+    uint8_t  slot;
+    uint8_t  func;
+    uint8_t  num_queues;
+    uint32_t features_low;
+    uint32_t features_high;
+} __attribute__((packed)) PxVirtioDevInfo;
+
+typedef struct {
+    uint64_t desc_va;
+    uint64_t avail_va;
+    uint64_t used_va;
+    uint16_t queue_size;
+    uint16_t reserved[3];
+} __attribute__((packed)) PxVirtioQueueInfo;
+
+typedef struct {
+    uint32_t offset;
+    uint32_t len;
+    uint64_t buf_va;
+} __attribute__((packed)) PxVirtioCfgReq;
+
+typedef struct {
+    uint32_t op;
+    uint32_t flags;
+    uint64_t arg0;
+    uint64_t arg1;
+    uint64_t arg2;
+    uint64_t arg3;
+    uint64_t data_ptr;
+    uint32_t data_len;
+    uint32_t out_cap;
+    uint64_t out_ptr;
+    uint32_t out_len;
+    uint32_t reserved;
+} PxSvcMsg;
+
+typedef struct {
+    uint32_t req_id;
+    uint32_t op;
+    uint64_t arg0;
+    uint64_t arg1;
+    uint64_t arg2;
+    uint64_t arg3;
+    uint32_t shm_off;
+    uint32_t data_len;
+    uint32_t out_cap;
+    int32_t  caller_tid;
+} PxSvcReq;
+
+typedef struct {
+    int64_t  ret_val;
+    uint32_t out_len;
+    uint32_t reserved;
+} PxSvcReply;
+
+static inline uint8_t  sys_inb(uint16_t port) { return (uint8_t)syscall3(43, port, 1, 0); }
+static inline uint16_t sys_inw(uint16_t port) { return (uint16_t)syscall3(43, port, 2, 0); }
+static inline uint32_t sys_inl(uint16_t port) { return (uint32_t)syscall3(43, port, 4, 0); }
+static inline void sys_outb(uint16_t port, uint8_t v)  { syscall3(44, port, 1, v); }
+static inline void sys_outw(uint16_t port, uint16_t v) { syscall3(44, port, 2, v); }
+static inline void sys_outl(uint16_t port, uint32_t v) { syscall3(44, port, 4, v); }
+static inline int sys_insw(uint16_t port, void* buf, uint64_t words) { return (int)syscall3(45, port, (uint64_t)buf, words); }
+static inline int sys_outsw(uint16_t port, const void* buf, uint64_t words) { return (int)syscall3(46, port, (uint64_t)buf, words); }
+
+static inline void* sys_map_mmio(uint64_t phys, uint64_t size) { return (void*)syscall3(47, phys, size, 0); }
+static inline void* sys_dma_alloc(uint64_t size) { return (void*)syscall3(48, size, 0, 0); }
+static inline uint64_t sys_virt_to_phys(const void* va) { return (uint64_t)syscall3(49, (uint64_t)va, 0, 0); }
+static inline int sys_blk_fallback(int write, uint64_t lba, void* buf) { return (int)syscall3(50, (uint64_t)write, lba, (uint64_t)buf); }
+
+static inline int sys_vio_enum(uint32_t idx, PxVirtioDevInfo* out) { return (int)syscall3(51, idx, (uint64_t)out, 0); }
+static inline int sys_vio_open(uint32_t dev_id, uint32_t feat_lo, uint32_t feat_hi) { return (int)syscall3(52, dev_id, feat_lo, feat_hi); }
+static inline int sys_vio_setup_queue(uint32_t dev_id, uint16_t qidx, PxVirtioQueueInfo* out) { return (int)syscall3(53, dev_id, qidx, (uint64_t)out); }
+static inline int sys_vio_ready(uint32_t dev_id, uint32_t ok) { return (int)syscall3(54, dev_id, ok, 0); }
+static inline int sys_vio_kick(uint32_t dev_id, uint16_t qidx, uint32_t flags) { return (int)syscall3(55, dev_id, qidx, flags); }
+static inline int sys_vio_dev_cfg(uint32_t dev_id, uint32_t off, uint32_t len, void* buf) {
+    PxVirtioCfgReq req = { off, len, (uint64_t)buf };
+    return (int)syscall3(56, dev_id, (uint64_t)&req, 0);
+}
+
+static inline int sys_svc_register(const char* name, int shm_id) { return (int)syscall3(57, (uint64_t)name, (uint64_t)shm_id, 0); }
+static inline int64_t sys_svc_call(const char* name, PxSvcMsg* msg, uint64_t timeout_ms) { return syscall3(58, (uint64_t)name, (uint64_t)msg, timeout_ms); }
+static inline int sys_svc_recv(int svc_id, PxSvcReq* out_req) { return (int)syscall3(59, (uint64_t)svc_id, (uint64_t)out_req, 0); }
+static inline int sys_svc_reply(int svc_id, uint32_t req_id, int64_t ret_val, uint32_t out_len) {
+    PxSvcReply rep = { ret_val, out_len, 0 };
+    return (int)syscall3(60, (uint64_t)svc_id, req_id, (uint64_t)&rep);
+}
+static inline int sys_svc_exists(const char* name) { return (int)syscall3(61, (uint64_t)name, 0, 0); }

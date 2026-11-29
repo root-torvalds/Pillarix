@@ -135,15 +135,7 @@ int kbd_wait_char(void) {
     }
 }
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-void __attribute__((ms_abi)) screen_switch_to_virtio(void);
-int  __attribute__((ms_abi)) init_virtio_gpu(void);
-int  __attribute__((ms_abi)) virtio_gpu_setup_screen(void);
-#ifdef __cplusplus
-}
-#endif
+
 
 void __attribute__((ms_abi)) kernel_main(BootInfo* info) {
     if (!info) {
@@ -155,31 +147,34 @@ void __attribute__((ms_abi)) kernel_main(BootInfo* info) {
     swapBuffers(0);
     init_kernel(info);
 
-    printf("[KERNEL] Initializing VirtIO GPU Transport...", 50, 650, 255, 255, 0, 255);
-    int res = init_virtio_gpu();
-    if (res != 0) {
-        printf("FAILED!", 500, 100, 255, 0, 0, 255);
-        swapBuffers(0);
-        while(1) { __asm__ volatile("hlt"); }
-    }
-    printf("SUCCESS!", 500, 100, 0, 255, 0, 255);
+    printf("[KERNEL] Initializing Hybrid VirtIO Core...", 50, 510, 255, 255, 0, 255);
+    virtio_core_init();
+    printf("OK", 420, 510, 0, 255, 0, 255);
     swapBuffers(0);
-
-    int screen_res = virtio_gpu_setup_screen();
-    if (screen_res == 0) {
-        screenSwitchToVirtio();
-        virtio_gpu_redraw();
-        display_manager_init_hardware_cursor(os_framebuffer);
-    } else {
-        printf("[KERNEL] Display Setup Error!", 50, 400, 255, 0, 0, 255);
-        swapBuffers(0);
-        while(1) { __asm__ volatile("hlt"); }
-    }
 
     for (volatile int i = 0; i < 10000000; i++) {
         __asm__ volatile("nop");
     }
     __asm__ volatile("sti");
+
+    /* Запускаем user-space драйверы (IDE/ATA, гибридный VirtIO, Ext4) */
+#if defined(__has_include)
+#  if __has_include("../../../build/builtin_drivers.h")
+#    include "../../../build/builtin_drivers.h"
+#    define PILLARIX_HAS_BUILTIN_DRIVERS 1
+#  endif
+#endif
+#ifdef PILLARIX_HAS_BUILTIN_DRIVERS
+    if (HAS_BUILTIN_IDE_DRV && builtin_ide_drv_len > 0) {
+        px_spawn_from_memory("/drivers/ide_drv", builtin_ide_drv_plx, builtin_ide_drv_len, 0);
+    }
+    if (HAS_BUILTIN_VIRTIO_DRV && builtin_virtio_drv_len > 0) {
+        px_spawn_from_memory("/drivers/virtio_drv", builtin_virtio_drv_plx, builtin_virtio_drv_len, 0);
+    }
+    for (int w = 0; w < 20; w++) {
+        sched_yield();
+    }
+#endif
 
     fillScreen(0, 0, 0, 255);
     printf("SMP Cores online:", 0, 100, 0, 255, 100, 255);

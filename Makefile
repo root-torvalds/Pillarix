@@ -37,14 +37,12 @@ C_SRCS = boot/bootloader.c \
          system/drivers/idt/mouse.c \
          system/drivers/idt/hda.c \
          system/drivers/virtio/virtio_pci.c \
-         system/drivers/virtio/virtio_gpu.c \
-         system/drivers/virtio/virtio_gpu_proto.c \
          system/graphic/screen.c \
          system/graphic/print.c \
          system/graphic/display_manager.c \
          system/graphic/qt.c
 
-CXX_SRCS = system/drivers/virtio/virtio_gpu_cmd.cpp
+CXX_SRCS =
 ASM_SRCS = system/kernel/idt/interrupts.asm
 
 C_OBJS   = $(addprefix build/, $(notdir $(C_SRCS:.c=.o)))
@@ -61,7 +59,7 @@ all: clean build run
 $(RUST_LIB): $(RUST_SRCS)
 	cargo build --manifest-path rust/Cargo.toml --target x86_64-unknown-uefi --release
 
-build: | build_dir $(OBJS) $(RUST_LIB)
+build: drivers | build_dir $(OBJS) $(RUST_LIB)
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) -o BOOTX64.EFI $(OBJS) $(RUST_LIB)
 
 	mkdir -p iso_root/EFI/BOOT
@@ -120,6 +118,22 @@ DEST ?= /$(APP)
 
 USER_CFLAGS = -ffreestanding -nostdlib -mno-red-zone -fPIE -fvisibility=hidden -Os \
               -fno-asynchronous-unwind-tables -I. -Iuser
+
+
+USER_DRIVERS = ide_drv virtio_drv mkfs_ext4
+
+build/%.plx: user/drivers/%.c | build_dir
+	nasm -f elf64 user/crt0.asm -o build/crt0.o
+	gcc $(USER_CFLAGS) -Iuser/drivers -c $< -o build/$*.o
+	ld -z max-page-size=0x10 -T user/user.ld -o build/$*.elf build/crt0.o build/$*.o
+	objcopy -O binary build/$*.elf $@
+
+drivers: | build_dir $(patsubst %,build/%.plx,$(USER_DRIVERS))
+	python3 utils/gen_builtin_drivers.py
+	if [ -f disk.img ] && [ -x ./utils/put_plx ]; then \
+		for drv in $(USER_DRIVERS); do ./utils/put_plx disk.img build/$${drv}.plx /drivers/$${drv}; done; \
+		./utils/put_plx disk.img build/mkfs_ext4.plx /apps/core/mkfs.ext4; \
+	fi
 
 app: | build_dir
 	nasm -f elf64 user/crt0.asm -o build/crt0.o
@@ -234,5 +248,5 @@ qtest: | build_dir
 	cmake --build build/qtest --parallel
 	./utils/put_plx disk.img build/qtest/qtest /apps/GUI/qtest
 
-.PHONY: all build run clean build_dir app de icons bar cpp-app cpp-test phase2-test \
+.PHONY: all build run clean build_dir drivers app de icons bar cpp-app cpp-test phase2-test \
         qt-test qt-widgets-test pillarix-shell de-term de-qt-apps qtest
