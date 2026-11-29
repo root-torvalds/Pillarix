@@ -77,9 +77,13 @@ typedef struct {
     int32_t   resize_start_my;
     int32_t   snap_side;
     int       reap_tids[DE_MAX_WINDOWS];
+    int       reap_shm_ids[DE_MAX_WINDOWS];
+    int       free_ipc_shm[DE_MAX_WINDOWS];
+    int       free_ipc_count;
 } DeWindowManager;
 
 void de_wm_init(DeWindowManager* wm);
+int de_wm_alloc_ipc_shm(DeWindowManager* wm);
 DeWindow* de_wm_create_window(DeWindowManager* wm, const DeTheme* theme, const char* title,
                               int32_t x, int32_t y, int32_t w, int32_t h, int32_t app_id);
 void de_wm_close_window(DeWindowManager* wm, DeWindow* win);
@@ -93,7 +97,8 @@ void de_win_button(DeWindow* win, const char* label, int32_t x, int32_t y, int32
                    DeColor bg, DeColor fg, int32_t tag, void (*on_click)(DeWindow*, int32_t));
 
 bool de_wm_handle_mouse(DeWindowManager* wm, const DeTheme* theme, int32_t mx, int32_t my,
-                        bool left_down, bool left_pressed);
+                        bool left_down, bool left_pressed, bool mouse_moved);
 void de_wm_send_key(DeWindowManager* wm, int sc);
 bool de_wm_poll_shm(DeWindowManager* wm, const DeTheme* theme, int* out_req_theme);
+bool de_wm_flush_dirty_shm(DeWindowManager* wm, const DeTheme* theme);
 void de_wm_render(DeWindowManager* wm, const DeTheme* theme, int32_t mx, int32_t my);

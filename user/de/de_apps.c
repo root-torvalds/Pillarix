@@ -11,35 +11,34 @@ void de_apps_init(const DeAppContext* ctx) {
 }
 
 static const char* get_app_title(int app_id) {
-    if (app_id == 0) return "Files";
+    if (app_id == 0) return "System Info";
     if (app_id == 1) return "System Monitor";
-    if (app_id == 2) return "Terminal";
-    if (app_id == 3) return "Desktop Settings";
-    return "Qt 6 Widgets Demo";
+    return "Terminal";
 }
 
 static const char* get_app_bin(int app_id) {
-    if (app_id == 0) return "/de_files";
-    if (app_id == 1) return "/de_mon";
-    if (app_id == 2) return "/de_term";
-    if (app_id == 3) return "/de_settings";
-    return "/test_qt_widgets";
+    if (app_id == 2) return "/apps/GUI/de_term";
+    return "/apps/GUI/de_qt_apps";
+}
+
+static const char* get_app_mode_suffix(int app_id) {
+    if (app_id == 0) return ":info";
+    if (app_id == 1) return ":mon";
+    return "";
 }
 
 void de_apps_open(DeWindowManager* wm, const DeTheme* theme, int app_id) {
-    int32_t x = 140, y = 100, w = 720, h = 460;
-    if (app_id == 0)      { x = 80;  y = 80;  w = 720; h = 460; }
-    else if (app_id == 1) { x = 840; y = 80;  w = 600; h = 460; }
-    else if (app_id == 2) { x = 200; y = 120; w = 800; h = 490; }
-    else if (app_id == 3) { x = 280; y = 200; w = 500; h = 210; }
-    else if (app_id == 4) { x = 520; y = 180; w = 540; h = 360; }
+    int32_t x = 140, y = 80, w = 640, h = 440;
+    if (app_id == 0)      { x = 100; y = 80;  w = 560; h = 380; }
+    else if (app_id == 1) { x = 900; y = 60;  w = 680; h = 460; }
+    else if (app_id == 2) { x = 60;  y = 60;  w = 800; h = 500; }
 
     DeWindow* win = de_wm_create_window(wm, theme, get_app_title(app_id), x, y, w, h, app_id);
     if (!win) return;
 
-    int shm_id = sys_shm_alloc(DE_IPC_SHM_SIZE);
+    int shm_id = de_wm_alloc_ipc_shm(wm);
     if (shm_id < 0) {
-        de_win_text(win, "Error: sys_shm_alloc(65536) failed", 20, 40, DE_RGB(255, 90, 90));
+        de_win_text(win, "Error: sys_shm_alloc failed", 20, 40, DE_RGB(255, 90, 90));
         return;
     }
 
@@ -72,8 +71,15 @@ void de_apps_open(DeWindowManager* wm, const DeTheme* theme, int app_id) {
     ipc->ev_read_idx = 0;
     ipc->cmd_count = 0;
 
-    char arg_buf[16];
+    char arg_buf[32];
     de_itoa(shm_id, arg_buf);
+    const char* suf = get_app_mode_suffix(app_id);
+    int len = de_strlen(arg_buf);
+    for (int i = 0; suf[i] && len < 30; i++) {
+        arg_buf[len++] = suf[i];
+    }
+    arg_buf[len] = '\0';
+
     int tid = sys_spawn_args(get_app_bin(app_id), arg_buf);
     if (tid < 0) {
         de_win_text(win, "Error: failed to spawn process:", 20, 40, DE_RGB(255, 90, 90));

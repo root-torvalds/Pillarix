@@ -1,2 +1,2 @@
-exec=/de_settings
-name=Settings
+exec=/apps/GUI/de_settings
+icon=settings

@@ -4,6 +4,7 @@
 #include "de_gfx.h"
 
 static DeWmRegistry* g_wm_reg = 0;
+static int g_wm_reg_id = -1;
 
 static void init_wm_registry(void) {
     if (g_wm_reg) return;
@@ -20,8 +21,11 @@ static void init_wm_registry(void) {
     r->resp_shm_id = -1;
     r->req_title[0] = '\0';
     g_wm_reg = r;
+    g_wm_reg_id = id;
 
-    (void)id;
+    char buf[16];
+    de_itoa(id, buf);
+    fs_write(DE_WM_REG_PATH, buf, (uint64_t)de_strlen(buf));
 }
 
 static DeRect get_work_area(const DeTheme* theme) {
@@ -51,13 +55,24 @@ void de_wm_init(DeWindowManager* wm) {
     wm->drag_win = 0;
     wm->resize_mode = 0;
     wm->snap_side = 0;
+    wm->free_ipc_count = 0;
     init_wm_registry();
     for (int i = 0; i < DE_MAX_WINDOWS; i++) {
         wm->reap_tids[i] = -1;
+        wm->reap_shm_ids[i] = -1;
+        wm->free_ipc_shm[i] = -1;
         wm->pool[i].in_use = false;
         wm->pool[i].shm_ipc = 0;
+        wm->pool[i].shm_id = -1;
         wm->z_order[i] = 0;
     }
+}
+
+int de_wm_alloc_ipc_shm(DeWindowManager* wm) {
+    if (wm && wm->free_ipc_count > 0) {
+        return wm->free_ipc_shm[--wm->free_ipc_count];
+    }
+    return sys_shm_alloc(DE_IPC_SHM_SIZE);
 }
 
 void de_win_clear(DeWindow* win, DeColor bg) {
@@ -162,11 +177,21 @@ void de_wm_close_window(DeWindowManager* wm, DeWindow* win) {
     if (win->shm_ipc) win->shm_ipc->close_req = 1;
     if (win->child_tid >= 0) {
         for (int i = 0; i < DE_MAX_WINDOWS; i++) {
-            if (wm->reap_tids[i] < 0) { wm->reap_tids[i] = win->child_tid; break; }
+            if (wm->reap_tids[i] < 0) {
+                wm->reap_tids[i] = win->child_tid;
+                wm->reap_shm_ids[i] = win->shm_id;
+                break;
+            }
         }
         win->child_tid = -1;
+    } else if (win->shm_id >= 0 && wm->free_ipc_count < DE_MAX_WINDOWS) {
+        wm->free_ipc_shm[wm->free_ipc_count++] = win->shm_id;
     }
     if (win->on_close) win->on_close(win);
+    win->shm_ipc = 0;
+    win->shm_id = -1;
+    win->cached_surface_ptr = 0;
+    win->cached_surface_shm_id = -1;
     win->in_use = false;
     win->visible = false;
 
@@ -220,7 +245,7 @@ bool de_wm_poll_shm(DeWindowManager* wm, const DeTheme* theme, int* out_req_them
         int32_t ry = theme->bar_h + 40 + (int32_t)(wm->count * 24);
         const char* title = g_wm_reg->req_title[0] ? g_wm_reg->req_title : "Application";
 
-        int shm_id = sys_shm_alloc(DE_IPC_SHM_SIZE);
+        int shm_id = de_wm_alloc_ipc_shm(wm);
         DeWindowIpc* ipc = (shm_id >= 0) ? (DeWindowIpc*)sys_shm_map(shm_id) : 0;
         DeWindow* win = (ipc) ? de_wm_create_window(wm, theme, title, rx, ry, rw, rh + theme->title_h, 100 + (int)wm->count) : 0;
         if (win && ipc) {
@@ -268,6 +293,10 @@ bool de_wm_poll_shm(DeWindowManager* wm, const DeTheme* theme, int* out_req_them
             if (!found || zombie) {
                 if (zombie) sys_wait(tid);
                 wm->reap_tids[i] = -1;
+                if (wm->reap_shm_ids[i] >= 0 && wm->free_ipc_count < DE_MAX_WINDOWS) {
+                    wm->free_ipc_shm[wm->free_ipc_count++] = wm->reap_shm_ids[i];
+                }
+                wm->reap_shm_ids[i] = -1;
             }
         }
     }
@@ -289,7 +318,7 @@ bool de_wm_poll_shm(DeWindowManager* wm, const DeTheme* theme, int* out_req_them
 }
 
 bool de_wm_handle_mouse(DeWindowManager* wm, const DeTheme* theme, int32_t mx, int32_t my,
-                        bool left_down, bool left_pressed) {
+                        bool left_down, bool left_pressed, bool mouse_moved) {
     bool consumed = false;
 
     if (left_pressed) {
@@ -459,6 +488,26 @@ bool de_wm_handle_mouse(DeWindowManager* wm, const DeTheme* theme, int32_t mx, i
         fw->shm_ipc->mouse_seq++;
     }
 
+    if (mouse_moved && wm->focused && wm->focused->in_use && wm->focused->shm_ipc && !wm->drag_win) {
+        DeWindow* fw = wm->focused;
+        int32_t cx = fw->x;
+        int32_t cy = fw->y + theme->title_h;
+        if (mx >= cx && mx < cx + fw->w && my >= cy && my < fw->y + fw->h) {
+            int16_t lx = (int16_t)(mx - cx);
+            int16_t ly = (int16_t)(my - cy);
+            uint32_t wi = fw->shm_ipc->ev_write_idx & 63u;
+            fw->shm_ipc->ev_ring[wi].type = 3;
+            fw->shm_ipc->ev_ring[wi].buttons = left_down ? 1 : 0;
+            fw->shm_ipc->ev_ring[wi].x = lx;
+            fw->shm_ipc->ev_ring[wi].y = ly;
+            fw->shm_ipc->ev_ring[wi].scancode = 0;
+            fw->shm_ipc->ev_write_idx++;
+            fw->shm_ipc->mouse_x = lx;
+            fw->shm_ipc->mouse_y = ly;
+            fw->shm_ipc->mouse_seq++;
+        }
+    }
+
     return consumed;
 }
 
@@ -491,9 +540,24 @@ void de_wm_render(DeWindowManager* wm, const DeTheme* theme, int32_t mx, int32_t
         de_gfx_fill_rect(w->x, w->y + theme->title_h - 1, w->w, 1, theme->panel_border);
 
         int32_t cy = w->y + theme->title_h / 2;
-        de_gfx_fill_circle(w->x + w->w - 58, cy, 6, theme->btn_max);
-        de_gfx_fill_circle(w->x + w->w - 38, cy, 6, theme->btn_min);
-        de_gfx_fill_circle(w->x + w->w - 18, cy, 6, theme->btn_close);
+        const char* w_ico = (w->app_id == 0) ? "about" : (w->app_id == 1) ? "mon" : (w->app_id == 2) ? "term" : "default";
+        de_gfx_draw_icon_bin(w_ico, w->x + 10, w->y + 5, 20, theme->accent);
+
+        /* Кнопки окна KDE Breeze: Maximize / Minimize / Close (векторные) */
+        DeColor icon_col = is_focus ? theme->text_primary : theme->text_secondary;
+        /* Maximize */
+        de_gfx_stroke_rect(w->x + w->w - 63, cy - 5, 10, 10, 1, icon_col);
+        de_gfx_fill_rect(w->x + w->w - 63, cy - 5, 10, 2, icon_col);
+        /* Minimize */
+        de_gfx_fill_rect(w->x + w->w - 43, cy + 3, 10, 2, icon_col);
+        /* Close (аккуратный крестик без текста 'x') */
+        if (is_focus) {
+            de_gfx_fill_circle(w->x + w->w - 18, cy, 8, DE_RGBA(218, 68, 83, 210));
+        }
+        for (int d = -4; d <= 4; d++) {
+            de_gfx_fill_rect(w->x + w->w - 18 + d, cy + d, 2, 2, theme->text_primary);
+            de_gfx_fill_rect(w->x + w->w - 18 + d, cy - d, 2, 2, theme->text_primary);
+        }
 
         uint32_t tw = de_gfx_measure_text(w->title);
         int32_t tx = w->x + (w->w - (int32_t)tw) / 2;
@@ -508,6 +572,7 @@ void de_wm_render(DeWindowManager* wm, const DeTheme* theme, int32_t mx, int32_t
         de_gfx_set_clip((DeRect){ client_x, client_y, client_w, client_h });
 
         if (w->shm_ipc && w->shm_ipc->magic == DE_IPC_MAGIC) {
+            w->last_frame_seq = w->shm_ipc->frame_seq;
             if (w->shm_ipc->surface_shm_id >= 0 && w->shm_ipc->surface_w > 0 && w->shm_ipc->surface_h > 0) {
                 if (w->cached_surface_shm_id != w->shm_ipc->surface_shm_id || !w->cached_surface_ptr) {
                     w->cached_surface_ptr = (const uint32_t*)sys_shm_map(w->shm_ipc->surface_shm_id);
@@ -567,4 +632,51 @@ void de_wm_render(DeWindowManager* wm, const DeTheme* theme, int32_t mx, int32_t
         DeColor brd = is_focus ? theme->border_active : theme->border_inactive;
         de_gfx_stroke_round_rect(w->x, w->y, w->w, w->h, rad, brd);
     }
+}
+
+bool de_wm_flush_dirty_shm(DeWindowManager* wm, const DeTheme* theme) {
+    if (!wm || wm->count == 0) return false;
+    DeWindow* top = wm->z_order[wm->count - 1];
+    if (!top || !top->in_use || !top->visible || top->minimized || !top->shm_ipc) return false;
+    if (top->shm_ipc->magic != DE_IPC_MAGIC) return false;
+    if (top->shm_ipc->frame_seq == top->last_frame_seq) return false;
+    if (top->shm_ipc->surface_shm_id < 0 || top->shm_ipc->surface_w == 0 || top->shm_ipc->surface_h == 0) return false;
+
+    for (uint32_t i = 0; i + 1 < wm->count; i++) {
+        DeWindow* w = wm->z_order[i];
+        if (w && w->in_use && w->shm_ipc && w->shm_ipc->frame_seq != w->last_frame_seq) {
+            return false;
+        }
+    }
+
+    top->last_frame_seq = top->shm_ipc->frame_seq;
+    if (top->cached_surface_shm_id != top->shm_ipc->surface_shm_id || !top->cached_surface_ptr) {
+        top->cached_surface_ptr = (const uint32_t*)sys_shm_map(top->shm_ipc->surface_shm_id);
+        top->cached_surface_shm_id = top->shm_ipc->surface_shm_id;
+    }
+    if (!top->cached_surface_ptr) return false;
+
+    int32_t cx = top->x;
+    int32_t cy = top->y + theme->title_h;
+    int32_t cw = top->w;
+    int32_t ch = top->h - theme->title_h;
+    if (cw <= 0 || ch <= 0) return true;
+
+    int32_t dx = top->shm_ipc->damage_x;
+    int32_t dy = top->shm_ipc->damage_y;
+    int32_t dw = (int32_t)top->shm_ipc->damage_w;
+    int32_t dh = (int32_t)top->shm_ipc->damage_h;
+    if (dw <= 0 || dh <= 0) { dx = 0; dy = 0; dw = cw; dh = ch; }
+    if (dx < 0) { dw += dx; dx = 0; }
+    if (dy < 0) { dh += dy; dy = 0; }
+    if (dx + dw > cw) dw = cw - dx;
+    if (dy + dh > ch) dh = ch - dy;
+    if (dw <= 0 || dh <= 0) return true;
+
+    de_gfx_set_clip((DeRect){ cx + dx, cy + dy, dw, dh });
+    de_gfx_blit_rgb32(cx, cy, (int32_t)top->shm_ipc->surface_w, (int32_t)top->shm_ipc->surface_h,
+                      top->cached_surface_ptr, (int32_t)top->shm_ipc->surface_w);
+    de_gfx_reset_clip();
+    de_gfx_swap_rect(cx + dx, cy + dy, dw, dh);
+    return true;
 }

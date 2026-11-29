@@ -44,64 +44,66 @@ typedef struct {
 static inline DeTheme de_theme_get(DeThemeId id) {
     DeTheme t;
     t.id = id;
-    t.bar_h = 30;
-    t.dock_h = 68;
-    t.win_radius = 12;
-    t.title_h = 32;
+    t.bar_h = 0;      /* KDE Plasma: единая нижняя панель без верхнего бара */
+    t.dock_h = 44;    /* Высота нижней панели Plasma */
+    t.win_radius = 8; /* Чёткие скругления KDE Breeze */
+    t.title_h = 30;
 
-    t.btn_close = DE_RGB(255, 95, 86);
-    t.btn_min   = DE_RGB(255, 189, 46);
-    t.btn_max   = DE_RGB(39, 201, 63);
+    t.btn_close = DE_RGB(218, 68, 83);
+    t.btn_min   = DE_RGB(246, 116, 0);
+    t.btn_max   = DE_RGB(39, 174, 96);
 
-    t.text_primary   = DE_RGB(238, 242, 248);
-    t.text_secondary = DE_RGB(152, 162, 182);
-
-    /* Нейтральная тонкая рамка в стиле macOS без голубой окантовки */
-    t.border_active   = DE_RGBA(255, 255, 255, 36);
-    t.border_inactive = DE_RGBA(255, 255, 255, 16);
+    t.text_primary   = DE_RGB(239, 240, 241);
+    t.text_secondary = DE_RGB(161, 169, 177);
 
     if (id == THEME_SONOMA) {
-        t.name = "macOS Sonoma";
-        t.wp_top   = DE_RGB(16, 28, 48);
-        t.wp_bot   = DE_RGB(28, 52, 78);
-        t.wp_glow1 = DE_RGB(68, 160, 232);
-        t.wp_glow2 = DE_RGB(92, 198, 178);
-        t.panel_bg = DE_RGBA(22, 28, 40, 215);
-        t.panel_border = DE_RGBA(92, 112, 142, 120);
-        t.dock_bg  = DE_RGBA(26, 32, 46, 200);
-        t.win_bg   = DE_RGB(30, 34, 44);
-        t.win_header = DE_RGB(40, 45, 58);
-        t.win_header_inactive = DE_RGB(31, 35, 45);
+        t.name = "Plasma Ocean";
+        t.wp_top   = DE_RGB(14, 26, 44);
+        t.wp_bot   = DE_RGB(24, 52, 82);
+        t.wp_glow1 = DE_RGB(56, 152, 226);
+        t.wp_glow2 = DE_RGB(64, 190, 176);
+        t.panel_bg = DE_RGBA(24, 30, 42, 235);
+        t.panel_border = DE_RGB(64, 148, 245);
+        t.dock_bg  = t.panel_bg;
+        t.win_bg   = DE_RGB(28, 33, 43);
+        t.win_header = DE_RGB(38, 45, 58);
+        t.win_header_inactive = DE_RGB(30, 35, 45);
+        t.border_active   = DE_RGB(64, 148, 245);
+        t.border_inactive = DE_RGB(56, 64, 80);
         t.accent     = DE_RGB(64, 148, 245);
-        t.accent_alt = DE_RGB(92, 198, 178);
+        t.accent_alt = DE_RGB(64, 190, 176);
     } else if (id == THEME_EMBER) {
         t.name = "Red Eclipse";
         t.wp_top   = DE_RGB(22, 14, 22);
         t.wp_bot   = DE_RGB(46, 18, 32);
-        t.wp_glow1 = DE_RGB(224, 72, 92);
+        t.wp_glow1 = DE_RGB(218, 68, 83);
         t.wp_glow2 = DE_RGB(238, 132, 68);
-        t.panel_bg = DE_RGBA(28, 20, 26, 220);
-        t.panel_border = DE_RGBA(110, 68, 82, 120);
-        t.dock_bg  = DE_RGBA(32, 22, 28, 208);
+        t.panel_bg = DE_RGBA(28, 20, 26, 235);
+        t.panel_border = DE_RGB(218, 68, 83);
+        t.dock_bg  = t.panel_bg;
         t.win_bg   = DE_RGB(29, 24, 28);
-        t.win_header = DE_RGB(40, 32, 38);
+        t.win_header = DE_RGB(42, 32, 38);
         t.win_header_inactive = DE_RGB(30, 25, 29);
-        t.accent     = DE_RGB(235, 92, 108);
+        t.border_active   = DE_RGB(218, 68, 83);
+        t.border_inactive = DE_RGB(68, 52, 60);
+        t.accent     = DE_RGB(218, 68, 83);
         t.accent_alt = DE_RGB(244, 152, 82);
     } else {
         t.name = "KDE Breeze";
-        t.wp_top   = DE_RGB(14, 22, 34);
-        t.wp_bot   = DE_RGB(22, 42, 64);
-        t.wp_glow1 = DE_RGB(42, 145, 208);
-        t.wp_glow2 = DE_RGB(28, 186, 172);
-        t.panel_bg = DE_RGBA(22, 27, 36, 218);
-        t.panel_border = DE_RGBA(78, 96, 122, 120);
-        t.dock_bg  = DE_RGBA(24, 30, 42, 205);
-        t.win_bg   = DE_RGB(27, 31, 39);
-        t.win_header = DE_RGB(35, 41, 52);
-        t.win_header_inactive = DE_RGB(28, 32, 40);
+        t.wp_top   = DE_RGB(18, 24, 34);
+        t.wp_bot   = DE_RGB(24, 44, 68);
+        t.wp_glow1 = DE_RGB(61, 174, 233);
+        t.wp_glow2 = DE_RGB(29, 153, 147);
+        t.panel_bg = DE_RGBA(35, 38, 41, 240); /* #232629 Breeze Dark */
+        t.panel_border = DE_RGB(77, 84, 93);
+        t.dock_bg  = t.panel_bg;
+        t.win_bg   = DE_RGB(35, 38, 41);
+        t.win_header = DE_RGB(49, 54, 59);     /* #31363b Breeze Header */
+        t.win_header_inactive = DE_RGB(39, 43, 47);
+        t.border_active   = DE_RGB(61, 174, 233); /* #3daee9 Breeze Cyan */
+        t.border_inactive = DE_RGB(68, 74, 82);
         t.accent     = DE_RGB(61, 174, 233);
-        t.accent_alt = DE_RGB(46, 204, 165);
+        t.accent_alt = DE_RGB(29, 153, 147);
     }
     return t;
 }

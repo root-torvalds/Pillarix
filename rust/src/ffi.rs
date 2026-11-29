@@ -14,6 +14,7 @@ extern "C" {
     pub fn printf(s: *const u8, x: i32, y: i32, r: u8, g: u8, b: u8, a: u8);
     pub fn measure_text(s: *const u8) -> u64;
     pub fn swapBuffers(arg: i32);
+    pub fn swapBuffersRect(x: u32, y: u32, w: u32, h: u32);
     pub fn fillScreen(r: u8, g: u8, b: u8, a: u8);
     pub fn drawRect(x: u32, y: u32, w: u32, h: u32, r: u8, g: u8, b: u8, a: u8);
     pub fn drawLine(x1: i32, y1: i32, x2: i32, y2: i32, r: u8, g: u8, b: u8, a: u8);

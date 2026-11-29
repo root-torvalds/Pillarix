@@ -1,0 +1,15 @@
+# ninja log v7
+1	276	1795891122846068020	qpillarix_autogen/timestamp	a756bf93a8d69df
+1	276	1795891122846068020	qpillarix_autogen/mocs_compilation.cpp	a756bf93a8d69df
+1	276	1795891122846068020	/home/kirill/pillarix/build/de_qt_apps/qpillarix_autogen/timestamp	a756bf93a8d69df
+1	276	1795891122846068020	/home/kirill/pillarix/build/de_qt_apps/qpillarix_autogen/mocs_compilation.cpp	a756bf93a8d69df
+279	1847	1795891122871068622	CMakeFiles/qpillarix.dir/qpillarix_autogen/mocs_compilation.cpp.o	c95e7267e8173516
+280	2756	1795891122871455404	CMakeFiles/qpillarix.dir/home/kirill/pillarix/user/qpa_pillarix/qpillarixintegration.cpp.o	8ddd37153e6d2faf
+2757	2811	1795891125348128253	libqpillarix.a	129b67b787461011
+2811	2858	1795891125431130251	de_qt_apps_autogen/timestamp	45a90697fc8117cd
+2811	2858	1795891125431130251	de_qt_apps_autogen/mocs_compilation.cpp	45a90697fc8117cd
+2811	2858	1795891125431130251	/home/kirill/pillarix/build/de_qt_apps/de_qt_apps_autogen/timestamp	45a90697fc8117cd
+2811	2858	1795891125431130251	/home/kirill/pillarix/build/de_qt_apps/de_qt_apps_autogen/mocs_compilation.cpp	45a90697fc8117cd
+2858	2871	1795891125449130685	CMakeFiles/de_qt_apps.dir/de_qt_apps_autogen/mocs_compilation.cpp.o	20fe52f9a227b7e8
+2858	5354	1795891125449635744	CMakeFiles/de_qt_apps.dir/home/kirill/pillarix/user/de_qt_apps.cpp.o	b38812fde835f1d8
+5355	6555	1795891127946190798	de_qt_apps	d561ef8701a93192

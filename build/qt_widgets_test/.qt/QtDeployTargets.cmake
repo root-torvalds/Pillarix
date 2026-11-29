@@ -1,4 +1,0 @@
-set(__QT_DEPLOY_TARGET_qpillarix_FILE /home/kirill/pillarix/build/qt_widgets_test/libqpillarix.a)
-set(__QT_DEPLOY_TARGET_qpillarix_TYPE STATIC_LIBRARY)
-set(__QT_DEPLOY_TARGET_test_qt_widgets_FILE /home/kirill/pillarix/build/qt_widgets_test/test_qt_widgets)
-set(__QT_DEPLOY_TARGET_test_qt_widgets_TYPE EXECUTABLE)

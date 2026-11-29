@@ -25,15 +25,72 @@ typedef struct __attribute__((packed)) {
 static const AppFontHeader* app_font_hdr = 0;
 static const AppGlyphMetrics* app_font_metrics = 0;
 static uint32_t app_pending_cnt = 0;
+static uint8_t app_local_font_buf[24576];
 
 static inline void app_font_init(void) {
     if (app_font_hdr && app_font_hdr->magic == FONT_MAGIC) return;
     void* shm = sys_shm_map(0);
-    if (!shm) return;
     AppFontHeader* hdr = (AppFontHeader*)shm;
-    if (hdr->magic != FONT_MAGIC) return;
+    if (!shm || hdr->magic != FONT_MAGIC) {
+        int n = fs_read("/system/font.bin", app_local_font_buf, sizeof(app_local_font_buf));
+        if (n < (int)sizeof(AppFontHeader)) return;
+        shm = app_local_font_buf;
+        hdr = (AppFontHeader*)shm;
+        if (hdr->magic != FONT_MAGIC) return;
+    }
     app_font_hdr = hdr;
     app_font_metrics = (const AppGlyphMetrics*)((const uint8_t*)shm + sizeof(AppFontHeader));
+}
+
+static inline DeWindowIpc* app_connect_ipc(int argc, char** argv, int32_t req_w, int32_t req_h, const char* title) {
+    if (argc >= 2) {
+        int shm_id = de_atoi(argv[1]);
+        if (shm_id >= 0) {
+            DeWindowIpc* ipc = (DeWindowIpc*)sys_shm_map(shm_id);
+            if (ipc && ipc->magic == DE_IPC_MAGIC) return ipc;
+        }
+    }
+
+    DeWmRegistry* reg = 0;
+    char reg_buf[16];
+    int rn = fs_read(DE_WM_REG_PATH, reg_buf, sizeof(reg_buf) - 1);
+    if (rn > 0) {
+        reg_buf[rn] = '\0';
+        int rid = de_atoi(reg_buf);
+        if (rid >= 0) {
+            DeWmRegistry* cand = (DeWmRegistry*)sys_shm_map(rid);
+            if (cand && cand->magic == DE_WM_REG_MAGIC) reg = cand;
+        }
+    }
+    if (!reg) {
+        for (int id = 0; id < 64; id++) {
+            DeWmRegistry* cand = (DeWmRegistry*)sys_shm_map(id);
+            if (cand && cand->magic == DE_WM_REG_MAGIC) {
+                reg = cand;
+                break;
+            }
+        }
+    }
+    if (!reg) return 0;
+
+    reg->req_w = req_w;
+    reg->req_h = req_h;
+    reg->req_pid = -1;
+    reg->resp_shm_id = -1;
+    de_strcpy(reg->req_title, title ? title : "Application", 64);
+    __sync_synchronize();
+    uint32_t seq = reg->req_seq + 1;
+    reg->req_seq = seq;
+
+    for (int i = 0; i < 4000; i++) {
+        if (reg->ack_seq == seq) break;
+        sys_yield();
+    }
+    if (reg->ack_seq != seq || reg->resp_shm_id < 0) return 0;
+
+    DeWindowIpc* ipc = (DeWindowIpc*)sys_shm_map(reg->resp_shm_id);
+    if (!ipc || ipc->magic != DE_IPC_MAGIC) return 0;
+    return ipc;
 }
 
 static inline uint32_t app_rgb(uint8_t r, uint8_t g, uint8_t b) {

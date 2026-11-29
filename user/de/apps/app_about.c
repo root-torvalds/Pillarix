@@ -18,10 +18,8 @@ static void render(DeWindowIpc* ipc) {
 }
 
 int main(int argc, char** argv) {
-    if (argc < 2) return 1;
-    int shm_id = de_atoi(argv[1]);
-    DeWindowIpc* ipc = (DeWindowIpc*)sys_shm_map(shm_id);
-    if (!ipc || ipc->magic != DE_IPC_MAGIC) return 1;
+    DeWindowIpc* ipc = app_connect_ipc(argc, argv, 520, 320, "System Info");
+    if (!ipc) return 1;
 
     app_font_init();
     int32_t last_w = ipc->win_w, last_h = ipc->win_h;

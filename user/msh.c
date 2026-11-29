@@ -811,7 +811,7 @@ int main(int argc, char** argv) {
     int is_login = (argc >= 2 && m_strcmp(argv[1], "--no-autostart") == 0) ? 0 : 1;
 
     env_set("HOME", "/");
-    env_set("PATH", "/:/apps/core:/system/bin");
+    env_set("PATH", "/:/apps/core:/apps/GUI:/system/bin");
     env_set("TERM", "xterm-256color");
     env_set("SHELL", "/apps/core/msh");
     env_set("PWD", "/");

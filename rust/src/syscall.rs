@@ -12,7 +12,7 @@ use crate::ffi::{
     free, malloc, measure_text, mouse_buttons, mouse_click_event, mouse_x, mouse_y, printf, px_spawn,
     px_spawn_args, px_wait, sched_get_cpu_task_count, sched_get_cpu_ticks, sched_get_total_ticks,
     sched_snapshot_tasks, sched_yield, smp_cpu_count, rs_spin_lock_irqsave, rs_spin_unlock_irqrestore,
-    swapBuffers, sys_reset, sys_shutdown, user_ptr_ok, virtual_framebuffer, vm_map_user,
+    swapBuffers, swapBuffersRect, sys_reset, sys_shutdown, user_ptr_ok, virtual_framebuffer, vm_map_user,
 };
 use crate::sync::IrqSpinlock;
 
@@ -909,7 +909,11 @@ pub extern "C" fn syscall_dispatch(num_id: u64, a1: u64, a2: u64, a3: u64) -> i6
             ptr as u64 as i64
         }
         num::SYS_FB_FLUSH_RECT => {
-            unsafe { swapBuffers(0) };
+            let x = (a1 >> 32) as u32;
+            let y = (a1 & 0xFFFF_FFFF) as u32;
+            let w = (a2 >> 32) as u32;
+            let h = (a2 & 0xFFFF_FFFF) as u32;
+            unsafe { swapBuffersRect(x, y, w, h) };
             0
         }
         num::SYS_OUT_BEGIN => {

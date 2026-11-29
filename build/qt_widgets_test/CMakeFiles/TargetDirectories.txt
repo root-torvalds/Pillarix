@@ -1,8 +1,0 @@
-/home/kirill/pillarix/build/qt_widgets_test/CMakeFiles/qpillarix.dir
-/home/kirill/pillarix/build/qt_widgets_test/CMakeFiles/test_qt_widgets.dir
-/home/kirill/pillarix/build/qt_widgets_test/CMakeFiles/edit_cache.dir
-/home/kirill/pillarix/build/qt_widgets_test/CMakeFiles/rebuild_cache.dir
-/home/kirill/pillarix/build/qt_widgets_test/CMakeFiles/qpillarix_autogen_timestamp_deps.dir
-/home/kirill/pillarix/build/qt_widgets_test/CMakeFiles/qpillarix_autogen.dir
-/home/kirill/pillarix/build/qt_widgets_test/CMakeFiles/test_qt_widgets_autogen_timestamp_deps.dir
-/home/kirill/pillarix/build/qt_widgets_test/CMakeFiles/test_qt_widgets_autogen.dir

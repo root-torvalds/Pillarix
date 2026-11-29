@@ -1,2 +1,2 @@
-exec=/de_mon
-name=Monitor
+exec=/apps/GUI/de_mon
+icon=mon

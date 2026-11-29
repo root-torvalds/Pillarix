@@ -29,6 +29,8 @@ typedef struct {
 } DeIconCacheEntry;
 
 static DeIconCacheEntry g_icon_cache[DE_ICON_CACHE_MAX];
+static int g_icon_next_evict = 0;
+static uint32_t g_wp_rows[SCREEN_H];
 
 static DeRect g_clip = { 0, 0, SCREEN_W, SCREEN_H };
 static DeColor g_wp_top;
@@ -71,11 +73,6 @@ void de_gfx_build_wallpaper(const DeTheme* theme) {
     g_wp_bot = theme->wp_bot;
     g_wp_glow1 = theme->wp_glow1;
     g_wp_glow2 = theme->wp_glow2;
-}
-
-void de_gfx_draw_wallpaper(void) {
-    if (!user_fb) return;
-    uint64_t* fb64 = (uint64_t*)user_fb;
 
     for (int32_t y = 0; y < SCREEN_H; y++) {
         int32_t t = (y * 256) / SCREEN_H;
@@ -103,7 +100,16 @@ void de_gfx_draw_wallpaper(void) {
         if (g > 255) g = 255;
         if (b > 255) b = 255;
 
-        uint32_t c32 = pack_rgb((uint8_t)r, (uint8_t)g, (uint8_t)b);
+        g_wp_rows[y] = pack_rgb((uint8_t)r, (uint8_t)g, (uint8_t)b);
+    }
+}
+
+void de_gfx_draw_wallpaper(void) {
+    if (!user_fb) return;
+    uint64_t* fb64 = (uint64_t*)user_fb;
+
+    for (int32_t y = 0; y < SCREEN_H; y++) {
+        uint32_t c32 = g_wp_rows[y];
         uint64_t c64 = ((uint64_t)c32 << 32) | (uint64_t)c32;
         uint64_t* row = fb64 + y * (SCREEN_W / 2);
         for (int32_t x = 0; x < SCREEN_W / 2; x++) {
@@ -126,6 +132,7 @@ void de_gfx_swap_rect(int32_t x, int32_t y, int32_t w, int32_t h) {
         sys_fb_flush_rect((uint32_t)x1, (uint32_t)y1, (uint32_t)(x2 - x1), (uint32_t)(y2 - y1));
     }
 }
+
 
 void de_gfx_set_clip(DeRect r) {
     int32_t x1 = de_clamp(r.x, 0, SCREEN_W);
@@ -360,7 +367,10 @@ static const DeIconCacheEntry* load_icon_cached(const char* icon_name) {
     for (int i = 0; i < DE_ICON_CACHE_MAX; i++) {
         if (!g_icon_cache[i].used) { slot = i; break; }
     }
-    if (slot < 0) slot = 0;
+    if (slot < 0) {
+        slot = g_icon_next_evict;
+        g_icon_next_evict = (g_icon_next_evict + 1) % DE_ICON_CACHE_MAX;
+    }
 
     DeIconCacheEntry* ent = &g_icon_cache[slot];
     ent->used = true;
@@ -412,6 +422,21 @@ bool de_gfx_read_plx_icon(const char* plx_path, char* out_name, int max_len) {
 }
 
 void de_gfx_draw_icon_bin(const char* icon_name, int32_t x, int32_t y, int32_t size, DeColor fallback_accent) {
+    if (icon_name && de_strcmp(icon_name, "term") == 0) {
+        int32_t s = (size > 0) ? size : 24;
+        int32_t rad = (s >= 28) ? 6 : 4;
+        de_gfx_fill_round_rect(x, y, s, s, rad, DE_RGB(24, 28, 36));
+        de_gfx_stroke_round_rect(x, y, s, s, rad, fallback_accent);
+        int32_t gx = x + s / 4;
+        int32_t gy = y + s / 2;
+        int32_t t = (s >= 28) ? 2 : 1;
+        for (int32_t d = 0; d <= s / 6; d++) {
+            de_gfx_fill_rect(gx + d, gy - s / 6 + d, t + 1, t + 1, DE_RGB(80, 227, 154));
+            de_gfx_fill_rect(gx + d, gy + s / 6 - d, t + 1, t + 1, DE_RGB(80, 227, 154));
+        }
+        de_gfx_fill_rect(x + s / 2, gy + s / 6, s / 4, t + 1, DE_RGB(230, 238, 248));
+        return;
+    }
     const DeIconCacheEntry* ent = load_icon_cached(icon_name);
     if (ent && ent->ok) {
         int32_t dw = (size > 0) ? size : (int32_t)ent->w;
@@ -471,13 +496,17 @@ void de_gfx_draw_icon(int icon_id, int32_t x, int32_t y, int32_t size, DeColor a
     } else {
         const DeIconCacheEntry* start_ent = load_icon_cached("start");
         if (start_ent && start_ent->ok) {
-            de_gfx_draw_icon_bin("start", x, y, 0, accent);
+            de_gfx_draw_icon_bin("start", x, y, size, accent);
             return;
         }
 #if PILLARIX_ICON_CUSTOM
-        for (int32_t py = 0; py < PILLARIX_ICON_H; py++) {
-            for (int32_t px = 0; px < PILLARIX_ICON_W; px++) {
-                uint32_t argb = pillarix_start_icon[py * PILLARIX_ICON_W + px];
+        int32_t tw = (size > 0) ? size : PILLARIX_ICON_W;
+        int32_t th = (size > 0) ? size : PILLARIX_ICON_H;
+        for (int32_t py = 0; py < th; py++) {
+            int32_t sy = (py * PILLARIX_ICON_H) / th;
+            for (int32_t px = 0; px < tw; px++) {
+                int32_t sx = (px * PILLARIX_ICON_W) / tw;
+                uint32_t argb = pillarix_start_icon[sy * PILLARIX_ICON_W + sx];
                 uint8_t a = (uint8_t)(argb >> 24);
                 if (a > 0) {
                     uint8_t r = (uint8_t)((argb >> 16) & 0xFF);
@@ -489,8 +518,8 @@ void de_gfx_draw_icon(int icon_id, int32_t x, int32_t y, int32_t size, DeColor a
         }
 #else
         (void)pillarix_start_icon;
-        de_gfx_fill_round_rect(x, y, size, size, 12, accent);
-        de_gfx_draw_text("PX", x + 11, y + size / 2 + 6, DE_RGB(255, 255, 255));
+        de_gfx_fill_round_rect(x, y, size, size, 8, accent);
+        de_gfx_draw_text("PX", x + size / 4, y + size / 2 + 5, DE_RGB(255, 255, 255));
 #endif
     }
 }

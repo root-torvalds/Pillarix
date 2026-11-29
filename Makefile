@@ -105,9 +105,7 @@ run:
 		-device intel-hda \
 		-device hda-output,audiodev=snd0 \
 		-d int,cpu_reset \
-		-D qemu.log \
-		-no-reboot \
-		-no-shutdown
+		-D qemu.log
 
 APP ?= app
 DEST ?= /$(APP)
@@ -155,23 +153,23 @@ de: icons bar | build_dir $(DE_OBJS) build/de_app_files.o build/de_app_mon.o bui
 
 	ld -z max-page-size=0x10 -T user/user.ld -o build/de_files.elf build/crt0.o build/de_app_files.o
 	objcopy -O binary build/de_files.elf build/de_files.plx
-	./utils/put_plx disk.img build/de_files.plx /de_files
+	./utils/put_plx disk.img build/de_files.plx /apps/GUI/de_files
 
 	ld -z max-page-size=0x10 -T user/user.ld -o build/de_mon.elf build/crt0.o build/de_app_mon.o
 	objcopy -O binary build/de_mon.elf build/de_mon.plx
-	./utils/put_plx disk.img build/de_mon.plx /de_mon
+	./utils/put_plx disk.img build/de_mon.plx /apps/GUI/de_mon
 
 	ld -z max-page-size=0x10 -T user/user.ld -o build/de_term.elf build/crt0.o build/de_app_term.o
 	objcopy -O binary build/de_term.elf build/de_term.plx
-	./utils/put_plx disk.img build/de_term.plx /de_term
+	./utils/put_plx disk.img build/de_term.plx /apps/GUI/de_term
 
 	ld -z max-page-size=0x10 -T user/user.ld -o build/de_settings.elf build/crt0.o build/de_app_settings.o
 	objcopy -O binary build/de_settings.elf build/de_settings.plx
-	./utils/put_plx disk.img build/de_settings.plx /de_settings
+	./utils/put_plx disk.img build/de_settings.plx /apps/GUI/de_settings
 
 	ld -z max-page-size=0x10 -T user/user.ld -o build/de_about.elf build/crt0.o build/de_app_about.o
 	objcopy -O binary build/de_about.elf build/de_about.plx
-	./utils/put_plx disk.img build/de_about.plx /de_about
+	./utils/put_plx disk.img build/de_about.plx /apps/GUI/de_about
 
 clean:
 	rm -f BOOTX64.EFI pillarix.iso
@@ -220,4 +218,10 @@ pillarix-shell: | build_dir
 	cmake --build build/pillarix_shell --parallel
 	./utils/put_plx disk.img build/pillarix_shell/pillarix_shell /pillarix_shell
 
-.PHONY: all build run clean build_dir app de icons bar cpp-app cpp-test phase2-test qt-test qt-widgets-test pillarix-shell
+
+de-qt-apps: | build_dir
+	$(QT6_PREFIX)/bin/qt-cmake -S user/de_qt_apps -B build/de_qt_apps -G Ninja -DCMAKE_BUILD_TYPE=Release
+	cmake --build build/de_qt_apps --parallel
+	./utils/put_plx disk.img build/de_qt_apps/de_qt_apps /apps/GUI/de_qt_apps
+
+.PHONY: all build run clean build_dir app de icons bar cpp-app cpp-test phase2-test qt-test qt-widgets-test pillarix-shell de-qt-apps

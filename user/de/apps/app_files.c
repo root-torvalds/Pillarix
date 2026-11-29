@@ -11,6 +11,30 @@ static void fm_refresh(void) {
     if (fm_count < 0) fm_count = 0;
 }
 
+static void fm_cd_up(void) {
+    int len = de_strlen(fm_cwd);
+    if (len <= 1) {
+        de_strcpy(fm_cwd, "/", 128);
+        return;
+    }
+    if (fm_cwd[len - 1] == '/') {
+        fm_cwd[len - 1] = '\0';
+        len--;
+    }
+    int last_slash = -1;
+    for (int i = len - 1; i >= 0; i--) {
+        if (fm_cwd[i] == '/') {
+            last_slash = i;
+            break;
+        }
+    }
+    if (last_slash <= 0) {
+        de_strcpy(fm_cwd, "/", 128);
+    } else {
+        fm_cwd[last_slash] = '\0';
+    }
+}
+
 static void render(DeWindowIpc* ipc) {
     int32_t w = ipc->win_w;
     int32_t h = ipc->win_h;
@@ -47,10 +71,8 @@ static void render(DeWindowIpc* ipc) {
 }
 
 int main(int argc, char** argv) {
-    if (argc < 2) return 1;
-    int shm_id = de_atoi(argv[1]);
-    DeWindowIpc* ipc = (DeWindowIpc*)sys_shm_map(shm_id);
-    if (!ipc || ipc->magic != DE_IPC_MAGIC) return 1;
+    DeWindowIpc* ipc = app_connect_ipc(argc, argv, 580, 400, "Files");
+    if (!ipc) return 1;
 
     app_font_init();
     fm_refresh();
@@ -83,7 +105,7 @@ int main(int argc, char** argv) {
                         if (next[de_strlen(next) - 1] != '/') de_strcat(next, "/", 128);
                         de_strcat(next, fm_entries[i].name, 128);
                         if (fm_entries[i].file_type == 2 || fs_is_dir(next) > 0) {
-                            if (de_strcmp(fm_entries[i].name, "..") == 0) de_strcpy(fm_cwd, "/", 128);
+                            if (de_strcmp(fm_entries[i].name, "..") == 0) fm_cd_up();
                             else de_strcpy(fm_cwd, next, 128);
                             fm_refresh();
                             dirty = true;

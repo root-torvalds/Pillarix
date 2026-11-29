@@ -54,6 +54,23 @@ EFIAPI void swapBuffers(EFI_GRAPHICS_OUTPUT_PROTOCOL *gop) {
     spin_unlock_irqrestore(&gfx_swap_lock, flags);
 }
 
+EFIAPI void swapBuffersRect(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    if (!real_framebuffer || !virtual_framebuffer || w == 0 || h == 0) return;
+    if (x >= 1920 || y >= 1080) return;
+    if (x + w > 1920) w = 1920 - x;
+    if (y + h > 1080) h = 1080 - y;
+    uint64_t flags = spin_lock_irqsave(&gfx_swap_lock);
+
+    UINT32* src = (UINT32*)virtual_framebuffer;
+    for (uint32_t py = y; py < y + h; py++) {
+        uint32_t row_off = py * 1920 + x;
+        for (uint32_t px = 0; px < w; px++) {
+            real_framebuffer[row_off + px] = src[row_off + px] & 0x00FFFFFFu;
+        }
+    }
+    spin_unlock_irqrestore(&gfx_swap_lock, flags);
+}
+
 EFIAPI void drawPoint(uint32_t x, uint32_t y, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
     if (!virtual_framebuffer || x >= 1920 || y >= 1080 || a == 0) return;
 

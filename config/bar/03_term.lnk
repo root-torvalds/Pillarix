@@ -1,2 +1,2 @@
-exec=/de_term
-name=Terminal
+exec=/apps/GUI/de_term
+icon=term

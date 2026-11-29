@@ -853,17 +853,24 @@ static void render_shell(DeWindowIpc* ipc) {
 }
 
 int main(int argc, char** argv) {
-    if (argc < 2) return 1;
-    int shm_id = de_atoi(argv[1]);
-    DeWindowIpc* ipc = (DeWindowIpc*)sys_shm_map(shm_id);
-    if (!ipc || ipc->magic != DE_IPC_MAGIC) return 1;
+    DeWindowIpc* ipc = app_connect_ipc(argc, argv, 800, 470, "Konsole");
+    if (!ipc) return 1;
 
     app_font_init();
-    term_push("Pillarix User-Space Shell ready.", app_rgb(0, 255, 100));
-
     uint32_t last_kseq = ipc->key_seq;
     int32_t last_w = ipc->win_w, last_h = ipc->win_h;
-    render_shell(ipc);
+
+    vt_reset();
+    sys_out_capture(1, 0, 0);
+    int msh_tid = spawn_core("/apps/core/msh", "/msh.plx", "/msh", "--no-autostart");
+    if (msh_tid >= 0) {
+        start_fg_child(msh_tid);
+        render_vt(ipc);
+    } else {
+        sys_out_capture(0, 0, 0);
+        term_push("Pillarix User-Space Shell ready.", app_rgb(0, 255, 100));
+        render_shell(ipc);
+    }
 
     while (!ipc->close_req) {
         bool dirty = false;

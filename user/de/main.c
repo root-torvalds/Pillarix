@@ -51,9 +51,8 @@ int main(int argc, char** argv) {
 
     DeShellCallbacks shell_cb = { cb_open_app, cb_toggle_launcher, cb_cycle_theme };
 
-    /* Стартуем Files и Monitor как отдельные изолированные процессы */
-    de_apps_open(&g_wm, &g_theme, 0);
-    de_apps_open(&g_wm, &g_theme, 1);
+    /* Стартуем Terminal на входе; Qt-приложения (System Monitor / Info) запускаются из меню Пуск */
+    de_apps_open(&g_wm, &g_theme, 2);
 
     PxMouse mouse = { SCREEN_W / 2, SCREEN_H / 2, 0 };
     uint32_t prev_buttons = 0;
@@ -67,19 +66,20 @@ int main(int argc, char** argv) {
         bool left_down = (mouse.buttons & MOUSE_LEFT) != 0;
         bool left_pressed = left_down && !(prev_buttons & MOUSE_LEFT);
         bool left_released = !left_down && ((prev_buttons & MOUSE_LEFT) != 0);
+        bool mouse_moved = (mx != prev_mx || my != prev_my);
 
-        if (mx != prev_mx || my != prev_my || mouse.buttons != prev_buttons) {
+        if (mouse_moved || mouse.buttons != prev_buttons) {
             g_dirty = true;
         }
 
-        if (left_pressed || left_released || (left_down && g_wm.drag_win) || (!left_down && g_wm.drag_win)) {
-            if (g_launcher.active && de_launcher_handle_mouse(&g_launcher, &shell_cb, mx, my, left_pressed)) {
+        if (left_pressed || left_released || (left_down && g_wm.drag_win) || (!left_down && g_wm.drag_win) || mouse_moved) {
+            if (g_launcher.active && de_launcher_handle_mouse(&g_launcher, &g_theme, &shell_cb, mx, my, left_pressed)) {
                 g_dirty = true;
-            } else if (de_panel_handle_mouse(&g_panel, &g_theme, &shell_cb, mx, my, left_pressed)) {
+            } else if (left_pressed && de_panel_handle_mouse(&g_panel, &g_theme, &shell_cb, mx, my, left_pressed)) {
                 g_dirty = true;
-            } else if (de_dock_handle_mouse(&g_wm, &g_theme, &shell_cb, mx, my, left_pressed)) {
+            } else if (left_pressed && de_dock_handle_mouse(&g_wm, &g_theme, &shell_cb, mx, my, left_pressed)) {
                 g_dirty = true;
-            } else if (de_wm_handle_mouse(&g_wm, &g_theme, mx, my, left_down, left_pressed)) {
+            } else if (!g_launcher.active && de_wm_handle_mouse(&g_wm, &g_theme, mx, my, left_down, left_pressed, mouse_moved)) {
                 g_dirty = true;
             }
         }
@@ -99,10 +99,15 @@ int main(int argc, char** argv) {
             }
         }
 
+        /* Всегда опрашиваем реестр новых окон, zombie-процессы и запросы смены темы */
         int req_theme = -1;
         if (de_wm_poll_shm(&g_wm, &g_theme, &req_theme)) {
             if (req_theme >= 0 && req_theme <= 2) cb_set_theme((DeThemeId)req_theme);
             g_dirty = true;
+        }
+
+        if (!g_dirty && !g_launcher.active && de_wm_flush_dirty_shm(&g_wm, &g_theme)) {
+            /* Частичное обновление только изменённого прямоугольника активного окна */
         }
 
         uint64_t now = sys_get_ticks();

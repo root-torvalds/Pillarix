@@ -82,8 +82,8 @@ int main(int argc, char* argv[]) {
     };
 
     addLaunchBtn("Qt 6 Widgets Demo", "/test_qt_widgets");
-    addLaunchBtn("Файлы (de_files)", "/de_files");
-    addLaunchBtn("Монитор (de_mon)", "/de_mon");
+    addLaunchBtn("Файлы (de_files)", "/apps/GUI/de_files");
+    addLaunchBtn("Монитор (de_mon)", "/apps/GUI/de_mon");
     appLayout->addStretch();
 
     // Правая колонка: активные задачи (sys_ps)
