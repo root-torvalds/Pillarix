@@ -438,7 +438,7 @@ pub extern "C" fn posix_syscall_dispatch(
             if ext4::ext4_is_dir(path) || ext4::ext4_find_inode_by_path(path).is_some() { 0 } else { -ENOENT }
         }
         22 => sys_posix_pipe(a1, 0),                                                   // pipe
-        23 => {                                                                        // select (базовая поддержка)
+        23 => {                                                                        // select (basic)
             let nfds = a1 as usize;
             if nfds > MAX_FDS { return -EINVAL; }
             let mut ready = 0i64;
@@ -608,7 +608,7 @@ pub extern "C" fn posix_syscall_dispatch(
             unsafe { sched_exit_current(0) };
             0
         }
-        60 => {                                                                        // exit (текущий поток)
+        60 => {                                                                        // exit (current thread)
             let tid = current_tid();
             let ctid_addr = {
                 let tbl = POSIX_LOCK.lock();

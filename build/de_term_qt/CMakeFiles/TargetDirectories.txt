@@ -1,8 +1,0 @@
-/home/kirill/pillarix/build/de_term_qt/CMakeFiles/qpillarix.dir
-/home/kirill/pillarix/build/de_term_qt/CMakeFiles/de_term.dir
-/home/kirill/pillarix/build/de_term_qt/CMakeFiles/edit_cache.dir
-/home/kirill/pillarix/build/de_term_qt/CMakeFiles/rebuild_cache.dir
-/home/kirill/pillarix/build/de_term_qt/CMakeFiles/qpillarix_autogen_timestamp_deps.dir
-/home/kirill/pillarix/build/de_term_qt/CMakeFiles/qpillarix_autogen.dir
-/home/kirill/pillarix/build/de_term_qt/CMakeFiles/de_term_autogen_timestamp_deps.dir
-/home/kirill/pillarix/build/de_term_qt/CMakeFiles/de_term_autogen.dir

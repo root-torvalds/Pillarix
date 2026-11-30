@@ -17,7 +17,7 @@ fn pick_userspace_blk() -> Option<&'static str> {
     None
 }
 
-/// Читает блок ФС (1 КБ = 2 сектора по 512 байт).
+/// Read 1 KiB FS block (2 x 512B sectors).
 pub fn read_block(block: u32, buf: &mut [u8; EXT4_BLOCK_SIZE]) -> bool {
     let lba = (block as u64) * EXT4_SECTORS_PER_BLOCK;
     if let Some(svc) = pick_userspace_blk() {
@@ -40,7 +40,7 @@ pub fn read_block(block: u32, buf: &mut [u8; EXT4_BLOCK_SIZE]) -> bool {
     }
 }
 
-/// Записывает блок ФС (1 КБ = 2 сектора по 512 байт).
+/// Write 1 KiB FS block (2 x 512B sectors).
 pub fn write_block(block: u32, buf: &[u8; EXT4_BLOCK_SIZE]) -> bool {
     let lba = (block as u64) * EXT4_SECTORS_PER_BLOCK;
     if let Some(svc) = pick_userspace_blk() {

@@ -2,70 +2,95 @@
 #include "px.h"
 #include "posix.h"
 
-/* =========================================================================
- * init — System Service & Session Manager (PID 0/1) for Pillarix OS
- * Reads /config/autostart.sh, spawns services & DE, falls back to msh.
- * ========================================================================= */
+#define INIT_MAX_BG_JOBS 16
+#define INIT_CFG_BUF_SZ  16384
 
-#define INIT_MAX_JOBS 16
+static char g_cfg[INIT_CFG_BUF_SZ];
+static int  g_bg_tids[INIT_MAX_BG_JOBS];
+static int  g_bg_cnt = 0;
 
-static size_t i_strlen(const char* s) { size_t n = 0; while (s && s[n]) n++; return n; }
-static void i_strcpy(char* d, const char* s, size_t max) {
-    size_t i = 0; while (s && s[i] && i < max - 1) { d[i] = s[i]; i++; } d[i] = '\0';
+static size_t cstr_len(const char *s) {
+    size_t n = 0;
+    while (s && s[n]) {
+        n++;
+    }
+    return n;
 }
 
-static char g_cfg[16384];
-static int  g_fg_tids[INIT_MAX_JOBS];
-static int  g_fg_cnt = 0;
+static void cstr_copy(char *dst, const char *src, size_t max) {
+    if (!dst || max == 0) {
+        return;
+    }
+    size_t i = 0;
+    while (src && src[i] && i < max - 1) {
+        dst[i] = src[i];
+        i++;
+    }
+    dst[i] = '\0';
+}
 
-static void spawn_line(char* line) {
-    while (*line == ' ' || *line == '\t') line++;
-    if (*line == '\0' || *line == '#') return;
+static void spawn_line(char *line) {
+    while (*line == ' ' || *line == '\t') {
+        line++;
+    }
+    if (*line == '\0' || *line == '#') {
+        return;
+    }
 
     int bg = 0;
-    size_t len = i_strlen(line);
+    size_t len = cstr_len(line);
     while (len > 0 && (line[len - 1] == ' ' || line[len - 1] == '\t' || line[len - 1] == '\r')) {
         line[--len] = '\0';
     }
     if (len > 0 && line[len - 1] == '&') {
         bg = 1;
         line[--len] = '\0';
-        while (len > 0 && (line[len - 1] == ' ' || line[len - 1] == '\t')) line[--len] = '\0';
+        while (len > 0 && (line[len - 1] == ' ' || line[len - 1] == '\t')) {
+            line[--len] = '\0';
+        }
     }
-    if (len == 0) return;
+    if (len == 0) {
+        return;
+    }
 
-    char* prog = line;
-    char* args = 0;
+    char *prog = line;
+    char *args = NULL;
     for (size_t i = 0; i < len; i++) {
         if (line[i] == ' ' || line[i] == '\t') {
             line[i] = '\0';
             args = &line[i + 1];
-            while (*args == ' ' || *args == '\t') args++;
-            if (*args == '\0') args = 0;
+            while (*args == ' ' || *args == '\t') {
+                args++;
+            }
+            if (*args == '\0') {
+                args = NULL;
+            }
             break;
         }
     }
 
     char path[256];
-    if (prog[0] == '/') i_strcpy(path, prog, sizeof(path));
-    else {
-        i_strcpy(path, "/apps/core/", sizeof(path));
-        size_t pl = i_strlen(path);
-        i_strcpy(path + pl, prog, sizeof(path) - pl);
+    if (prog[0] == '/') {
+        cstr_copy(path, prog, sizeof(path));
+    } else {
+        cstr_copy(path, "/apps/core/", sizeof(path));
+        size_t prefix_len = cstr_len(path);
+        cstr_copy(path + prefix_len, prog, sizeof(path) - prefix_len);
     }
 
     int tid = sys_spawn_args(path, args);
     if (tid >= 0) {
         if (!bg) {
             sys_wait(tid);
-        } else if (g_fg_cnt < INIT_MAX_JOBS) {
-            g_fg_tids[g_fg_cnt++] = tid;
+        } else if (g_bg_cnt < INIT_MAX_BG_JOBS) {
+            g_bg_tids[g_bg_cnt++] = tid;
         }
     }
 }
 
-int main(int argc, char** argv) {
-    (void)argc; (void)argv;
+int main(int argc, char **argv) {
+    (void)argc;
+    (void)argv;
 
     int fd = px_open("/config/autostart.sh", O_RDONLY, 0);
     if (fd >= 0) {
@@ -84,17 +109,20 @@ int main(int argc, char** argv) {
         }
     }
 
-    /* Ждём завершения основной графической сессии / сервисов */
-    for (int i = 0; i < g_fg_cnt; i++) {
-        sys_wait(g_fg_tids[i]);
+    for (int i = 0; i < g_bg_cnt; i++) {
+        sys_wait(g_bg_tids[i]);
     }
 
-    /* Если DE завершился или автозагрузка пуста — запускаем аварийную консоль msh */
+    /* Fallback recovery shell if the graphical session exits or autostart is empty. */
     for (;;) {
         int tid = sys_spawn_args("/apps/core/msh", "--no-autostart");
-        if (tid < 0) tid = sys_spawn_args("/apps/core/sh", "--no-autostart");
-        if (tid >= 0) sys_wait(tid);
-        else px_usleep(500000);
+        if (tid < 0) {
+            tid = sys_spawn_args("/apps/core/sh", "--no-autostart");
+        }
+        if (tid >= 0) {
+            sys_wait(tid);
+        } else {
+            px_usleep(500000);
+        }
     }
-    return 0;
 }

@@ -3,10 +3,7 @@
 #include "ttf.h"
 #include "de/de_ipc.h"
 
-/* =========================================================================
- * mterm — Kitty-Style Terminal Emulator for Pillarix OS
- * Renders via Per-Window SHM Pixel Surface inside DE or directly to FB
- * ========================================================================= */
+/* mterm - terminal emulator (renders to DE SHM surface or directly to FB) */
 
 PX_ICON("term");
 
@@ -307,7 +304,7 @@ static int create_tab(int idx) {
     return idx;
 }
 
-/* ---- Универсальный рендер в любой RGB32 пиксельный буфер (Surface или FB) ---- */
+/* Render into RGB32 buffer (SHM surface or FB) */
 static inline void surf_px(uint32_t* buf, int32_t sw, int32_t sh, int32_t x, int32_t y, Rgb c, uint8_t a) {
     if (x < 0 || x >= sw || y < 0 || y >= sh || a == 0) return;
     uint32_t idx = (uint32_t)(y * sw + x);

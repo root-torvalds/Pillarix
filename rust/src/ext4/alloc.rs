@@ -8,7 +8,7 @@ pub fn alloc_block() -> Option<u32> {
     alloc_blocks(1)
 }
 
-/// Выделение `count` подряд идущих свободных блоков данных.
+/// Allocate `count` contiguous free data blocks.
 pub fn alloc_blocks(count: u32) -> Option<u32> {
     if count == 0 {
         return None;
@@ -47,7 +47,7 @@ pub fn alloc_blocks(count: u32) -> Option<u32> {
     None
 }
 
-/// Освобождение `count` подряд идущих блоков данных.
+/// Free `count` contiguous data blocks.
 pub fn free_blocks(start: u32, count: u32) {
     if count == 0 {
         return;
@@ -67,7 +67,7 @@ pub fn free_blocks(start: u32, count: u32) {
     let _ = write_block(EXT4_BLOCK_BITMAP_BLOCK, &bitmap);
 }
 
-/// Выделение одного свободного инода по bitmap.
+/// Allocate a free inode from bitmap.
 pub fn alloc_inode() -> Option<u32> {
     let mut bitmap = [0u8; EXT4_BLOCK_SIZE];
     if !read_block(EXT4_INODE_BITMAP_BLOCK, &mut bitmap) {
@@ -90,7 +90,7 @@ pub fn alloc_inode() -> Option<u32> {
     None
 }
 
-/// Сброс бита в указанном bitmap-блоке.
+/// Clear bit in bitmap block.
 pub fn bitmap_clear_bit(bitmap_block: u32, bit_index: u32) {
     let byte_idx = (bit_index / 8) as usize;
     if byte_idx >= EXT4_BLOCK_SIZE {

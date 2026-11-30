@@ -158,7 +158,7 @@ fn write_bitmaps() {
     let _ = write_block(EXT4_INODE_BITMAP_BLOCK, &buf);
 }
 
-/// Записываем таблицу инодов по одному блоку (1 КБ), без 64 КБ статического буфера в .bss.
+/// Write inode table block-by-block (1 KiB) to avoid a 64 KiB .bss buffer.
 fn write_inode_table() {
     for blk_idx in 0..EXT4_INODE_TABLE_BLOCKS {
         let mut block_buf = [0u8; EXT4_BLOCK_SIZE];

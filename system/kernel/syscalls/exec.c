@@ -2,14 +2,11 @@
 #include "../kernel/kernel.h"
 extern void shrink_alloc(void* ptr, unsigned long new_size);
 
-/*
- * Динамический загрузчик процессов (PLX0 + ELF64) без жёсткого лимита PX_MAX.
- * Поддержка ET_EXEC и ET_DYN (static-pie), PT_TLS, auxv (включая AT_RANDOM/AT_BASE).
- */
+/* Dynamic loader (PLX0 + ELF64): ET_EXEC, ET_DYN (static-pie), PT_TLS, auxv */
 
-#define PX_MAX_LOAD_PROBE (32 * 1024 * 1024) /* Макс. размер бинарника на диске (32 МБ) */
-#define USER_HEAP_RESERVE (64 * 1024 * 1024) /* 16 МБ под brk/mmap процесса */
-#define USER_STACK        (512 * 1024)       /* 512 КБ стек программы (для C++ / Qt 6) */
+#define PX_MAX_LOAD_PROBE (32 * 1024 * 1024) /* 32 MB max binary size */
+#define USER_HEAP_RESERVE (64 * 1024 * 1024) /* 64 MB for brk/mmap */
+#define USER_STACK        (512 * 1024)       /* 512 KB user stack (needed for C++ / Qt 6) */
 #define USER_SLOTS        MAX_TASKS
 #define MAX_CMD_ARGS      16
 
@@ -107,7 +104,7 @@ int user_ptr_ok(uint64_t ptr, uint64_t len) {
     if (!sched_current_user_bounds(&base, &size)) return 0;
     if (len <= size && ptr >= base && (ptr - base <= size - len)) return 1;
 
-    /* Для ET_EXEC также проверяем виртуальный диапазон самого ELF-образа */
+    /* Check virtual range of the ELF image itself for ET_EXEC */
     for (int i = 0; i < USER_SLOTS; i++) {
         if (user_slot_used[i] && (uint64_t)slot_mem_base[i] == base && slot_elf_va_size[i] > 0) {
             uint64_t eb = slot_elf_va_base[i];
@@ -116,7 +113,7 @@ int user_ptr_ok(uint64_t ptr, uint64_t len) {
         }
     }
 
-    /* Проверяем, что все страницы [ptr, ptr+len) замаплены с PTE_US (DMA / SHM / MMIO) */
+    /* Ensure [ptr, ptr+len) pages are mapped with PTE_US */
     if (len == 0) return 1;
     uint64_t cur_cr3 = 0;
     __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
@@ -195,8 +192,7 @@ static uint64_t vm_create_user_cr3(void) {
     }
     for (int i = 0; i < 512; i++) u_pml4[i] = k_pml4[i];
 
-    /* Делаем приватную копию PDPT[0] (первые 512 ГБ) и PD[0] (первый 1 ГБ, где 0x400000),
-     * чтобы ET_EXEC процессы не перезаписывали виртуальные адреса друг друга */
+    /* Private copy of PDPT[0] and PD[0] so ET_EXEC processes don't collide at 0x400000 */
     if (k_pml4[0] & PTE_P) {
         uint64_t* k_pdpt = (uint64_t*)(k_pml4[0] & PTE_ADDR);
         uint64_t* u_pdpt = alloc_pt_page();
@@ -511,7 +507,7 @@ static uint64_t setup_user_args_elf(uint8_t* mem, uint64_t total_size, const cha
     }
     env_ptrs[3] = 0;
 
-    /* 16 случайных байт для AT_RANDOM (stack canary + musl arc4random) */
+    /* 16 random bytes for AT_RANDOM (stack canary / arc4random) */
     uint8_t* rand_bytes = (uint8_t*)(top - 1040);
     uint64_t s = read_tsc_seed() ^ 0x9E3779B97F4A7C15ULL;
     for (int i = 0; i < 16; i++) {
@@ -652,7 +648,7 @@ static int load_elf64_into_slot(int slot, uint64_t target_cr3, const uint8_t* ra
     return 0;
 }
 
-/* Выделение начального TLS-блока (x86-64 Variant II: [tdata/tbss][TCB(self)]) */
+/* Initial TLS block (x86-64 Variant II: [tdata/tbss][TCB(self)]) */
 static uint64_t init_elf_tls_block(const Elf64_TlsInfo* tls, uint64_t* heap_cursor) {
     if (!tls || !tls->has_tls || tls->tls_memsz == 0) return 0;
 

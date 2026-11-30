@@ -298,7 +298,7 @@ pub(in crate::posix) fn sys_posix_open(dirfd: i64, pathname_ptr: u64, flags: u64
     let path = path_str(&resolved, rlen);
     let tid = current_tid();
 
-    // Виртуальные устройства
+    // Virtual devices
     if path == "/dev/null" || path == "/dev/zero" || path == "/dev/urandom" {
         let mut tbl = POSIX_LOCK.lock();
         ensure_task_init(&mut tbl.tasks[tid], tid);

@@ -22,7 +22,7 @@ pub(in crate::posix) const UNIX_MAX_PENDING: usize = 8;
 pub(in crate::posix) const UNIX_MAX_PASS_FDS: usize = 8;
 pub(in crate::posix) const MAX_SIGNALS: usize = 32;
 
-// Linux errno (возвращаются со знаком минус)
+// Linux errno (returned negated)
 pub(in crate::posix) const EPERM: i64 = 1;
 pub(in crate::posix) const ENOENT: i64 = 2;
 pub(in crate::posix) const ESRCH: i64 = 3;

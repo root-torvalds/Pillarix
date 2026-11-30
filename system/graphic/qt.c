@@ -516,7 +516,7 @@ void drawArc(int x, int y, int width, int height,
     }
 }
 
-/* Сектор («кусок пирога» с заливкой и сглаживанием границ) */
+/* Filled anti-aliased pie slice */
 void drawPie(int x, int y, int width, int height,
              int startAngle, int spanAngle,
              uint8_t r, uint8_t g, uint8_t b, uint8_t a) {

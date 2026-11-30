@@ -6,11 +6,11 @@ pub struct SpinlockC {
 }
 
 extern "C" {
-    // Диск (ahci.c)
+    // Disk (ahci.c)
     pub fn ahci_read_sector(lba: u64, target_buffer: *mut u8) -> bool;
     pub fn ahci_write_sector(lba: u64, source_buffer: *const u8) -> bool;
 
-    // Экран и графика (screen.c / print.c / qt.c)
+    // Display & graphics (screen.c / print.c / qt.c)
     pub fn printf(s: *const u8, x: i32, y: i32, r: u8, g: u8, b: u8, a: u8);
     pub fn measure_text(s: *const u8) -> u64;
     pub fn swapBuffers(arg: i32);
@@ -36,12 +36,12 @@ extern "C" {
         x: i32, y: i32, w: i32, h: i32, start: i32, span: i32, r: u8, g: u8, b: u8, a: u8,
     );
 
-    // Память, планировщик, процессы, питание
+    // Memory, scheduler, processes, power
     pub fn malloc(size: usize) -> *mut u8;
     pub fn free(ptr: *mut u8);
     pub fn user_ptr_ok(ptr: u64, size: u64) -> i32;
     pub fn vm_map_user(addr: *mut u8, size: u64, flags: i32) -> i32;
-    // Legacy I/O, MMIO, DMA, и гибридный VirtIO-транспорт
+    // Legacy I/O, MMIO, DMA, VirtIO transport
     pub fn inb(port: u16) -> u8;
     pub fn outb(port: u16, val: u8);
     pub fn inw(port: u16) -> u16;
@@ -90,11 +90,11 @@ extern "C" {
     pub fn sys_reset();
     pub fn sys_shutdown();
 
-    // Спинлок для C-глобалей (kbd_lock)
+    // Spinlock for C globals (kbd_lock)
     pub fn rs_spin_lock_irqsave(lock: *mut SpinlockC) -> u64;
     pub fn rs_spin_unlock_irqrestore(lock: *mut SpinlockC, flags: u64);
 
-    // Глобальные переменные C-ядра
+    // C kernel globals
     pub static mut mouse_x: i32;
     pub static mut mouse_y: i32;
     pub static mut mouse_buttons: i32;

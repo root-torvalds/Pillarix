@@ -1,88 +1,129 @@
 #include "../efi.h"
 
-void __attribute__((ms_abi)) kernel_main(BootInfo* info);
-void init_heap(void* free_ram_start, unsigned long free_ram_size);
-typedef void (__attribute__((ms_abi)) *kernel_entry_t)(BootInfo*);
+#define EFI_PAGE_SIZE          4096ULL
+#define EFI_ALLOCATE_ANY_PAGES 0
+#define EFI_LOADER_DATA        2
+#define EFI_BOOT_SERVICES_DATA 4
 
-static const EFI_GUID gop_guid = {0x9042a9de, 0x23dc, 0x4a38, {0x96, 0xfb, 0x7a, 0xde, 0xd0, 0x80, 0x51, 0x6a}};
+#define EFI_PIXEL_RGBX_8BIT    0
+#define EFI_PIXEL_BGRX_8BIT    1
 
-EFIAPI EFI_GRAPHICS_OUTPUT_PROTOCOL* init_gop(EFI_SYSTEM_TABLE *SystemTable) {
-    if (!SystemTable || !SystemTable->BootServices) return 0;
-    EFI_BOOT_SERVICES *bs = SystemTable->BootServices;
+#define TARGET_RES_X           1920U
+#define TARGET_RES_Y           1080U
+#define HEAP_MAX_PAGES         131072UL /* 512 MiB */
+#define HEAP_MIN_PAGES         4096UL
+#define HEAP_STEP_PAGES        4096UL
+#define MMAP_SLACK_BYTES       2048U
+
+typedef void (__attribute__((ms_abi)) *kernel_entry_t)(BootInfo *);
+
+void __attribute__((ms_abi)) kernel_main(BootInfo *info);
+void init_heap(void *free_ram_start, unsigned long free_ram_size);
+
+static const EFI_GUID gop_guid = {
+    0x9042a9de, 0x23dc, 0x4a38,
+    { 0x96, 0xfb, 0x7a, 0xde, 0xd0, 0x80, 0x51, 0x6a }
+};
+
+static inline void halt_forever(void) {
+    for (;;) {
+        __asm__ __volatile__("hlt");
+    }
+}
+
+static inline int is_supported_pixel_format(int fmt) {
+    return fmt == EFI_PIXEL_RGBX_8BIT || fmt == EFI_PIXEL_BGRX_8BIT;
+}
+
+static EFI_GRAPHICS_OUTPUT_PROTOCOL *init_gop(EFI_SYSTEM_TABLE *sys_table) {
+    if (!sys_table || !sys_table->BootServices) {
+        return 0;
+    }
+
+    EFI_BOOT_SERVICES *bs = sys_table->BootServices;
     EFI_GRAPHICS_OUTPUT_PROTOCOL *gop = 0;
 
-    long long status = bs->LocateProtocol((EFI_GUID*)&gop_guid, 0, (void**)&gop);
-    if (status != 0 || !gop || !gop->Mode) return 0;
+    if (bs->LocateProtocol((EFI_GUID *)&gop_guid, 0, (void **)&gop) != 0 ||
+        !gop || !gop->Mode) {
+        return 0;
+    }
 
-    UINT32 best_mode = 0xFFFFFFFF;
+    UINT32 best_mode = 0xFFFFFFFFU;
+    UINT32 fallback_mode = 0xFFFFFFFFU;
+
     for (UINT32 i = 0; i < gop->Mode->MaxMode; i++) {
-        UINTN size_of_info = 0;
-        EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *info = 0;
-        status = gop->QueryMode(gop, i, &size_of_info, &info);
-        if (status == 0 && info) {
-            // Запрашиваем 1920x1080
-            if (info->HorizontalResolution == 1920 && info->VerticalResolution == 1080 &&
-                (info->PixelFormat == 0 || info->PixelFormat == 1)) {
-                if (gop->SetMode(gop, i) == 0) {
-                    if (gop->Mode->FrameBufferBase != 0) {
-                        best_mode = i;
-                        break;
-                    }
-                }
-            }
+        UINTN info_size = 0;
+        EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *mode_info = 0;
+        if (gop->QueryMode(gop, i, &info_size, &mode_info) != 0 || !mode_info) {
+            continue;
+        }
+        if (!is_supported_pixel_format(mode_info->PixelFormat)) {
+            continue;
+        }
+        if (fallback_mode == 0xFFFFFFFFU) {
+            fallback_mode = i;
+        }
+        if (mode_info->HorizontalResolution == TARGET_RES_X &&
+            mode_info->VerticalResolution == TARGET_RES_Y) {
+            best_mode = i;
+            break;
         }
     }
 
-    if (best_mode == 0xFFFFFFFF) {
-        for (UINT32 i = 0; i < gop->Mode->MaxMode; i++) {
-            if (gop->SetMode(gop, i) == 0) {
-                if (gop->Mode->FrameBufferBase != 0 && gop->Mode->Info &&
-                    (gop->Mode->Info->PixelFormat == 0 || gop->Mode->Info->PixelFormat == 1)) {
-                    best_mode = i;
-                    break;
-                }
-            }
-        }
+    UINT32 chosen = (best_mode != 0xFFFFFFFFU) ? best_mode : fallback_mode;
+    if (chosen == 0xFFFFFFFFU) {
+        return 0;
     }
-
-    if (best_mode == 0xFFFFFFFF) return 0;
-    gop->SetMode(gop, best_mode);
+    if (gop->SetMode(gop, chosen) != 0 || gop->Mode->FrameBufferBase == 0) {
+        return 0;
+    }
     return gop;
 }
 
-EFIAPI long long efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable) {
-    EFI_BOOT_SERVICES *bs = SystemTable->BootServices;
+EFIAPI long long efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *sys_table) {
+    if (!sys_table || !sys_table->BootServices) {
+        halt_forever();
+    }
 
-    EFI_GRAPHICS_OUTPUT_PROTOCOL *gop = init_gop(SystemTable);
+    EFI_BOOT_SERVICES *bs = sys_table->BootServices;
+    EFI_GRAPHICS_OUTPUT_PROTOCOL *gop = init_gop(sys_table);
     if (!gop) {
-        while(1) { __asm__ __volatile__("hlt"); }
+        halt_forever();
     }
 
-    unsigned long long v_buffer_addr = 0;
-    // 1920 * 1080 * 4 / 4096 = 2025 страниц
-    long long status = bs->AllocatePages(0, 4, 2025, &v_buffer_addr);
-    if (status != 0) {
-        while(1) { __asm__ __volatile__("hlt"); }
+    UINT32 res_x = gop->Mode->Info ? gop->Mode->Info->HorizontalResolution : TARGET_RES_X;
+    UINT32 res_y = gop->Mode->Info ? gop->Mode->Info->VerticalResolution : TARGET_RES_Y;
+    UINT32 stride = gop->Mode->Info ? gop->Mode->Info->PixelsPerScanLine : res_x;
+
+    UINTN vbuf_bytes = (UINTN)res_x * (UINTN)res_y * 4ULL;
+    UINTN vbuf_pages = (vbuf_bytes + EFI_PAGE_SIZE - 1ULL) / EFI_PAGE_SIZE;
+    unsigned long long vbuf_addr = 0;
+
+    if (bs->AllocatePages(EFI_ALLOCATE_ANY_PAGES, EFI_BOOT_SERVICES_DATA,
+                          vbuf_pages, &vbuf_addr) != 0 || vbuf_addr == 0) {
+        halt_forever();
     }
 
-    // Выделяем кучу ядра через UEFI (от 128 МБ вниз до 16 МБ)
+    /* Probe downward from the largest contiguous block UEFI can grant. */
     unsigned long long heap_addr = 0;
-    unsigned long heap_pages = 131072; // 128 МБ
-    while (heap_pages >= 4096) {
-        if (bs->AllocatePages(0, 2, heap_pages, &heap_addr) == 0 && heap_addr != 0) {
+    unsigned long heap_pages = HEAP_MAX_PAGES;
+    while (heap_pages >= HEAP_MIN_PAGES) {
+        if (bs->AllocatePages(EFI_ALLOCATE_ANY_PAGES, EFI_LOADER_DATA,
+                              heap_pages, &heap_addr) == 0 && heap_addr != 0) {
             break;
         }
-        heap_pages -= 4096;
+        heap_pages -= HEAP_STEP_PAGES;
     }
 
-    BootInfo info;
-    info.FrameBufferBase = (void*)gop->Mode->FrameBufferBase;
-    info.FrameBufferSize = gop->Mode->FrameBufferSize;
-    info.HorizontalResolution = gop->Mode->Info ? gop->Mode->Info->HorizontalResolution : 1920;
-    info.VerticalResolution = gop->Mode->Info ? gop->Mode->Info->VerticalResolution : 1080;
-    info.PixelsPerScanLine = (gop->Mode->Info) ? gop->Mode->Info->PixelsPerScanLine : 1920;
-    info.VirtualFrameBuffer = (void*)v_buffer_addr;
-    info.SystemTable = (void*)SystemTable;
+    BootInfo info = {
+        .FrameBufferBase = (void *)gop->Mode->FrameBufferBase,
+        .FrameBufferSize = gop->Mode->FrameBufferSize,
+        .HorizontalResolution = res_x,
+        .VerticalResolution = res_y,
+        .PixelsPerScanLine = stride,
+        .VirtualFrameBuffer = (void *)vbuf_addr,
+        .SystemTable = (void *)sys_table,
+    };
 
     UINTN map_size = 0;
     UINTN map_key = 0;
@@ -90,31 +131,35 @@ EFIAPI long long efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
     UINT32 desc_ver = 0;
 
     bs->GetMemoryMap(&map_size, 0, &map_key, &desc_size, &desc_ver);
-    map_size += 2048;
+    map_size += MMAP_SLACK_BYTES;
 
+    UINTN map_pages = (map_size + EFI_PAGE_SIZE - 1ULL) / EFI_PAGE_SIZE;
     unsigned long long map_buffer = 0;
-    bs->AllocatePages(0, 4, (map_size / 4096) + 1, &map_buffer);
-
-    status = bs->GetMemoryMap(&map_size, (void*)map_buffer, &map_key, &desc_size, &desc_ver);
-    if (status != 0) {
-        while(1) { __asm__ __volatile__("hlt"); }
+    if (bs->AllocatePages(EFI_ALLOCATE_ANY_PAGES, EFI_BOOT_SERVICES_DATA,
+                          map_pages, &map_buffer) != 0 || map_buffer == 0) {
+        halt_forever();
     }
 
-    status = bs->ExitBootServices(ImageHandle, map_key);
-    if (status != 0) {
-        bs->GetMemoryMap(&map_size, (void*)map_buffer, &map_key, &desc_size, &desc_ver);
-        bs->ExitBootServices(ImageHandle, map_key);
+    if (bs->GetMemoryMap(&map_size, (void *)map_buffer, &map_key, &desc_size, &desc_ver) != 0) {
+        halt_forever();
+    }
+
+    if (bs->ExitBootServices(image_handle, map_key) != 0) {
+        /* Firmware may update the memory map during GetMemoryMap; refresh key once. */
+        map_size = map_pages * EFI_PAGE_SIZE;
+        if (bs->GetMemoryMap(&map_size, (void *)map_buffer, &map_key, &desc_size, &desc_ver) != 0 ||
+            bs->ExitBootServices(image_handle, map_key) != 0) {
+            halt_forever();
+        }
     }
 
     if (heap_addr != 0) {
-        init_heap((void*)heap_addr, heap_pages * 4096UL);
+        init_heap((void *)heap_addr, heap_pages * (unsigned long)EFI_PAGE_SIZE);
     }
 
     kernel_entry_t start_kernel = (kernel_entry_t)kernel_main;
     start_kernel(&info);
 
-    while (1) {
-        __asm__ __volatile__("hlt");
-    }
+    halt_forever();
     return 0;
 }

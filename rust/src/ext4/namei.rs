@@ -4,7 +4,7 @@ use super::io::read_block;
 use super::types::Ext4Inode;
 use super::{EXT4_BLOCK_SIZE, EXT4_ROOT_INO, EXT4_S_IFDIR, EXT4_S_IFMT, Ext4Error};
 
-/// Делит путь на каталог и имя: `"/a/b.txt"` -> `("/a", "b.txt")`.
+/// Split path into parent dir and filename: `"/a/b.txt"` -> `("/a", "b.txt")`.
 pub fn ext4_split_path(full_path: &str) -> (&str, &str) {
     if full_path.is_empty() {
         return ("/", "");
@@ -28,7 +28,7 @@ pub fn load_dir(
     Ok((inode, block))
 }
 
-/// Итеративный поиск инода по пути (без рекурсии — исключает переполнение стека ядра).
+/// Iterative path-to-inode lookup (avoids kernel stack overflow).
 pub fn ext4_find_inode_by_path(path: &str) -> Option<u32> {
     if !path.starts_with('/') {
         return None;

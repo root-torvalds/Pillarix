@@ -14,9 +14,7 @@ LDFLAGS = -Wl,--subsystem,10 \
           -Wl,--dll \
           -s
 
-# ---------------------------------------------------------------------------
 # Kernel, Drivers & Rust Core
-# ---------------------------------------------------------------------------
 
 RUST_LIB  = rust/target/x86_64-unknown-uefi/release/libpillarix_rs.a
 RUST_SRCS = $(wildcard rust/src/*.rs) $(wildcard rust/src/*/*.rs) rust/Cargo.toml
@@ -109,9 +107,7 @@ run:
 		-d int,cpu_reset \
 		-D qemu.log
 
-# ---------------------------------------------------------------------------
 # Userland (Freestanding PLX & AetherDE)
-# ---------------------------------------------------------------------------
 
 APP  ?= app
 DEST ?= /$(APP)
@@ -202,9 +198,7 @@ clean:
 	rm -rf iso_root build
 	cargo clean --manifest-path rust/Cargo.toml
 
-# ---------------------------------------------------------------------------
 # Userland (musl C++17 & Qt 6)
-# ---------------------------------------------------------------------------
 
 MUSL_PREFIX   ?= /opt/pillarix-musl
 MUSL_CC        = $(MUSL_PREFIX)/bin/x86_64-linux-musl-gcc

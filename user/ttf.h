@@ -2,10 +2,7 @@
 #include <stdint.h>
 #include <stddef.h>
 
-/* =========================================================================
- * Pillarix Freestanding TrueType (.ttf) Parser & Anti-Aliased Rasterizer
- * Supports: head, maxp, hhea, hmtx, cmap (fmt 4 & 12), loca, glyf (simple+compound)
- * ========================================================================= */
+/* Freestanding TrueType (.ttf) parser & AA rasterizer (cmap fmt 4/12, glyf, hmtx) */
 
 #define TTF_MAX_POINTS   512
 #define TTF_MAX_CONTOURS 32

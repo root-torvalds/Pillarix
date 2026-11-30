@@ -26,11 +26,7 @@
             unsigned char alpha = font_bitmaps[pixel_index];
 
             if (alpha > 0) {
-                // Вычисляем итоговую прозрачность пикселя с учетом альфа-канала 'a'
-                // Деление на 255 нужно, чтобы значение не вылетело за рамки одного байта
                 unsigned int final_alpha = ((unsigned int)alpha * (unsigned int)a) / 255;
-
-                // Рисуем пиксель только в том случае, если итоговая прозрачность больше нуля
                 if (final_alpha > 0) {
                     drawPoint(glyph_x + col, glyph_y + row, r, g, b, (unsigned char)final_alpha);
                 }
@@ -42,7 +38,6 @@
 void printf(const void *buffer, unsigned int start_x, unsigned int start_y,
             unsigned char r, unsigned char g, unsigned char b, unsigned char a)
 {
-    // Защита от передачи пустого указателя
     if (buffer == (void*)0) return;
 
     const char *ptr = (const char *)buffer;

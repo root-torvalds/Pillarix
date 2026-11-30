@@ -2,7 +2,9 @@ use core::cell::UnsafeCell;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicBool, Ordering};
 
-/// Простой IRQ-безопасный спинлок для данных, принадлежащих Rust-части ядра.
+const RFLAGS_IF: u64 = 1 << 9;
+
+/// IRQ-safe spinlock that saves and restores the CPU interrupt flag across the critical section.
 pub struct IrqSpinlock<T> {
     locked: AtomicBool,
     data: UnsafeCell<T>,
@@ -24,6 +26,7 @@ impl<T> IrqSpinlock<T> {
         }
     }
 
+    #[inline]
     pub fn lock(&self) -> IrqSpinlockGuard<'_, T> {
         let rflags: u64;
         unsafe {
@@ -48,21 +51,25 @@ impl<T> IrqSpinlock<T> {
 
 impl<T> Deref for IrqSpinlockGuard<'_, T> {
     type Target = T;
+
+    #[inline]
     fn deref(&self) -> &T {
         unsafe { &*self.lock.data.get() }
     }
 }
 
 impl<T> DerefMut for IrqSpinlockGuard<'_, T> {
+    #[inline]
     fn deref_mut(&mut self) -> &mut T {
         unsafe { &mut *self.lock.data.get() }
     }
 }
 
 impl<T> Drop for IrqSpinlockGuard<'_, T> {
+    #[inline]
     fn drop(&mut self) {
         self.lock.locked.store(false, Ordering::Release);
-        if (self.rflags & (1 << 9)) != 0 {
+        if (self.rflags & RFLAGS_IF) != 0 {
             unsafe {
                 core::arch::asm!("sti", options(nomem, nostack));
             }

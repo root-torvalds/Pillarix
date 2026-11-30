@@ -174,7 +174,7 @@ struct px_sigaction {
     uint64_t sa_handler, sa_flags, sa_restorer, sa_mask;
 };
 
-/* ---- 1. File & Directory I/O ---- */
+/* File & Directory I/O */
 static inline int64_t px_read(int fd, void* buf, size_t n) { return _sc3(0, fd, buf, n); }
 static inline int64_t px_write(int fd, const void* buf, size_t n) { return _sc3(1, fd, buf, n); }
 static inline int     px_open(const char* path, int flags, int mode) { (void)mode; return (int)_sc2(2, path, flags); }
@@ -219,7 +219,7 @@ static inline int64_t px_getdents64(int fd, void* buf, size_t sz) { return _sc3(
 static inline int     px_umask(int mask) { return (int)_sc1(95, mask); }
 static inline void    px_sync(void) { (void)_sc0(162); }
 
-/* ---- 2. PTY / Terminal helpers ---- */
+/* PTY / Terminal helpers */
 static inline int px_posix_openpt(int flags) { return px_open("/dev/ptmx", flags, 0); }
 static inline int px_grantpt(int fd) { (void)fd; return 0; }
 static inline int px_unlockpt(int fd) { int u = 0; return px_ioctl(fd, TIOCSPTLCK, &u); }
@@ -240,7 +240,7 @@ static inline int px_tcsetattr(int fd, int act, const struct px_termios* t) {
     return px_ioctl(fd, req, (void*)t);
 }
 
-/* ---- 3. Memory ---- */
+/* Memory */
 static inline void*   px_mmap(void* addr, size_t len, int prot, int flags, int fd, int64_t off) {
     int64_t r = _sc6(9, addr, len, prot, flags, fd, off);
     return r < 0 ? MAP_FAILED : (void*)r;
@@ -255,7 +255,7 @@ static inline void*   px_sbrk(int64_t inc) {
     return (next == cur + (uint64_t)inc) ? (void*)cur : MAP_FAILED;
 }
 
-/* ---- 4. Processes, Signals & Time ---- */
+/* Processes, Signals & Time */
 static inline void    px_exit(int code) { _sc1(60, code); for (;;) {} }
 static inline void    px_exit_group(int code) { _sc1(231, code); for (;;) {} }
 static inline int     px_getpid(void) { return (int)_sc0(39); }
@@ -292,7 +292,7 @@ static inline int     px_sysinfo(struct px_sysinfo* si) { return (int)_sc1(99, s
 static inline int64_t px_getrandom(void* buf, size_t len, unsigned flags) { return _sc3(318, buf, len, flags); }
 static inline int     px_socketpair(int dom, int type, int proto, int sv[2]) { return (int)_sc4(53, dom, type, proto, sv); }
 
-/* ---- 5. memfd & AF_UNIX Sockets ---- */
+/* memfd & AF_UNIX Sockets */
 #define AF_UNIX       1
 #define SOCK_STREAM   1
 #define SOCK_NONBLOCK 04000

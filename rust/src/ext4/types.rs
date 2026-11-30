@@ -154,7 +154,7 @@ impl Ext4DirItem {
     }
 }
 
-/// Безопасное чтение `T` из среза байт без требований к выравниванию.
+/// Unaligned read of `T` from byte slice.
 pub fn read_unaligned_from_slice<T: Copy>(bytes: &[u8]) -> Option<T> {
     if bytes.len() < core::mem::size_of::<T>() {
         return None;
@@ -162,7 +162,7 @@ pub fn read_unaligned_from_slice<T: Copy>(bytes: &[u8]) -> Option<T> {
     Some(unsafe { core::ptr::read_unaligned(bytes.as_ptr() as *const T) })
 }
 
-/// Безопасная запись `T` в срез байт без требований к выравниванию.
+/// Unaligned write of `T` to byte slice.
 pub fn write_unaligned_to_slice<T: Copy>(bytes: &mut [u8], val: &T) -> bool {
     if bytes.len() < core::mem::size_of::<T>() {
         return false;

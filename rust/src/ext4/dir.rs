@@ -13,7 +13,7 @@ pub fn entry_len(name_len: usize) -> usize {
     (EXT4_DIRENT_HEADER + name_len + 3) & !3usize
 }
 
-/// Безопасное чтение полей записи каталога по смещению `offset` с проверкой границ.
+/// Bounds-checked directory entry read at `offset`.
 pub struct DirEntryView<'a> {
     pub offset: usize,
     pub inode: u32,
@@ -112,7 +112,7 @@ pub fn dir_add_entry(
     let tail_packed_len = entry_len(tail_name_len);
     let new_offset = last + tail_packed_len;
 
-    // Прежняя последняя запись отдаёт хвост блока новой
+    // Previous last entry yields the tail of the block to the new one
     dir_buf[last + 4..last + 6].copy_from_slice(&(tail_packed_len as u16).to_le_bytes());
 
     let rec_len = EXT4_BLOCK_SIZE - new_offset;

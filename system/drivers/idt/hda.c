@@ -1,6 +1,6 @@
 #include <stdint.h>
 #include "../../kernel/kernel/kernel.h"
-// Регистровые смещения Intel HDA MMIO
+// Intel HDA MMIO registers
 #define HDA_GCTL        0x08
 #define HDA_CORBLBASE   0x40
 #define HDA_CORBUBASE   0x44
@@ -12,15 +12,15 @@
 #define HDA_RIRBWP      0x58
 #define HDA_RIRBCTL     0x5C
 
-// Буферы для команд (CORB) и ответов (RIRB)
+// CORB/RIRB buffers
 static uint32_t corb_buffer[256] __attribute__((aligned(128)));
 static uint64_t rirb_buffer[256] __attribute__((aligned(128)));
 
-// Увеличенный размер буфера для стабильного звука (~1.5 секунды при 44100 Гц)
+// ~1.5s buffer at 44.1 kHz
 #define AUDIO_BUF_SAMPLES 65536
 static int16_t pcm_audio_buffer[AUDIO_BUF_SAMPLES] __attribute__((aligned(128)));
 
-// Структура элемента таблицы дескрипторов буфера (BDL Entry)
+// BDL entry
 struct hda_bdl_entry {
     uint32_t addr_low;
     uint32_t addr_high;
@@ -30,7 +30,7 @@ struct hda_bdl_entry {
 
 static struct hda_bdl_entry bdl_table[2] __attribute__((aligned(128)));
 
-// Функции доступа к конфигурационному пространству PCI через порты 0xCF8 и 0xCFC
+// PCI config space (0xCF8/0xCFC)
 static uint32_t pci_read32(uint8_t bus, uint8_t slot, uint8_t func, uint8_t offset) {
     uint32_t address = (1U << 31) | (bus << 16) | (slot << 11) | (func << 8) | (offset & 0xFC);
     outl(0xCF8, address);
@@ -43,7 +43,7 @@ static void pci_write32(uint8_t bus, uint8_t slot, uint8_t func, uint8_t offset,
     outl(0xCFC, value);
 }
 
-// Функция отправки верба (команды) аудиокодеку через CORB
+// Send codec verb via CORB
 uint32_t hda_send_verb(volatile uint32_t* hda_regs, uint8_t codec_addr, uint8_t node, uint32_t verb) {
     uint32_t cmd = ((uint32_t)codec_addr << 28) | ((uint32_t)node << 20) | verb;
 
@@ -56,7 +56,7 @@ uint32_t hda_send_verb(volatile uint32_t* hda_regs, uint8_t codec_addr, uint8_t 
     return 0;
 }
 
-// Функция инициализации очередей CORB и RIRB для связи с кодеком
+// Init CORB & RIRB queues
 void hda_init_corb_rirb(volatile uint32_t* hda_regs) {
     hda_regs[HDA_CORBCTL / 4] = 0;
     while (hda_regs[HDA_CORBCTL / 4] & 2) { __asm__ volatile("nop"); }
@@ -80,7 +80,7 @@ void hda_init_corb_rirb(volatile uint32_t* hda_regs) {
     hda_regs[HDA_RIRBCTL / 4] = 2;
 }
 
-// Функция отправки настроек кодеку для разблокировки звука
+// Configure codec widgets
 void hda_init_codec(volatile uint32_t* hda_regs) {
     uint8_t codec_addr = 0;
 
@@ -92,7 +92,7 @@ void hda_init_codec(volatile uint32_t* hda_regs) {
     hda_send_verb(hda_regs, codec_addr, 0x0B, 0x706);
 }
 
-// Функция генерации простого звукового сигнала (тона)
+// Generate test tone
 void hda_generate_tone(void) {
     for (int i = 0; i < AUDIO_BUF_SAMPLES; i++) {
         if ((i / 40) % 2 == 0) {
@@ -103,7 +103,7 @@ void hda_generate_tone(void) {
     }
 }
 
-// Функция инициализации и запуска воспроизведения звука
+// Start audio playback
 void hda_start_playback(volatile uint32_t* hda_regs) {
     hda_generate_tone();
 
@@ -131,7 +131,7 @@ void hda_start_playback(volatile uint32_t* hda_regs) {
     stream_regs[0] |= (1 << 1);
 }
 
-// Главная функция инициализации Intel High Definition Audio контроллера
+// HDA controller init
 void init_intel_hda(void) {
     for (uint16_t bus = 0; bus < 256; bus++) {
         for (uint8_t slot = 0; slot < 32; slot++) {

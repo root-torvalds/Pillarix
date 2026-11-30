@@ -82,7 +82,7 @@ static int  g_hist_cnt = 0;
 static struct { int tid; char cmd[64]; int active; } g_jobs[MSH_MAX_JOBS];
 static uint8_t g_io_buf[MSH_IO_BUF];
 
-/* Плоский массив без указателей — безопасно для PLX0 -fPIE */
+/* Flat array without pointers (safe for PLX0 -fPIE) */
 static const char g_builtins[][12] = {
     "help", "ver", "uname", "clear", "pwd", "cd", "ls", "cat", "echo",
     "touch", "mkdir", "rmdir", "rm", "cp", "mv", "head", "tail", "wc",
@@ -701,7 +701,7 @@ static void run_autostart(void) {
             start = i + 1;
         }
     }
-    /* Если автозагрузка подняла DE (/de &), ждём его завершения, чтобы не красть ввод у mterm */
+    /* If autorun started /de, wait for it so we don't steal input from mterm */
     for (int j = 0; j < MSH_MAX_JOBS; j++) {
         if (g_jobs[j].active && (m_strcmp(g_jobs[j].cmd, "/de") == 0 || m_strcmp(g_jobs[j].cmd, "de") == 0)) {
             sys_wait(g_jobs[j].tid);
