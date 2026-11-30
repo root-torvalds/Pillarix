@@ -373,24 +373,24 @@ static bool handle_key(int32_t sc) {
     }
 
     FmPane* p = active_pane();
-    if (sc == 0x0E) { /* Backspace -> Up */
+    if (sc == 0x0E) { /* Backspace -> Вверх */
         fm_pane_up(p);
         refresh_active();
         return true;
     }
-    if (sc == 0x1C && p->selected >= 0) { /* Enter -> Open */
+    if (sc == 0x1C && p->selected >= 0) { /* Enter -> Открыть */
         fm_open_selected(&g_fm, p, p->selected);
         return true;
     }
-    if (sc == 0x53 && p->selected >= 0) { /* Delete */
+    if (sc == 0x53 && p->selected >= 0) { /* Удаление */
         open_delete_prompt(p);
         return true;
     }
-    if (sc == 0x48 && p->filtered_count > 0) { /* Up */
+    if (sc == 0x48 && p->filtered_count > 0) { /* Вверх */
         p->selected = (p->selected > 0) ? (p->selected - 1) : 0;
         return true;
     }
-    if (sc == 0x50 && p->filtered_count > 0) { /* Down */
+    if (sc == 0x50 && p->filtered_count > 0) { /* Вниз */
         p->selected = (p->selected + 1 < p->filtered_count) ? (p->selected + 1) : (p->filtered_count - 1);
         return true;
     }

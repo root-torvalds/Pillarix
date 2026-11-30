@@ -994,7 +994,7 @@ bool de_wm_poll_sockets(DeWindowManager* wm, const DeTheme* theme, int* out_req_
             hdr.__pad2 = 0;
 
             int64_t r = px_recvmsg(fd, &hdr, PX_MSG_DONTWAIT);
-            if (r == -11) break; /* EAGAIN */
+            if (r == -11) break; /* EAGAIN: нет данных */
             if (r <= 0) {
                 for (int wi = 0; wi < DE_MAX_WINDOWS; wi++) {
                     DeWindow* w = &wm->pool[wi];

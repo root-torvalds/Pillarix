@@ -231,7 +231,7 @@ protected:
 
         m_scrollOffset = 0;
 
-        // If a foreground child process is running, forward keys to its stdin capture
+        // Если запущен активный дочерний процесс, перенаправляем клавиши в его stdin
         if (m_fgTid >= 0) {
             QByteArray out;
             if ((mods & Qt::ControlModifier) && key == Qt::Key_C) {
@@ -264,7 +264,7 @@ protected:
             return;
         }
 
-        // Built-in instant Qt6 line editor for msh
+        // Встроенный построчный редактор Qt6 для msh
         if ((mods & Qt::ControlModifier) && (mods & Qt::ShiftModifier) && key == Qt::Key_V) {
             if (auto* cb = QGuiApplication::clipboard()) {
                 QByteArray utf8 = cb->text().toUtf8();
@@ -803,7 +803,7 @@ private:
             return;
         }
 
-        // External program execution
+        // Запуск внешней программы
         bool bg = (!args.empty() && args.back() == "&");
         if (bg) args.pop_back();
         if (args.empty()) return;

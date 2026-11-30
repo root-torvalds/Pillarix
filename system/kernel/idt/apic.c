@@ -55,8 +55,8 @@ void disable_pic(void) {
 
 void init_lapic_timer(uint32_t initial_count) {
     volatile uint32_t* lapic = (volatile uint32_t*)get_lapic_base();
-    lapic[0x3E0 / 4] = 0x3;               // Divide by 16
-    lapic[0x320 / 4] = (1 << 17) | 32;    // Periodic mode, vector 32
+    lapic[0x3E0 / 4] = 0x3;               // Делитель на 16
+    lapic[0x320 / 4] = (1 << 17) | 32;    // Периодический режим, вектор 32
     lapic[0x380 / 4] = initial_count;
 }
 
@@ -103,12 +103,12 @@ void lapic_send_ipi(uint8_t apic_id, uint32_t icr_low) {
 }
 
 void lapic_send_init(uint8_t apic_id) {
-    // Delivery mode = INIT (0b101 << 8 = 0x500), Level = Assert (1 << 14 = 0x4000)
+    // Режим доставки INIT (0b101 << 8 = 0x500), Level = Assert (1 << 14 = 0x4000)
     lapic_send_ipi(apic_id, 0x00004500);
 }
 
 void lapic_send_sipi(uint8_t apic_id, uint8_t vector) {
-    // Delivery mode = StartUp (0b110 << 8 = 0x600), vector = physical page (0x08 -> 0x8000)
+    // Режим доставки StartUp (0b110 << 8 = 0x600), вектор = физ. страница (0x08 -> 0x8000)
     lapic_send_ipi(apic_id, 0x00004600 | vector);
 }
 

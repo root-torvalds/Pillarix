@@ -55,7 +55,7 @@ int main(int argc, char* argv[]) {
     mainLayout->setContentsMargins(14, 14, 14, 14);
     mainLayout->setSpacing(10);
 
-    auto* header = new QLabel("Pillarix Shell · Панель управления и лаунчер Qt 6", root);
+    auto* header = new QLabel("Pillarix Shell - Панель управления и лаунчер Qt 6", root);
     header->setStyleSheet("font-size: 16px; font-weight: bold; color: #89b4fa;");
     mainLayout->addWidget(header);
 

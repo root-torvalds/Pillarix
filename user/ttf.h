@@ -2,7 +2,7 @@
 #include <stdint.h>
 #include <stddef.h>
 
-/* Freestanding TrueType (.ttf) parser & AA rasterizer (cmap fmt 4/12, glyf, hmtx) */
+/* Автономный парсер TrueType (.ttf) и сглаженный растеризатор (cmap fmt 4/12, glyf, hmtx) */
 
 #define TTF_MAX_POINTS   512
 #define TTF_MAX_CONTOURS 32

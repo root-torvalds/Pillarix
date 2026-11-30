@@ -8,6 +8,16 @@ pub(in crate::posix) fn vm_overlaps(a_start: u64, a_len: u64, b_start: u64, b_le
     a_start < b_end && b_start < a_end
 }
 
+fn vm_insert_region(t: &mut TaskPosix, start: u64, len: u64) -> bool {
+    for r in t.vm_regions.as_mut_slice().iter_mut() {
+        if !r.used {
+            *r = VmRegion { used: true, start, len };
+            return true;
+        }
+    }
+    t.vm_regions.push(VmRegion { used: true, start, len })
+}
+
 pub(in crate::posix) fn vm_alloc_region(t: &mut TaskPosix, hint: u64, len: u64, fixed: bool) -> Result<u64, i64> {
     let mut hstart = 0u64;
     let mut hend = 0u64;
@@ -25,36 +35,36 @@ pub(in crate::posix) fn vm_alloc_region(t: &mut TaskPosix, hint: u64, len: u64, 
             return Err(-EINVAL);
         }
         let end = hint + len;
-        for i in 0..MAX_VM_REGIONS {
-            if !t.vm_regions[i].used { continue; }
-            let r = t.vm_regions[i];
-            if !vm_overlaps(r.start, r.len, hint, len) { continue; }
+        let n = t.vm_regions.len();
+        for i in 0..n {
+            let r = t.vm_regions.as_slice()[i];
+            if !r.used || !vm_overlaps(r.start, r.len, hint, len) {
+                continue;
+            }
             let r_end = r.start + r.len;
             if r.start >= hint && r_end <= end {
-                t.vm_regions[i].used = false;
-            } else if r.start < hint && r_end > end {
-                t.vm_regions[i].len = hint - r.start;
-                for j in 0..MAX_VM_REGIONS {
-                    if !t.vm_regions[j].used {
-                        t.vm_regions[j] = VmRegion { used: true, start: end, len: r_end - end };
-                        break;
-                    }
+                if let Some(slot) = t.vm_regions.get_mut(i) {
+                    slot.used = false;
                 }
+            } else if r.start < hint && r_end > end {
+                if let Some(slot) = t.vm_regions.get_mut(i) {
+                    slot.len = hint - r.start;
+                }
+                let _ = vm_insert_region(t, end, r_end - end);
             } else if r.start < hint {
-                t.vm_regions[i].len = hint - r.start;
-            } else {
-                t.vm_regions[i].start = end;
-                t.vm_regions[i].len = r_end - end;
+                if let Some(slot) = t.vm_regions.get_mut(i) {
+                    slot.len = hint - r.start;
+                }
+            } else if let Some(slot) = t.vm_regions.get_mut(i) {
+                slot.start = end;
+                slot.len = r_end - end;
             }
         }
-        for i in 0..MAX_VM_REGIONS {
-            if !t.vm_regions[i].used {
-                t.vm_regions[i] = VmRegion { used: true, start: hint, len };
-                unsafe { core::ptr::write_bytes(hint as *mut u8, 0, len as usize); }
-                return Ok(hint);
-            }
+        if !vm_insert_region(t, hint, len) {
+            return Err(-ENOMEM);
         }
-        return Err(-ENOMEM);
+        unsafe { core::ptr::write_bytes(hint as *mut u8, 0, len as usize); }
+        return Ok(hint);
     }
 
     let mut cand = floor;
@@ -63,23 +73,19 @@ pub(in crate::posix) fn vm_alloc_region(t: &mut TaskPosix, hint: u64, len: u64, 
             return Err(-ENOMEM);
         }
         let mut conflict_end = 0u64;
-        for i in 0..MAX_VM_REGIONS {
-            if !t.vm_regions[i].used { continue; }
-            let r = t.vm_regions[i];
+        for &r in t.vm_regions.as_slice().iter() {
+            if !r.used { continue; }
             if vm_overlaps(cand, len, r.start, r.len) {
                 let re = r.start + r.len;
                 if re > conflict_end { conflict_end = re; }
             }
         }
         if conflict_end == 0 {
-            for i in 0..MAX_VM_REGIONS {
-                if !t.vm_regions[i].used {
-                    t.vm_regions[i] = VmRegion { used: true, start: cand, len };
-                    unsafe { core::ptr::write_bytes(cand as *mut u8, 0, len as usize); }
-                    return Ok(cand);
-                }
+            if !vm_insert_region(t, cand, len) {
+                return Err(-ENOMEM);
             }
-            return Err(-ENOMEM);
+            unsafe { core::ptr::write_bytes(cand as *mut u8, 0, len as usize); }
+            return Ok(cand);
         }
         cand = (conflict_end + 4095) & !4095;
     }
@@ -91,26 +97,29 @@ pub(in crate::posix) fn vm_free_region(t: &mut TaskPosix, addr: u64, len: u64) -
     }
     let aligned_len = (len + 4095) & !4095;
     let end = addr.saturating_add(aligned_len);
-    for i in 0..MAX_VM_REGIONS {
-        if !t.vm_regions[i].used { continue; }
-        let r = t.vm_regions[i];
-        if !vm_overlaps(r.start, r.len, addr, aligned_len) { continue; }
+    let n = t.vm_regions.len();
+    for i in 0..n {
+        let r = t.vm_regions.as_slice()[i];
+        if !r.used || !vm_overlaps(r.start, r.len, addr, aligned_len) {
+            continue;
+        }
         let r_end = r.start + r.len;
         if r.start >= addr && r_end <= end {
-            t.vm_regions[i].used = false;
-        } else if r.start < addr && r_end > end {
-            t.vm_regions[i].len = addr - r.start;
-            for j in 0..MAX_VM_REGIONS {
-                if !t.vm_regions[j].used {
-                    t.vm_regions[j] = VmRegion { used: true, start: end, len: r_end - end };
-                    break;
-                }
+            if let Some(slot) = t.vm_regions.get_mut(i) {
+                slot.used = false;
             }
+        } else if r.start < addr && r_end > end {
+            if let Some(slot) = t.vm_regions.get_mut(i) {
+                slot.len = addr - r.start;
+            }
+            let _ = vm_insert_region(t, end, r_end - end);
         } else if r.start < addr {
-            t.vm_regions[i].len = addr - r.start;
-        } else {
-            t.vm_regions[i].start = end;
-            t.vm_regions[i].len = r_end - end;
+            if let Some(slot) = t.vm_regions.get_mut(i) {
+                slot.len = addr - r.start;
+            }
+        } else if let Some(slot) = t.vm_regions.get_mut(i) {
+            slot.start = end;
+            slot.len = r_end - end;
         }
     }
     0
@@ -148,9 +157,8 @@ pub(in crate::posix) fn vm_remap_region(
     let grow_end = grow_start.saturating_add(grow_len);
     if grow_end <= hend {
         let mut conflict = false;
-        for i in 0..MAX_VM_REGIONS {
-            if !t.vm_regions[i].used { continue; }
-            let r = t.vm_regions[i];
+        for &r in t.vm_regions.as_slice().iter() {
+            if !r.used { continue; }
             if vm_overlaps(grow_start, grow_len, r.start, r.len) {
                 conflict = true;
                 break;
@@ -158,21 +166,15 @@ pub(in crate::posix) fn vm_remap_region(
         }
         if !conflict {
             let mut extended = false;
-            for i in 0..MAX_VM_REGIONS {
-                if t.vm_regions[i].used && t.vm_regions[i].start + t.vm_regions[i].len == grow_start {
-                    t.vm_regions[i].len += grow_len;
+            for r in t.vm_regions.as_mut_slice().iter_mut() {
+                if r.used && r.start + r.len == grow_start {
+                    r.len += grow_len;
                     extended = true;
                     break;
                 }
             }
             if !extended {
-                for i in 0..MAX_VM_REGIONS {
-                    if !t.vm_regions[i].used {
-                        t.vm_regions[i] = VmRegion { used: true, start: grow_start, len: grow_len };
-                        extended = true;
-                        break;
-                    }
-                }
+                extended = vm_insert_region(t, grow_start, grow_len);
             }
             if extended {
                 unsafe { core::ptr::write_bytes(grow_start as *mut u8, 0, grow_len as usize); }

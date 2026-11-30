@@ -32,7 +32,7 @@ typedef struct {
 
     /* EEVDF / Interactive Boost поля */
     uint64_t vruntime;
-    uint64_t weight;         /* 2048 = Interactive, 1024 = Normal, 512 = Batch */
+    uint64_t weight;         /* 2048 = интерактивный, 1024 = обычный, 512 = фоновый */
     uint32_t slice_left;     /* Оставшийся квант времени (в тиках) */
     uint32_t base_slice;     /* Базовый квант для приоритета */
     uint32_t boost_ticks;    /* Временный буст интерактивности */
@@ -822,7 +822,7 @@ int sched_fork_user_process(void) {
     *(--sp) = USER_CS;
     *(--sp) = p_rip;
 
-    *(--sp) = 0;        /* rax = 0 in child process! */
+    *(--sp) = 0;        /* rax = 0 в дочернем процессе */
     *(--sp) = p_rbx;
     *(--sp) = p_rip;
     *(--sp) = p_rdx;

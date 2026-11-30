@@ -80,7 +80,7 @@ void init_smp(void) {
         tdata->cpu_id = (uint32_t)cpu;
         __asm__ volatile("mfence" ::: "memory");
 
-        // 1. INIT IPI
+        // 1. Отправка INIT IPI
         lapic_send_init(apic_id);
         smp_delay(1000000);
 

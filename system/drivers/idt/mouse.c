@@ -13,7 +13,7 @@ volatile int mouse_left_clicks = 0;
 static spinlock_t mouse_lock = SPINLOCK_INIT;
 
 typedef struct __attribute__((packed)) {
-    uint32_t type;    /* 1=DOWN, 2=UP, 3=MOVE, 5=WHEEL */
+    uint32_t type;    /* 1=нажатие, 2=отпускание, 3=движение, 5=колесо */
     uint32_t buttons;
     int32_t  x;
     int32_t  y;
@@ -38,7 +38,7 @@ static void mouse_push_ev_locked(uint32_t type, uint32_t btns, int32_t x, int32_
     }
     int next = (mouse_ev_head + 1) % MOUSE_EV_CAP;
     if (next == mouse_ev_tail) {
-        /* Drop oldest MOVE if full, or oldest event */
+        /* Если очередь полна, выбрасываем самое старое MOVE или самое старое событие */
         mouse_ev_tail = (mouse_ev_tail + 1) % MOUSE_EV_CAP;
     }
     mouse_ev_ring[mouse_ev_head].type = type;

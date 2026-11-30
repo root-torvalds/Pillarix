@@ -2,7 +2,7 @@
 #include <stdint.h>
 #include <stddef.h>
 
-/* Pillarix User-Space POSIX ABI (x86-64 syscall -> Ring 0 posix.rs) */
+/* Пользовательский POSIX ABI для Pillarix (x86-64 syscall -> Ring 0 posix.rs) */
 
 static int px_errno = 0;
 
@@ -35,7 +35,7 @@ static inline int64_t _syscall6(uint64_t n, uint64_t a1, uint64_t a2, uint64_t a
 #define _sc5(n,a,b,c,d,e)         _syscall6((n),(uint64_t)(a),(uint64_t)(b),(uint64_t)(c),(uint64_t)(d),(uint64_t)(e),0)
 #define _sc6(n,a,b,c,d,e,f)       _syscall6((n),(uint64_t)(a),(uint64_t)(b),(uint64_t)(c),(uint64_t)(d),(uint64_t)(e),(uint64_t)(f))
 
-/* Open flags */
+/* Флаги open */
 #define O_RDONLY    0
 #define O_WRONLY    1
 #define O_RDWR      2
@@ -50,7 +50,7 @@ static inline int64_t _syscall6(uint64_t n, uint64_t a1, uint64_t a2, uint64_t a
 #define AT_FDCWD    (-100)
 #define AT_REMOVEDIR 0x200
 
-/* Seek */
+/* Позиционирование (lseek) */
 #define SEEK_SET 0
 #define SEEK_CUR 1
 #define SEEK_END 2
@@ -64,7 +64,7 @@ static inline int64_t _syscall6(uint64_t n, uint64_t a1, uint64_t a2, uint64_t a
 #define F_DUPFD_CLOEXEC 1030
 #define FD_CLOEXEC      1
 
-/* ioctl / termios */
+/* ioctl и termios */
 #define TCGETS      0x5401
 #define TCSETS      0x5402
 #define TCSETSW     0x5403
@@ -92,7 +92,7 @@ static inline int64_t _syscall6(uint64_t n, uint64_t a1, uint64_t a2, uint64_t a
 #define POLLHUP  0x0010
 #define POLLNVAL 0x0020
 
-/* mmap */
+/* Отображение памяти (mmap) */
 #define PROT_READ   0x1
 #define PROT_WRITE  0x2
 #define PROT_EXEC   0x4
@@ -101,7 +101,7 @@ static inline int64_t _syscall6(uint64_t n, uint64_t a1, uint64_t a2, uint64_t a
 #define MAP_ANONYMOUS 0x20
 #define MAP_FAILED  ((void*)(-1))
 
-/* signals */
+/* Сигналы */
 #define SIGHUP  1
 #define SIGINT  2
 #define SIGQUIT 3
@@ -113,7 +113,7 @@ static inline int64_t _syscall6(uint64_t n, uint64_t a1, uint64_t a2, uint64_t a
 #define SIGSTOP 19
 #define SIGTSTP 20
 
-/* clock */
+/* Часы */
 #define CLOCK_REALTIME  0
 #define CLOCK_MONOTONIC 1
 
@@ -174,7 +174,7 @@ struct px_sigaction {
     uint64_t sa_handler, sa_flags, sa_restorer, sa_mask;
 };
 
-/* File & Directory I/O */
+/* Ввод-вывод файлов и каталогов */
 static inline int64_t px_read(int fd, void* buf, size_t n) { return _sc3(0, fd, buf, n); }
 static inline int64_t px_write(int fd, const void* buf, size_t n) { return _sc3(1, fd, buf, n); }
 static inline int     px_open(const char* path, int flags, int mode) { (void)mode; return (int)_sc2(2, path, flags); }
@@ -219,7 +219,7 @@ static inline int64_t px_getdents64(int fd, void* buf, size_t sz) { return _sc3(
 static inline int     px_umask(int mask) { return (int)_sc1(95, mask); }
 static inline void    px_sync(void) { (void)_sc0(162); }
 
-/* PTY / Terminal helpers */
+/* Вспомогательные функции PTY и терминала */
 static inline int px_posix_openpt(int flags) { return px_open("/dev/ptmx", flags, 0); }
 static inline int px_grantpt(int fd) { (void)fd; return 0; }
 static inline int px_unlockpt(int fd) { int u = 0; return px_ioctl(fd, TIOCSPTLCK, &u); }
@@ -240,7 +240,7 @@ static inline int px_tcsetattr(int fd, int act, const struct px_termios* t) {
     return px_ioctl(fd, req, (void*)t);
 }
 
-/* Memory */
+/* Память */
 static inline void*   px_mmap(void* addr, size_t len, int prot, int flags, int fd, int64_t off) {
     int64_t r = _sc6(9, addr, len, prot, flags, fd, off);
     return r < 0 ? MAP_FAILED : (void*)r;
@@ -255,7 +255,7 @@ static inline void*   px_sbrk(int64_t inc) {
     return (next == cur + (uint64_t)inc) ? (void*)cur : MAP_FAILED;
 }
 
-/* Processes, Signals & Time */
+/* Процессы, сигналы и время */
 static inline void    px_exit(int code) { _sc1(60, code); for (;;) {} }
 static inline void    px_exit_group(int code) { _sc1(231, code); for (;;) {} }
 static inline int     px_getpid(void) { return (int)_sc0(39); }
@@ -292,7 +292,7 @@ static inline int     px_sysinfo(struct px_sysinfo* si) { return (int)_sc1(99, s
 static inline int64_t px_getrandom(void* buf, size_t len, unsigned flags) { return _sc3(318, buf, len, flags); }
 static inline int     px_socketpair(int dom, int type, int proto, int sv[2]) { return (int)_sc4(53, dom, type, proto, sv); }
 
-/* memfd & AF_UNIX Sockets */
+/* memfd и сокеты AF_UNIX */
 #define AF_UNIX       1
 #define SOCK_STREAM   1
 #define SOCK_NONBLOCK 04000

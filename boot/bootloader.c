@@ -10,7 +10,7 @@
 
 #define TARGET_RES_X           1920U
 #define TARGET_RES_Y           1080U
-#define HEAP_MAX_PAGES         131072UL /* 512 MiB */
+#define HEAP_MAX_PAGES         131072UL /* 512 МиБ */
 #define HEAP_MIN_PAGES         4096UL
 #define HEAP_STEP_PAGES        4096UL
 #define MMAP_SLACK_BYTES       2048U
@@ -104,7 +104,7 @@ EFIAPI long long efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *sys_table) 
         halt_forever();
     }
 
-    /* Probe downward from the largest contiguous block UEFI can grant. */
+    /* Ищем сверху вниз наибольший непрерывный блок памяти, который может выдать UEFI. */
     unsigned long long heap_addr = 0;
     unsigned long heap_pages = HEAP_MAX_PAGES;
     while (heap_pages >= HEAP_MIN_PAGES) {
@@ -145,7 +145,7 @@ EFIAPI long long efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *sys_table) 
     }
 
     if (bs->ExitBootServices(image_handle, map_key) != 0) {
-        /* Firmware may update the memory map during GetMemoryMap; refresh key once. */
+        /* Прошивка может обновить карту памяти во время GetMemoryMap; обновляем ключ один раз. */
         map_size = map_pages * EFI_PAGE_SIZE;
         if (bs->GetMemoryMap(&map_size, (void *)map_buffer, &map_key, &desc_size, &desc_ver) != 0 ||
             bs->ExitBootServices(image_handle, map_key) != 0) {

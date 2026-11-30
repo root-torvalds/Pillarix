@@ -10,7 +10,7 @@
 #define VT_ROWS 22
 #define VT_COLS 80
 
-static int     term_mode = 0; /* 0 = shell, 1 = edit, 2 = child PTY */
+static int     term_mode = 0; /* 0 = оболочка, 1 = редактор, 2 = дочерний PTY */
 static char    term_lines[TERM_MAX_LINES][TERM_LINE_LEN];
 static uint32_t term_colors[TERM_MAX_LINES];
 static int     term_count = 0;
@@ -35,7 +35,7 @@ static int     edit_scroll = 0;
 static int     edit_lshift = 0;
 static int     edit_rshift = 0;
 
-/* VT100 / PTY state for running child processes */
+/* Состояние VT100 / PTY для запущенных дочерних процессов */
 static int      child_tid = -1;
 static char     vt_chars[VT_ROWS][VT_COLS];
 static uint32_t vt_fg[VT_ROWS][VT_COLS];
@@ -180,7 +180,7 @@ static int spawn_core(const char* p1, const char* p2, const char* p3, const char
     return tid;
 }
 
-/* VT100 / ANSI Terminal Emulator for Child Processes */
+/* Эмулятор терминала VT100 / ANSI для дочерних процессов */
 
 static uint32_t vt_ansi_color(int idx, int bright) {
     if (!bright) {
@@ -505,7 +505,7 @@ static void finish_fg_child(void) {
     term_mode = 0;
 }
 
-/* Built-in Editor & Shell */
+/* Встроенный редактор и оболочка */
 
 static void edit_get_lc(int pos, int* out_line, int* out_col) {
     int line = 0, col = 0;

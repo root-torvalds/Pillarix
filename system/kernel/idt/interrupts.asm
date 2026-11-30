@@ -111,9 +111,9 @@ timer_handler_asm:
     push r14
     push r15
 
-    mov rcx, rsp                ; ms_abi arg1 = current rsp
+    mov rcx, rsp                ; ms_abi arg1 = текущий rsp
     sub rsp, 32                 ; shadow space (стек уже выровнен по 16)
-    call timer_handler_c        ; rax = new_rsp
+    call timer_handler_c        ; rax = новый rsp
     mov rsp, rax                ; переключаемся на стек выбранной задачи
 
     pop r15
@@ -285,7 +285,7 @@ syscall_handler_asm:
     iretq
 
 .exit:
-    mov rcx, rdi                ; exit code -> arg1
+    mov rcx, rdi                ; код выхода -> arg1
     sub rsp, 32
     and rsp, ~0xF
     call sched_exit_current
@@ -361,7 +361,7 @@ exception_common:
     push r11
     mov rbp, rsp
     mov rcx, [rbp + 80]     ; вектор
-    mov rdx, [rbp + 88]     ; err_code
+    mov rdx, [rbp + 88]     ; код ошибки
     mov r8,  [rbp + 96]     ; rip
     mov r9,  cr2            ; cr2
     sub rsp, 32
@@ -479,11 +479,11 @@ ap_lm64:
 
 align 8
 ap_gdt:
-    dq 0x0000000000000000       ; 0x00: null
-    dq 0x00CF9A000000FFFF       ; 0x08: 32-bit code
-    dq 0x00CF92000000FFFF       ; 0x10: 32-bit data
-    dq 0x00AF9A000000FFFF       ; 0x18: 64-bit code
-    dq 0x00CF92000000FFFF       ; 0x20: 64-bit data
+    dq 0x0000000000000000       ; 0x00: нулевой дескриптор
+    dq 0x00CF9A000000FFFF       ; 0x08: 32-битный код
+    dq 0x00CF92000000FFFF       ; 0x10: 32-битные данные
+    dq 0x00AF9A000000FFFF       ; 0x18: 64-битный код
+    dq 0x00CF92000000FFFF       ; 0x20: 64-битные данные
 ap_gdt_end:
 
 ap_gdt_ptr:

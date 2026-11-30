@@ -47,7 +47,7 @@ pub fn write_inode(ino: u32, inode: &Ext4Inode) -> bool {
     write_block(inode_block(ino), &block)
 }
 
-/// Read extent header and up to 4 leaf extents from `i_block`.
+/// Читает заголовок экстентов и до 4 листовых экстентов из `i_block`.
 pub fn parse_extents(inode: &Ext4Inode) -> Option<(Ext4ExtentHeader, [Ext4Extent; 4], usize)> {
     let hdr = read_unaligned_from_slice::<Ext4ExtentHeader>(&inode.i_block)?;
     if hdr.eh_magic != EXT4_EXT_MAGIC || hdr.eh_entries == 0 {

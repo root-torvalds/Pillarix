@@ -4,7 +4,7 @@ use crate::syscall::sys_write;
 use super::constants::*;
 use super::types::*;
 use super::uaccess::*;
-use super::ipc::wake_poll_waiters_locked;
+use super::arena::{EXT4_IO, next_random_u64, set_poll_waiter, wake_poll_waiters};
 use super::net::{unix_sock_recv_bytes, unix_sock_send_bytes};
 use super::{current_tid, ensure_task_init};
 
@@ -100,14 +100,17 @@ pub(in crate::posix) fn path_str(buf: &[u8; MAX_PATH], len: usize) -> &str {
 
 pub(in crate::posix) fn resolve_at(dirfd: i64, raw_path: &str, out: &mut [u8; MAX_PATH]) -> Result<usize, i64> {
     let tid = current_tid();
-    let mut tbl = POSIX_LOCK.lock();
-    ensure_task_init(&mut tbl.tasks[tid], tid);
+    let Some(tlock) = TASKS.get_or_alloc(tid) else { return Err(-ENOMEM); };
+    let mut t = tlock.lock();
+    ensure_task_init(&mut t, tid);
     if raw_path.starts_with('/') || dirfd == AT_FDCWD {
-        let cwd = tbl.tasks[tid].cwd;
-        let clen = tbl.tasks[tid].cwd_len;
+        let cwd = t.cwd;
+        let clen = t.cwd_len;
         Ok(resolve_path_buf(&cwd[..clen], raw_path, out))
-    } else if dirfd >= 0 && (dirfd as usize) < MAX_FDS {
-        let dfd = tbl.tasks[tid].fds[dirfd as usize];
+    } else if dirfd >= 0 {
+        let Some(dfd) = t.fd_get(dirfd as usize) else {
+            return Err(-EBADF);
+        };
         if dfd.kind != FdKind::Dir {
             return Err(-ENOTDIR);
         }
@@ -134,8 +137,9 @@ pub(in crate::posix) fn fill_stat_for_path(path: &str, st: &mut LinuxStat) -> i6
     let size = if is_dir {
         4096i64
     } else {
-        let mut tbl = POSIX_LOCK.lock();
-        let n = ext4::ext4_read_file_to_buffer(path, &mut tbl.io_buf);
+        let mut io = EXT4_IO.lock();
+        let Some(buf) = io.ensure_buf(FILE_IO_BUF) else { return -ENOMEM; };
+        let n = ext4::ext4_read_file_to_buffer(path, buf);
         if n < 0 { 0 } else { n as i64 }
     };
 
@@ -163,108 +167,202 @@ pub(in crate::posix) fn fill_stat_for_path(path: &str, st: &mut LinuxStat) -> i6
 }
 
 pub(in crate::posix) fn alloc_fd_in_task(t: &mut TaskPosix, min_fd: usize) -> Option<usize> {
-    for fd in min_fd..MAX_FDS {
-        if t.fds[fd].kind == FdKind::Empty {
-            return Some(fd);
-        }
+    let limit = (t.rlimit_nofile[0] as usize).min(t.rlimit_nofile[1] as usize).max(INITIAL_FDS);
+    if min_fd >= limit {
+        return None;
     }
-    None
-}
-
-pub(in crate::posix) fn retain_fd_entry_locked(tbl: &mut PosixTable, ent: &FdEntry) {
-    if ent.kind == FdKind::PipeRead && ent.aux_id < MAX_PIPES {
-        tbl.pipes[ent.aux_id].readers += 1;
-    } else if ent.kind == FdKind::PipeWrite && ent.aux_id < MAX_PIPES {
-        tbl.pipes[ent.aux_id].writers += 1;
-    } else if ent.kind == FdKind::EventFd && ent.aux_id < MAX_EVENTFDS {
-        tbl.eventfds[ent.aux_id].refs += 1;
-    } else if ent.kind == FdKind::MemFd && ent.aux_id < MAX_MEMFDS {
-        tbl.memfds[ent.aux_id].refs += 1;
-    } else if ent.kind == FdKind::UnixSock && ent.aux_id < MAX_UNIX_SOCKS {
-        tbl.socks[ent.aux_id].refs += 1;
-    }
-}
-
-pub(in crate::posix) fn release_fd_entry_locked(tbl: &mut PosixTable, ent: FdEntry) {
-    if ent.kind == FdKind::PipeRead && ent.aux_id < MAX_PIPES {
-        let p = &mut tbl.pipes[ent.aux_id];
-        if p.readers > 0 {
-            p.readers -= 1;
-        }
-        if p.readers == 0 && p.writers == 0 {
-            p.used = false;
-        }
-        wake_poll_waiters_locked(tbl);
-    } else if ent.kind == FdKind::PipeWrite && ent.aux_id < MAX_PIPES {
-        let p = &mut tbl.pipes[ent.aux_id];
-        if p.writers > 0 {
-            p.writers -= 1;
-        }
-        if p.readers == 0 && p.writers == 0 {
-            p.used = false;
-        }
-        wake_poll_waiters_locked(tbl);
-    } else if ent.kind == FdKind::EventFd && ent.aux_id < MAX_EVENTFDS {
-        let e = &mut tbl.eventfds[ent.aux_id];
-        if e.refs > 0 { e.refs -= 1; }
-        if e.refs == 0 { e.used = false; }
-    } else if ent.kind == FdKind::PtyMaster && ent.aux_id < MAX_PTYS {
-        tbl.ptys[ent.aux_id].used = false;
-    } else if ent.kind == FdKind::MemFd && ent.aux_id < MAX_MEMFDS {
-        let m = &mut tbl.memfds[ent.aux_id];
-        if m.refs > 0 { m.refs -= 1; }
-        if m.refs == 0 {
-            if m.raw_ptr != 0 {
-                unsafe { free(m.raw_ptr as *mut u8) };
+    let cur_len = t.fd_len();
+    for fd in min_fd..cur_len.min(limit) {
+        if let Some(ent) = t.fd_get(fd) {
+            if ent.kind == FdKind::Empty {
+                return Some(fd);
             }
-            *m = MemFdState::empty();
         }
-    } else if ent.kind == FdKind::UnixSock && ent.aux_id < MAX_UNIX_SOCKS {
-        let sid = ent.aux_id;
-        if tbl.socks[sid].refs > 0 {
-            tbl.socks[sid].refs -= 1;
+    }
+    let grow_to = min_fd.max(cur_len);
+    if grow_to >= limit {
+        return None;
+    }
+    if t.fds.ensure_len(grow_to + 1, FdEntry::empty()) {
+        Some(grow_to)
+    } else {
+        None
+    }
+}
+
+pub(in crate::posix) fn retain_fd_entry(ent: &FdEntry) {
+    match ent.kind {
+        FdKind::PipeRead => {
+            if let Some(pl) = PIPES.get_existing(ent.aux_id) {
+                pl.lock().readers += 1;
+            }
         }
-        if tbl.socks[sid].refs == 0 {
-            let peer = tbl.socks[sid].peer;
-            let state = tbl.socks[sid].state;
-            let pass_len = tbl.socks[sid].passed_len;
-            let pass_copy = tbl.socks[sid].passed_fds;
-            let accept_len = tbl.socks[sid].accept_len;
-            let accept_copy = tbl.socks[sid].accept_queue;
-            tbl.socks[sid] = UnixSock::empty();
-            if peer < MAX_UNIX_SOCKS && tbl.socks[peer].used {
-                tbl.socks[peer].peer_closed = true;
-                if tbl.socks[peer].peer == sid {
-                    tbl.socks[peer].peer = usize::MAX;
+        FdKind::PipeWrite => {
+            if let Some(pl) = PIPES.get_existing(ent.aux_id) {
+                pl.lock().writers += 1;
+            }
+        }
+        FdKind::EventFd => {
+            if let Some(el) = EVENTFDS.get_existing(ent.aux_id) {
+                el.lock().refs += 1;
+            }
+        }
+        FdKind::MemFd => {
+            if let Some(ml) = MEMFDS.get_existing(ent.aux_id) {
+                ml.lock().refs += 1;
+            }
+        }
+        FdKind::UnixSock => {
+            if let Some(sl) = UNIX_SOCKS.get_existing(ent.aux_id) {
+                sl.lock().refs += 1;
+            }
+        }
+        _ => {}
+    }
+}
+
+pub(in crate::posix) fn release_fd_entry(ent: FdEntry) {
+    match ent.kind {
+        FdKind::PipeRead => {
+            if let Some(pl) = PIPES.get_existing(ent.aux_id) {
+                let mut p = pl.lock();
+                if p.readers > 0 {
+                    p.readers -= 1;
+                }
+                if p.readers == 0 && p.writers == 0 {
+                    p.used = false;
                 }
             }
-            if state == UnixSockState::Listening {
-                for i in 0..accept_len {
-                    let cid = accept_copy[i];
-                    if cid < MAX_UNIX_SOCKS && tbl.socks[cid].used {
-                        let cpeer = tbl.socks[cid].peer;
-                        if cpeer < MAX_UNIX_SOCKS && tbl.socks[cpeer].used {
-                            tbl.socks[cpeer].peer_closed = true;
+            wake_poll_waiters();
+        }
+        FdKind::PipeWrite => {
+            if let Some(pl) = PIPES.get_existing(ent.aux_id) {
+                let mut p = pl.lock();
+                if p.writers > 0 {
+                    p.writers -= 1;
+                }
+                if p.readers == 0 && p.writers == 0 {
+                    p.used = false;
+                }
+            }
+            wake_poll_waiters();
+        }
+        FdKind::EventFd => {
+            if let Some(el) = EVENTFDS.get_existing(ent.aux_id) {
+                let mut e = el.lock();
+                if e.refs > 0 { e.refs -= 1; }
+                if e.refs == 0 { e.used = false; }
+            }
+        }
+        FdKind::PtyMaster => {
+            if let Some(pl) = PTYS.get_existing(ent.aux_id) {
+                pl.lock().used = false;
+            }
+        }
+        FdKind::MemFd => {
+            let to_free = if let Some(ml) = MEMFDS.get_existing(ent.aux_id) {
+                let mut m = ml.lock();
+                if m.refs > 0 { m.refs -= 1; }
+                if m.refs == 0 {
+                    let raw = m.raw_ptr;
+                    *m = MemFdState::empty();
+                    raw
+                } else {
+                    0
+                }
+            } else {
+                0
+            };
+            if to_free != 0 {
+                unsafe { free(to_free as *mut u8) };
+            }
+        }
+        FdKind::UnixSock => {
+            let sid = ent.aux_id;
+            let cleared = if let Some(sl) = UNIX_SOCKS.get_existing(sid) {
+                let mut sk = sl.lock();
+                if sk.refs > 0 {
+                    sk.refs -= 1;
+                }
+                if sk.refs == 0 {
+                    let peer = sk.peer;
+                    let state = sk.state;
+                    let pass_len = sk.passed_len;
+                    let pass_copy = sk.passed_fds;
+                    let accept_len = sk.accept_len;
+                    let accept_copy = sk.accept_queue;
+                    *sk = UnixSock::empty();
+                    Some((peer, state, pass_len, pass_copy, accept_len, accept_copy))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            if let Some((peer, state, pass_len, pass_copy, accept_len, accept_copy)) = cleared {
+                if peer != usize::MAX {
+                    if let Some(pl) = UNIX_SOCKS.get_existing(peer) {
+                        let mut psk = pl.lock();
+                        if psk.used {
+                            psk.peer_closed = true;
+                            if psk.peer == sid {
+                                psk.peer = usize::MAX;
+                            }
                         }
-                        tbl.socks[cid] = UnixSock::empty();
                     }
                 }
+                if state == UnixSockState::Listening {
+                    for i in 0..accept_len {
+                        let cid = accept_copy[i];
+                        if let Some(cl) = UNIX_SOCKS.get_existing(cid) {
+                            let cpeer = {
+                                let mut csk = cl.lock();
+                                let cp = csk.peer;
+                                *csk = UnixSock::empty();
+                                cp
+                            };
+                            if cpeer != usize::MAX {
+                                if let Some(cpl) = UNIX_SOCKS.get_existing(cpeer) {
+                                    let mut cpsk = cpl.lock();
+                                    if cpsk.used {
+                                        cpsk.peer_closed = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                for i in 0..pass_len {
+                    if pass_copy[i].kind != FdKind::UnixSock {
+                        release_fd_entry(pass_copy[i]);
+                    } else if let Some(psl) = UNIX_SOCKS.get_existing(pass_copy[i].aux_id) {
+                        let mut psk = psl.lock();
+                        if psk.refs > 0 { psk.refs -= 1; }
+                        if psk.refs == 0 { *psk = UnixSock::empty(); }
+                    }
+                }
+                wake_poll_waiters();
             }
-            for i in 0..pass_len {
-                release_fd_entry_locked(tbl, pass_copy[i]);
-            }
-            wake_poll_waiters_locked(tbl);
         }
+        _ => {}
     }
 }
 
-pub(in crate::posix) fn close_fd_locked(tbl: &mut PosixTable, tid: usize, fd: usize) -> i64 {
-    let ent = tbl.tasks[tid].fds[fd];
-    if ent.kind == FdKind::Empty {
-        return -EBADF;
-    }
-    tbl.tasks[tid].fds[fd] = FdEntry::empty();
-    release_fd_entry_locked(tbl, ent);
+pub(in crate::posix) fn close_fd_in_task(tid: usize, fd: usize) -> i64 {
+    let ent = {
+        let Some(tlock) = TASKS.get_existing(tid) else { return -EBADF; };
+        let mut t = tlock.lock();
+        let Some(e) = t.fd_get(fd) else { return -EBADF; };
+        if e.kind == FdKind::Empty {
+            return -EBADF;
+        }
+        if let Some(slot) = t.fd_get_mut(fd) {
+            *slot = FdEntry::empty();
+        }
+        e
+    };
+    release_fd_entry(ent);
     0
 }
 
@@ -280,7 +378,7 @@ pub(in crate::posix) fn parse_pts_index(path: &str) -> Option<usize> {
         }
         val = val * 10 + (b - b'0') as usize;
     }
-    if val < MAX_PTYS { Some(val) } else { None }
+    if val < PTYS.allocated_len() { Some(val) } else { None }
 }
 
 pub(in crate::posix) fn sys_posix_open(dirfd: i64, pathname_ptr: u64, flags: u64) -> i64 {
@@ -298,11 +396,11 @@ pub(in crate::posix) fn sys_posix_open(dirfd: i64, pathname_ptr: u64, flags: u64
     let path = path_str(&resolved, rlen);
     let tid = current_tid();
 
-    // Virtual devices
     if path == "/dev/null" || path == "/dev/zero" || path == "/dev/urandom" {
-        let mut tbl = POSIX_LOCK.lock();
-        ensure_task_init(&mut tbl.tasks[tid], tid);
-        let Some(fd) = alloc_fd_in_task(&mut tbl.tasks[tid], 3) else {
+        let Some(tlock) = TASKS.get_or_alloc(tid) else { return -ENOMEM; };
+        let mut t = tlock.lock();
+        ensure_task_init(&mut t, tid);
+        let Some(fd) = alloc_fd_in_task(&mut t, 3) else {
             return -EMFILE;
         };
         let kind = match path {
@@ -310,66 +408,74 @@ pub(in crate::posix) fn sys_posix_open(dirfd: i64, pathname_ptr: u64, flags: u64
             "/dev/zero" => FdKind::DevZero,
             _ => FdKind::DevUrandom,
         };
-        tbl.tasks[tid].fds[fd] = FdEntry {
-            kind,
-            flags,
-            fd_flags: if (flags & O_CLOEXEC) != 0 { FD_CLOEXEC } else { 0 },
-            offset: 0,
-            aux_id: 0,
-            path_len: rlen,
-            path: resolved,
-        };
+        if let Some(slot) = t.fd_get_mut(fd) {
+            *slot = FdEntry {
+                kind,
+                flags,
+                fd_flags: if (flags & O_CLOEXEC) != 0 { FD_CLOEXEC } else { 0 },
+                offset: 0,
+                aux_id: 0,
+                path_len: rlen,
+                path: resolved,
+            };
+        }
         return fd as i64;
     }
 
     if path == "/dev/ptmx" {
-        let mut tbl = POSIX_LOCK.lock();
-        ensure_task_init(&mut tbl.tasks[tid], tid);
-        let mut pty_idx = None;
-        for i in 0..MAX_PTYS {
-            if !tbl.ptys[i].used {
-                tbl.ptys[i].init_defaults();
-                pty_idx = Some(i);
-                break;
-            }
+        let Some(pid) = PTYS.alloc_slot(|p| p.used, |p| p.init_defaults()) else {
+            return -EMFILE;
+        };
+        let Some(tlock) = TASKS.get_or_alloc(tid) else {
+            if let Some(pl) = PTYS.get_existing(pid) { pl.lock().used = false; }
+            return -ENOMEM;
+        };
+        let mut t = tlock.lock();
+        ensure_task_init(&mut t, tid);
+        let Some(fd) = alloc_fd_in_task(&mut t, 3) else {
+            drop(t);
+            if let Some(pl) = PTYS.get_existing(pid) { pl.lock().used = false; }
+            return -EMFILE;
+        };
+        if let Some(slot) = t.fd_get_mut(fd) {
+            *slot = FdEntry {
+                kind: FdKind::PtyMaster,
+                flags,
+                fd_flags: if (flags & O_CLOEXEC) != 0 { FD_CLOEXEC } else { 0 },
+                offset: 0,
+                aux_id: pid,
+                path_len: rlen,
+                path: resolved,
+            };
         }
-        let Some(pid) = pty_idx else {
-            return -EMFILE;
-        };
-        let Some(fd) = alloc_fd_in_task(&mut tbl.tasks[tid], 3) else {
-            tbl.ptys[pid].used = false;
-            return -EMFILE;
-        };
-        tbl.tasks[tid].fds[fd] = FdEntry {
-            kind: FdKind::PtyMaster,
-            flags,
-            fd_flags: if (flags & O_CLOEXEC) != 0 { FD_CLOEXEC } else { 0 },
-            offset: 0,
-            aux_id: pid,
-            path_len: rlen,
-            path: resolved,
-        };
         return fd as i64;
     }
 
     if let Some(pid) = parse_pts_index(path) {
-        let mut tbl = POSIX_LOCK.lock();
-        ensure_task_init(&mut tbl.tasks[tid], tid);
-        if !tbl.ptys[pid].used || tbl.ptys[pid].locked {
-            return -ENOENT;
+        let Some(pl) = PTYS.get_existing(pid) else { return -ENOENT; };
+        {
+            let p = pl.lock();
+            if !p.used || p.locked {
+                return -ENOENT;
+            }
         }
-        let Some(fd) = alloc_fd_in_task(&mut tbl.tasks[tid], 3) else {
+        let Some(tlock) = TASKS.get_or_alloc(tid) else { return -ENOMEM; };
+        let mut t = tlock.lock();
+        ensure_task_init(&mut t, tid);
+        let Some(fd) = alloc_fd_in_task(&mut t, 3) else {
             return -EMFILE;
         };
-        tbl.tasks[tid].fds[fd] = FdEntry {
-            kind: FdKind::PtySlave,
-            flags,
-            fd_flags: if (flags & O_CLOEXEC) != 0 { FD_CLOEXEC } else { 0 },
-            offset: 0,
-            aux_id: pid,
-            path_len: rlen,
-            path: resolved,
-        };
+        if let Some(slot) = t.fd_get_mut(fd) {
+            *slot = FdEntry {
+                kind: FdKind::PtySlave,
+                flags,
+                fd_flags: if (flags & O_CLOEXEC) != 0 { FD_CLOEXEC } else { 0 },
+                offset: 0,
+                aux_id: pid,
+                path_len: rlen,
+                path: resolved,
+            };
+        }
         return fd as i64;
     }
 
@@ -400,29 +506,34 @@ pub(in crate::posix) fn sys_posix_open(dirfd: i64, pathname_ptr: u64, flags: u64
         let _ = ext4::ext4_create_file(dir, name, ext4::EXT4_MODE_FILE, &[]);
     }
 
-    let mut tbl = POSIX_LOCK.lock();
-    ensure_task_init(&mut tbl.tasks[tid], tid);
-
     let mut initial_off = 0usize;
     if !is_dir && (flags & O_APPEND) != 0 {
-        let n = ext4::ext4_read_file_to_buffer(path, &mut tbl.io_buf);
-        if n > 0 {
-            initial_off = n as usize;
+        let mut io = EXT4_IO.lock();
+        if let Some(buf) = io.ensure_buf(FILE_IO_BUF) {
+            let n = ext4::ext4_read_file_to_buffer(path, buf);
+            if n > 0 {
+                initial_off = n as usize;
+            }
         }
     }
 
-    let Some(fd) = alloc_fd_in_task(&mut tbl.tasks[tid], 3) else {
+    let Some(tlock) = TASKS.get_or_alloc(tid) else { return -ENOMEM; };
+    let mut t = tlock.lock();
+    ensure_task_init(&mut t, tid);
+    let Some(fd) = alloc_fd_in_task(&mut t, 3) else {
         return -EMFILE;
     };
-    tbl.tasks[tid].fds[fd] = FdEntry {
-        kind: if is_dir { FdKind::Dir } else { FdKind::File },
-        flags,
-        fd_flags: if (flags & O_CLOEXEC) != 0 { FD_CLOEXEC } else { 0 },
-        offset: initial_off,
-        aux_id: 0,
-        path_len: rlen,
-        path: resolved,
-    };
+    if let Some(slot) = t.fd_get_mut(fd) {
+        *slot = FdEntry {
+            kind: if is_dir { FdKind::Dir } else { FdKind::File },
+            flags,
+            fd_flags: if (flags & O_CLOEXEC) != 0 { FD_CLOEXEC } else { 0 },
+            offset: initial_off,
+            aux_id: 0,
+            path_len: rlen,
+            path: resolved,
+        };
+    }
     fd as i64
 }
 
@@ -433,15 +544,17 @@ pub(in crate::posix) fn sys_posix_read_at(fd: i64, buf_ptr: u64, count: u64, exp
     let Some(dst) = user_slice_mut(buf_ptr, count) else {
         return -EFAULT;
     };
-    if fd < 0 || (fd as usize) >= MAX_FDS {
+    if fd < 0 {
         return -EBADF;
     }
 
     let tid = current_tid();
     let (entry, canonical) = {
-        let mut tbl = POSIX_LOCK.lock();
-        ensure_task_init(&mut tbl.tasks[tid], tid);
-        (tbl.tasks[tid].fds[fd as usize], tbl.tasks[tid].is_canonical())
+        let Some(tlock) = TASKS.get_or_alloc(tid) else { return -ENOMEM; };
+        let mut t = tlock.lock();
+        ensure_task_init(&mut t, tid);
+        let Some(e) = t.fd_get(fd as usize) else { return -EBADF; };
+        (e, t.is_canonical())
     };
 
     match entry.kind {
@@ -454,15 +567,13 @@ pub(in crate::posix) fn sys_posix_read_at(fd: i64, buf_ptr: u64, count: u64, exp
             dst.len() as i64
         }
         FdKind::DevUrandom => {
-            let mut tbl = POSIX_LOCK.lock();
-            let mut s = tbl.rng_seed ^ unsafe { sched_get_total_ticks() };
+            let mut s = next_random_u64() ^ unsafe { sched_get_total_ticks() };
             for b in dst.iter_mut() {
                 s ^= s << 13;
                 s ^= s >> 7;
                 s ^= s << 17;
                 *b = (s & 0xFF) as u8;
             }
-            tbl.rng_seed = s;
             dst.len() as i64
         }
         FdKind::Stdin => {
@@ -507,13 +618,18 @@ pub(in crate::posix) fn sys_posix_read_at(fd: i64, buf_ptr: u64, count: u64, exp
         }
         FdKind::EventFd => {
             let eid = entry.aux_id;
-            if eid >= MAX_EVENTFDS || dst.len() < 8 {
+            if dst.len() < 8 {
                 return -EINVAL;
             }
+            let Some(elock) = EVENTFDS.get_existing(eid) else { return -EBADF; };
             loop {
+                set_poll_waiter(tid, true);
+                unsafe { sched_prepare_block_current() };
+                set_poll_waiter(tid, true);
+                unsafe { sched_prepare_block_current() };
                 {
-                    let mut tbl = POSIX_LOCK.lock();
-                    let e = &mut tbl.eventfds[eid];
+                    let mut e = elock.lock();
+                    if !e.used { return -EBADF; }
                     if e.counter > 0 {
                         let val = if e.semaphore {
                             e.counter -= 1;
@@ -523,28 +639,27 @@ pub(in crate::posix) fn sys_posix_read_at(fd: i64, buf_ptr: u64, count: u64, exp
                             e.counter = 0;
                             v
                         };
+                        drop(e);
                         dst[..8].copy_from_slice(&val.to_le_bytes());
-                        wake_poll_waiters_locked(&mut tbl);
+                        wake_poll_waiters();
                         return 8;
                     }
-                    if (entry.flags & O_NONBLOCK) != 0 {
-                        return -EAGAIN;
-                    }
-                    tbl.poll_waiters[tid] = true;
-                    unsafe { sched_prepare_block_current() };
+                }
+                if (entry.flags & O_NONBLOCK) != 0 {
+                    return -EAGAIN;
                 }
                 unsafe { sched_block_current() };
             }
         }
         FdKind::PipeRead => {
             let pid = entry.aux_id;
-            if pid >= MAX_PIPES {
-                return -EBADF;
-            }
+            let Some(plock) = PIPES.get_existing(pid) else { return -EBADF; };
             loop {
+                set_poll_waiter(tid, true);
+                unsafe { sched_prepare_block_current() };
                 {
-                    let mut tbl = POSIX_LOCK.lock();
-                    let p = &mut tbl.pipes[pid];
+                    let mut p = plock.lock();
+                    if !p.used { return -EBADF; }
                     if p.len > 0 {
                         let take = p.len.min(dst.len());
                         for i in 0..take {
@@ -552,30 +667,29 @@ pub(in crate::posix) fn sys_posix_read_at(fd: i64, buf_ptr: u64, count: u64, exp
                             p.tail = (p.tail + 1) % PIPE_BUF_SIZE;
                         }
                         p.len -= take;
-                        wake_poll_waiters_locked(&mut tbl);
+                        drop(p);
+                        wake_poll_waiters();
                         return take as i64;
                     }
                     if p.writers == 0 {
                         return 0;
                     }
-                    if (entry.flags & O_NONBLOCK) != 0 {
-                        return -EAGAIN;
-                    }
-                    tbl.poll_waiters[tid] = true;
-                    unsafe { sched_prepare_block_current() };
+                }
+                if (entry.flags & O_NONBLOCK) != 0 {
+                    return -EAGAIN;
                 }
                 unsafe { sched_block_current() };
             }
         }
         FdKind::PtyMaster => {
             let pid = entry.aux_id;
-            if pid >= MAX_PTYS {
-                return -EBADF;
-            }
+            let Some(plock) = PTYS.get_existing(pid) else { return -EBADF; };
             loop {
+                set_poll_waiter(tid, true);
+                unsafe { sched_prepare_block_current() };
                 {
-                    let mut tbl = POSIX_LOCK.lock();
-                    let p = &mut tbl.ptys[pid];
+                    let mut p = plock.lock();
+                    if !p.used { return -EBADF; }
                     if p.s2m_len > 0 {
                         let mut n = 0usize;
                         while n < dst.len() {
@@ -583,27 +697,26 @@ pub(in crate::posix) fn sys_posix_read_at(fd: i64, buf_ptr: u64, count: u64, exp
                             dst[n] = b;
                             n += 1;
                         }
-                        wake_poll_waiters_locked(&mut tbl);
+                        drop(p);
+                        wake_poll_waiters();
                         return n as i64;
                     }
-                    if (entry.flags & O_NONBLOCK) != 0 {
-                        return -EAGAIN;
-                    }
-                    tbl.poll_waiters[tid] = true;
-                    unsafe { sched_prepare_block_current() };
+                }
+                if (entry.flags & O_NONBLOCK) != 0 {
+                    return -EAGAIN;
                 }
                 unsafe { sched_block_current() };
             }
         }
         FdKind::PtySlave => {
             let pid = entry.aux_id;
-            if pid >= MAX_PTYS {
-                return -EBADF;
-            }
+            let Some(plock) = PTYS.get_existing(pid) else { return -EBADF; };
             loop {
+                set_poll_waiter(tid, true);
+                unsafe { sched_prepare_block_current() };
                 {
-                    let mut tbl = POSIX_LOCK.lock();
-                    let p = &mut tbl.ptys[pid];
+                    let mut p = plock.lock();
+                    if !p.used { return -EBADF; }
                     if p.m2s_len > 0 {
                         let canon = p.is_canonical();
                         let mut n = 0usize;
@@ -615,61 +728,72 @@ pub(in crate::posix) fn sys_posix_read_at(fd: i64, buf_ptr: u64, count: u64, exp
                                 break;
                             }
                         }
-                        wake_poll_waiters_locked(&mut tbl);
+                        drop(p);
+                        wake_poll_waiters();
                         return n as i64;
                     }
-                    if (entry.flags & O_NONBLOCK) != 0 {
-                        return -EAGAIN;
-                    }
-                    tbl.poll_waiters[tid] = true;
-                    unsafe { sched_prepare_block_current() };
+                }
+                if (entry.flags & O_NONBLOCK) != 0 {
+                    return -EAGAIN;
                 }
                 unsafe { sched_block_current() };
             }
         }
         FdKind::MemFd => {
             let mid = entry.aux_id;
-            if mid >= MAX_MEMFDS {
-                return -EBADF;
-            }
-            let mut tbl = POSIX_LOCK.lock();
-            let m = tbl.memfds[mid];
-            if !m.used {
-                return -EBADF;
-            }
-            let off = explicit_off.unwrap_or(entry.offset);
-            if off >= m.size || m.aligned_ptr == 0 {
-                return 0;
-            }
-            let n = (m.size - off).min(dst.len());
-            unsafe {
-                let src = core::slice::from_raw_parts((m.aligned_ptr + off) as *const u8, n);
-                dst[..n].copy_from_slice(src);
-            }
+            let Some(mlock) = MEMFDS.get_existing(mid) else { return -EBADF; };
+            let n = {
+                let m = mlock.lock();
+                if !m.used {
+                    return -EBADF;
+                }
+                let off = explicit_off.unwrap_or(entry.offset);
+                if off >= m.size || m.aligned_ptr == 0 {
+                    return 0;
+                }
+                let n = (m.size - off).min(dst.len());
+                unsafe {
+                    let src = core::slice::from_raw_parts((m.aligned_ptr + off) as *const u8, n);
+                    dst[..n].copy_from_slice(src);
+                }
+                n
+            };
             if explicit_off.is_none() {
-                tbl.tasks[tid].fds[fd as usize].offset += n;
+                if let Some(tlock) = TASKS.get_existing(tid) {
+                    if let Some(slot) = tlock.lock().fd_get_mut(fd as usize) {
+                        slot.offset += n;
+                    }
+                }
             }
             n as i64
         }
         FdKind::UnixSock => unix_sock_recv_bytes(entry.aux_id, (entry.flags & O_NONBLOCK) != 0, dst, tid),
         FdKind::Dir => -EISDIR,
         FdKind::File => {
-            let mut tbl = POSIX_LOCK.lock();
-            let path = path_str(&entry.path, entry.path_len);
-            let total = ext4::ext4_read_file_to_buffer(path, &mut tbl.io_buf);
-            if total < 0 {
-                return -ENOENT;
-            }
-            let total_u = total as usize;
-            let off = explicit_off.unwrap_or(entry.offset);
-            if off >= total_u {
-                return 0;
-            }
-            let avail = total_u - off;
-            let n = avail.min(dst.len());
-            dst[..n].copy_from_slice(&tbl.io_buf[off..off + n]);
+            let n = {
+                let mut io = EXT4_IO.lock();
+                let Some(buf) = io.ensure_buf(FILE_IO_BUF) else { return -ENOMEM; };
+                let path = path_str(&entry.path, entry.path_len);
+                let total = ext4::ext4_read_file_to_buffer(path, buf);
+                if total < 0 {
+                    return -ENOENT;
+                }
+                let total_u = total as usize;
+                let off = explicit_off.unwrap_or(entry.offset);
+                if off >= total_u {
+                    return 0;
+                }
+                let avail = total_u - off;
+                let n = avail.min(dst.len());
+                dst[..n].copy_from_slice(&buf[off..off + n]);
+                n
+            };
             if explicit_off.is_none() {
-                tbl.tasks[tid].fds[fd as usize].offset += n;
+                if let Some(tlock) = TASKS.get_existing(tid) {
+                    if let Some(slot) = tlock.lock().fd_get_mut(fd as usize) {
+                        slot.offset += n;
+                    }
+                }
             }
             n as i64
         }
@@ -683,15 +807,17 @@ pub(in crate::posix) fn sys_posix_write_at(fd: i64, buf_ptr: u64, count: u64, ex
     let Some(src) = user_slice(buf_ptr, count) else {
         return -EFAULT;
     };
-    if fd < 0 || (fd as usize) >= MAX_FDS {
+    if fd < 0 {
         return -EBADF;
     }
 
     let tid = current_tid();
     let entry = {
-        let mut tbl = POSIX_LOCK.lock();
-        ensure_task_init(&mut tbl.tasks[tid], tid);
-        tbl.tasks[tid].fds[fd as usize]
+        let Some(tlock) = TASKS.get_or_alloc(tid) else { return -ENOMEM; };
+        let mut t = tlock.lock();
+        ensure_task_init(&mut t, tid);
+        let Some(e) = t.fd_get(fd as usize) else { return -EBADF; };
+        e
     };
 
     match entry.kind {
@@ -700,38 +826,40 @@ pub(in crate::posix) fn sys_posix_write_at(fd: i64, buf_ptr: u64, count: u64, ex
         FdKind::Stdout | FdKind::Stderr => sys_write(buf_ptr, count),
         FdKind::PipeWrite => {
             let pid = entry.aux_id;
-            if pid >= MAX_PIPES {
-                return -EBADF;
-            }
+            let Some(plock) = PIPES.get_existing(pid) else { return -EBADF; };
             let mut written = 0usize;
             while written < src.len() {
-                let mut tbl = POSIX_LOCK.lock();
-                let p = &mut tbl.pipes[pid];
-                if p.readers == 0 {
-                    return if written > 0 { written as i64 } else { -EPIPE };
-                }
-                while written < src.len() && p.len < PIPE_BUF_SIZE {
-                    p.buf[p.head] = src[written];
-                    p.head = (p.head + 1) % PIPE_BUF_SIZE;
-                    p.len += 1;
-                    written += 1;
-                }
-                if written > 0 {
-                    wake_poll_waiters_locked(&mut tbl);
-                }
-                if written == src.len() || (entry.flags & O_NONBLOCK) != 0 {
-                    return if written > 0 { written as i64 } else { -EAGAIN };
-                }
-                tbl.poll_waiters[tid] = true;
+                set_poll_waiter(tid, true);
                 unsafe { sched_prepare_block_current() };
-                drop(tbl);
+                {
+                    let mut p = plock.lock();
+                    if !p.used { return -EBADF; }
+                    if p.readers == 0 {
+                        return if written > 0 { written as i64 } else { -EPIPE };
+                    }
+                    let before = written;
+                    while written < src.len() && p.len < PIPE_BUF_SIZE {
+                        let head = p.head;
+                        p.buf[head] = src[written];
+                        p.head = (head + 1) % PIPE_BUF_SIZE;
+                        p.len += 1;
+                        written += 1;
+                    }
+                    drop(p);
+                    if written > before {
+                        wake_poll_waiters();
+                    }
+                    if written == src.len() || (entry.flags & O_NONBLOCK) != 0 {
+                        return if written > 0 { written as i64 } else { -EAGAIN };
+                    }
+                }
                 unsafe { sched_block_current() };
             }
             written as i64
         }
         FdKind::EventFd => {
             let eid = entry.aux_id;
-            if eid >= MAX_EVENTFDS || src.len() < 8 {
+            if src.len() < 8 {
                 return -EINVAL;
             }
             let val = u64::from_le_bytes([
@@ -740,76 +868,75 @@ pub(in crate::posix) fn sys_posix_write_at(fd: i64, buf_ptr: u64, count: u64, ex
             if val == u64::MAX {
                 return -EINVAL;
             }
+            let Some(elock) = EVENTFDS.get_existing(eid) else { return -EBADF; };
             loop {
                 {
-                    let mut tbl = POSIX_LOCK.lock();
-                    let e = &mut tbl.eventfds[eid];
+                    let mut e = elock.lock();
+                    if !e.used { return -EBADF; }
                     if let Some(next) = e.counter.checked_add(val) {
                         if next < u64::MAX {
                             e.counter = next;
-                            wake_poll_waiters_locked(&mut tbl);
+                            drop(e);
+                            wake_poll_waiters();
                             return 8;
                         }
                     }
-                    if (entry.flags & O_NONBLOCK) != 0 {
-                        return -EAGAIN;
-                    }
-                    tbl.poll_waiters[tid] = true;
-                    unsafe { sched_prepare_block_current() };
+                }
+                if (entry.flags & O_NONBLOCK) != 0 {
+                    return -EAGAIN;
                 }
                 unsafe { sched_block_current() };
             }
         }
         FdKind::PtyMaster => {
             let pid = entry.aux_id;
-            if pid >= MAX_PTYS {
-                return -EBADF;
-            }
-            let mut tbl = POSIX_LOCK.lock();
-            let p = &mut tbl.ptys[pid];
-            let echo = p.is_echo();
-            let mut n = 0usize;
-            for &b in src {
-                if !p.push_m2s(b) {
-                    break;
+            let Some(plock) = PTYS.get_existing(pid) else { return -EBADF; };
+            let n = {
+                let mut p = plock.lock();
+                if !p.used { return -EBADF; }
+                let echo = p.is_echo();
+                let mut n = 0usize;
+                for &b in src {
+                    if !p.push_m2s(b) {
+                        break;
+                    }
+                    if echo {
+                        let _ = p.push_s2m(b);
+                    }
+                    n += 1;
                 }
-                if echo {
-                    let _ = p.push_s2m(b);
-                }
-                n += 1;
-            }
+                n
+            };
             if n > 0 {
-                wake_poll_waiters_locked(&mut tbl);
+                wake_poll_waiters();
             }
             n as i64
         }
         FdKind::PtySlave => {
             let pid = entry.aux_id;
-            if pid >= MAX_PTYS {
-                return -EBADF;
-            }
-            let mut tbl = POSIX_LOCK.lock();
-            let p = &mut tbl.ptys[pid];
-            let mut n = 0usize;
-            for &b in src {
-                if b == b'\n' {
-                    let _ = p.push_s2m(b'\r');
+            let Some(plock) = PTYS.get_existing(pid) else { return -EBADF; };
+            let n = {
+                let mut p = plock.lock();
+                if !p.used { return -EBADF; }
+                let mut n = 0usize;
+                for &b in src {
+                    if b == b'\n' {
+                        let _ = p.push_s2m(b'\r');
+                    }
+                    if !p.push_s2m(b) {
+                        break;
+                    }
+                    n += 1;
                 }
-                if !p.push_s2m(b) {
-                    break;
-                }
-                n += 1;
-            }
+                n
+            };
             if n > 0 {
-                wake_poll_waiters_locked(&mut tbl);
+                wake_poll_waiters();
             }
             n as i64
         }
         FdKind::MemFd => {
             let mid = entry.aux_id;
-            if mid >= MAX_MEMFDS {
-                return -EBADF;
-            }
             let off = explicit_off.unwrap_or(entry.offset);
             let need_end = off.saturating_add(src.len());
             if need_end > MEMFD_MAX_SIZE {
@@ -819,20 +946,26 @@ pub(in crate::posix) fn sys_posix_write_at(fd: i64, buf_ptr: u64, count: u64, ex
             if r < 0 {
                 return r;
             }
-            let mut tbl = POSIX_LOCK.lock();
-            let m = &mut tbl.memfds[mid];
-            if !m.used || m.aligned_ptr == 0 {
-                return -EBADF;
-            }
-            unsafe {
-                let dst = core::slice::from_raw_parts_mut((m.aligned_ptr + off) as *mut u8, src.len());
-                dst.copy_from_slice(src);
-            }
-            if need_end > m.size {
-                m.size = need_end;
+            let Some(mlock) = MEMFDS.get_existing(mid) else { return -EBADF; };
+            {
+                let mut m = mlock.lock();
+                if !m.used || m.aligned_ptr == 0 {
+                    return -EBADF;
+                }
+                unsafe {
+                    let dst = core::slice::from_raw_parts_mut((m.aligned_ptr + off) as *mut u8, src.len());
+                    dst.copy_from_slice(src);
+                }
+                if need_end > m.size {
+                    m.size = need_end;
+                }
             }
             if explicit_off.is_none() {
-                tbl.tasks[tid].fds[fd as usize].offset = off + src.len();
+                if let Some(tlock) = TASKS.get_existing(tid) {
+                    if let Some(slot) = tlock.lock().fd_get_mut(fd as usize) {
+                        slot.offset = off + src.len();
+                    }
+                }
             }
             src.len() as i64
         }
@@ -841,36 +974,42 @@ pub(in crate::posix) fn sys_posix_write_at(fd: i64, buf_ptr: u64, count: u64, ex
             if (entry.flags & O_ACCMODE) == O_RDONLY {
                 return -EBADF;
             }
-            let mut tbl = POSIX_LOCK.lock();
-            let path = path_str(&entry.path, entry.path_len);
-            let prev = ext4::ext4_read_file_to_buffer(path, &mut tbl.io_buf);
-            let mut cur_len = if prev > 0 { prev as usize } else { 0 };
             let off = explicit_off.unwrap_or(entry.offset);
             if off.saturating_add(src.len()) > FILE_IO_BUF {
                 return -EINVAL;
             }
-            if off > cur_len {
-                for i in cur_len..off {
-                    tbl.io_buf[i] = 0;
+            {
+                let mut io = EXT4_IO.lock();
+                let Some(buf) = io.ensure_buf(FILE_IO_BUF) else { return -ENOMEM; };
+                let path = path_str(&entry.path, entry.path_len);
+                let prev = ext4::ext4_read_file_to_buffer(path, buf);
+                let mut cur_len = if prev > 0 { prev as usize } else { 0 };
+                if off > cur_len {
+                    for i in cur_len..off {
+                        buf[i] = 0;
+                    }
+                }
+                buf[off..off + src.len()].copy_from_slice(src);
+                if off + src.len() > cur_len {
+                    cur_len = off + src.len();
+                }
+                let (dir, name) = ext4::ext4_split_path(path);
+                let res = ext4::ext4_create_file(dir, name, ext4::EXT4_MODE_FILE, &buf[..cur_len]);
+                if res < 0 {
+                    return -EACCES;
                 }
             }
-            tbl.io_buf[off..off + src.len()].copy_from_slice(src);
-            if off + src.len() > cur_len {
-                cur_len = off + src.len();
-            }
-            let (dir, name) = ext4::ext4_split_path(path);
-            let res = ext4::ext4_create_file(dir, name, ext4::EXT4_MODE_FILE, &tbl.io_buf[..cur_len]);
-            if res < 0 {
-                return -EACCES;
-            }
             if explicit_off.is_none() {
-                tbl.tasks[tid].fds[fd as usize].offset = off + src.len();
+                if let Some(tlock) = TASKS.get_existing(tid) {
+                    if let Some(slot) = tlock.lock().fd_get_mut(fd as usize) {
+                        slot.offset = off + src.len();
+                    }
+                }
             }
             src.len() as i64
         }
     }
 }
-
 
 pub(in crate::posix) fn sys_posix_rename(old_dirfd: i64, old_ptr: u64, new_dirfd: i64, new_ptr: u64) -> i64 {
     let mut obuf = [0u8; MAX_PATH];
@@ -899,13 +1038,14 @@ pub(in crate::posix) fn sys_posix_rename(old_dirfd: i64, old_ptr: u64, new_dirfd
     if ext4::ext4_is_dir(old_path) {
         return -EISDIR;
     }
-    let mut tbl = POSIX_LOCK.lock();
-    let n = ext4::ext4_read_file_to_buffer(old_path, &mut tbl.io_buf);
+    let mut io = EXT4_IO.lock();
+    let Some(buf) = io.ensure_buf(FILE_IO_BUF) else { return -ENOMEM; };
+    let n = ext4::ext4_read_file_to_buffer(old_path, buf);
     if n < 0 {
         return -ENOENT;
     }
     let (dir, name) = ext4::ext4_split_path(new_path);
-    if ext4::ext4_create_file(dir, name, ext4::EXT4_MODE_FILE, &tbl.io_buf[..n as usize]) < 0 {
+    if ext4::ext4_create_file(dir, name, ext4::EXT4_MODE_FILE, &buf[..n as usize]) < 0 {
         return -EIO;
     }
     let _ = ext4::ext4_remove(old_path);
@@ -913,31 +1053,37 @@ pub(in crate::posix) fn sys_posix_rename(old_dirfd: i64, old_ptr: u64, new_dirfd
 }
 
 pub(in crate::posix) fn sys_posix_dup_common(oldfd: i64, min_fd: usize, cloexec: bool) -> i64 {
-    if oldfd < 0 || (oldfd as usize) >= MAX_FDS {
+    if oldfd < 0 {
         return -EBADF;
     }
     let tid = current_tid();
-    let mut tbl = POSIX_LOCK.lock();
-    ensure_task_init(&mut tbl.tasks[tid], tid);
-    let mut ent = tbl.tasks[tid].fds[oldfd as usize];
-    if ent.kind == FdKind::Empty {
-        return -EBADF;
-    }
-    if ent.kind == FdKind::PipeRead && ent.aux_id < MAX_PIPES {
-        tbl.pipes[ent.aux_id].readers += 1;
-    } else if ent.kind == FdKind::PipeWrite && ent.aux_id < MAX_PIPES {
-        tbl.pipes[ent.aux_id].writers += 1;
-    } else if ent.kind == FdKind::EventFd && ent.aux_id < MAX_EVENTFDS {
-        tbl.eventfds[ent.aux_id].refs += 1;
-    }
+    let mut ent = {
+        let Some(tlock) = TASKS.get_or_alloc(tid) else { return -ENOMEM; };
+        let mut t = tlock.lock();
+        ensure_task_init(&mut t, tid);
+        let Some(e) = t.fd_get(oldfd as usize) else { return -EBADF; };
+        if e.kind == FdKind::Empty {
+            return -EBADF;
+        }
+        e
+    };
+    retain_fd_entry(&ent);
     ent.fd_flags = if cloexec { FD_CLOEXEC } else { 0 };
-    let Some(nfd) = alloc_fd_in_task(&mut tbl.tasks[tid], min_fd) else {
+    let Some(tlock) = TASKS.get_existing(tid) else {
+        release_fd_entry(ent);
+        return -EBADF;
+    };
+    let mut t = tlock.lock();
+    let Some(nfd) = alloc_fd_in_task(&mut t, min_fd) else {
+        drop(t);
+        release_fd_entry(ent);
         return -EMFILE;
     };
-    tbl.tasks[tid].fds[nfd] = ent;
+    if let Some(slot) = t.fd_get_mut(nfd) {
+        *slot = ent;
+    }
     nfd as i64
 }
-
 
 pub(in crate::posix) fn sys_posix_readlink(dirfd: i64, path_ptr: u64, buf_ptr: u64, bufsiz: u64) -> i64 {
     let mut pbuf = [0u8; MAX_PATH];
@@ -966,18 +1112,17 @@ pub(in crate::posix) fn sys_posix_readlink(dirfd: i64, path_ptr: u64, buf_ptr: u
     -EINVAL
 }
 
-#[no_mangle]
-
 pub(in crate::posix) fn memfd_ensure_cap(mid: usize, need: usize) -> i64 {
-    if mid >= MAX_MEMFDS || need > MEMFD_MAX_SIZE {
+    if need > MEMFD_MAX_SIZE {
         return -EINVAL;
     }
+    let Some(mlock) = MEMFDS.get_existing(mid) else { return -EBADF; };
     let cur_cap = {
-        let tbl = POSIX_LOCK.lock();
-        if !tbl.memfds[mid].used {
+        let m = mlock.lock();
+        if !m.used {
             return -EBADF;
         }
-        tbl.memfds[mid].cap
+        m.cap
     };
     if need <= cur_cap {
         return 0;
@@ -990,15 +1135,14 @@ pub(in crate::posix) fn memfd_ensure_cap(mid: usize, need: usize) -> i64 {
     let aligned = ((raw as usize) + 4095) & !4095;
     unsafe { core::ptr::write_bytes(aligned as *mut u8, 0, new_cap) };
 
-    let mut tbl = POSIX_LOCK.lock();
-    let m = &mut tbl.memfds[mid];
+    let mut m = mlock.lock();
     if !m.used {
-        drop(tbl);
+        drop(m);
         unsafe { free(raw) };
         return -EBADF;
     }
     if new_cap <= m.cap {
-        drop(tbl);
+        drop(m);
         unsafe { free(raw) };
         return 0;
     }
@@ -1014,7 +1158,7 @@ pub(in crate::posix) fn memfd_ensure_cap(mid: usize, need: usize) -> i64 {
     m.raw_ptr = raw as usize;
     m.aligned_ptr = aligned;
     m.cap = new_cap;
-    drop(tbl);
+    drop(m);
     if old_raw != 0 {
         unsafe { free(old_raw as *mut u8) };
     }
@@ -1023,12 +1167,10 @@ pub(in crate::posix) fn memfd_ensure_cap(mid: usize, need: usize) -> i64 {
 
 pub(in crate::posix) fn sys_posix_memfd_create(_name_ptr: u64, flags: u64) -> i64 {
     let tid = current_tid();
-    let mut tbl = POSIX_LOCK.lock();
-    ensure_task_init(&mut tbl.tasks[tid], tid);
-    let mut slot = None;
-    for i in 0..MAX_MEMFDS {
-        if !tbl.memfds[i].used {
-            tbl.memfds[i] = MemFdState {
+    let Some(mid) = MEMFDS.alloc_slot(
+        |m| m.used,
+        |m| {
+            *m = MemFdState {
                 used: true,
                 refs: 1,
                 raw_ptr: 0,
@@ -1036,29 +1178,36 @@ pub(in crate::posix) fn sys_posix_memfd_create(_name_ptr: u64, flags: u64) -> i6
                 size: 0,
                 cap: 0,
             };
-            slot = Some(i);
-            break;
-        }
-    }
-    let Some(mid) = slot else { return -EMFILE; };
-    let Some(fd) = alloc_fd_in_task(&mut tbl.tasks[tid], 3) else {
-        tbl.memfds[mid] = MemFdState::empty();
+        },
+    ) else {
         return -EMFILE;
     };
-    tbl.tasks[tid].fds[fd] = FdEntry {
-        kind: FdKind::MemFd,
-        flags: O_RDWR,
-        fd_flags: if (flags & 1) != 0 { FD_CLOEXEC } else { 0 }, // MFD_CLOEXEC = 1
-        offset: 0,
-        aux_id: mid,
-        path_len: 0,
-        path: [0; MAX_PATH],
+
+    let mut ent = FdEntry::empty();
+    ent.kind = FdKind::MemFd;
+    ent.flags = O_RDWR;
+    ent.fd_flags = if (flags & 1) != 0 { FD_CLOEXEC } else { 0 };
+    ent.aux_id = mid;
+
+    let Some(tlock) = TASKS.get_or_alloc(tid) else {
+        release_fd_entry(ent);
+        return -ENOMEM;
     };
+    let mut t = tlock.lock();
+    ensure_task_init(&mut t, tid);
+    let Some(fd) = alloc_fd_in_task(&mut t, 3) else {
+        drop(t);
+        release_fd_entry(ent);
+        return -EMFILE;
+    };
+    if let Some(slot) = t.fd_get_mut(fd) {
+        *slot = ent;
+    }
     fd as i64
 }
 
 pub(in crate::posix) fn sys_posix_ftruncate(fd: i64, length: i64) -> i64 {
-    if fd < 0 || (fd as usize) >= MAX_FDS {
+    if fd < 0 {
         return -EBADF;
     }
     if length < 0 || (length as usize) > MEMFD_MAX_SIZE {
@@ -1066,23 +1215,27 @@ pub(in crate::posix) fn sys_posix_ftruncate(fd: i64, length: i64) -> i64 {
     }
     let tid = current_tid();
     let ent = {
-        let mut tbl = POSIX_LOCK.lock();
-        ensure_task_init(&mut tbl.tasks[tid], tid);
-        tbl.tasks[tid].fds[fd as usize]
+        let Some(tlock) = TASKS.get_or_alloc(tid) else { return -ENOMEM; };
+        let mut t = tlock.lock();
+        ensure_task_init(&mut t, tid);
+        t.fd_get(fd as usize).unwrap_or(FdEntry::empty())
     };
     if ent.kind == FdKind::MemFd {
         let len_u = length as usize;
         if len_u > 0 {
             let r = memfd_ensure_cap(ent.aux_id, len_u);
-            if r < 0 { return r; }
+            if r < 0 {
+                return r;
+            }
         }
-        let mut tbl = POSIX_LOCK.lock();
-        if ent.aux_id < MAX_MEMFDS && tbl.memfds[ent.aux_id].used {
-            tbl.memfds[ent.aux_id].size = len_u;
-            return 0;
+        if let Some(mlock) = MEMFDS.get_existing(ent.aux_id) {
+            let mut m = mlock.lock();
+            if m.used {
+                m.size = len_u;
+                return 0;
+            }
         }
         return -EBADF;
     }
     0
 }
-

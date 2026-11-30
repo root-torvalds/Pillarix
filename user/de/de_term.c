@@ -11,7 +11,7 @@
 #define EDIT_MAX_SZ    16384
 
 /* Режимы песочницы терминала: обычная оболочка sh или встроенный редактор edit */
-static int     term_mode = 0; /* 0 = sh, 1 = edit */
+static int     term_mode = 0; /* 0 = sh, 1 = редактор */
 
 static char    term_lines[TERM_MAX_LINES][TERM_LINE_LEN];
 static DeColor term_colors[TERM_MAX_LINES];

@@ -291,7 +291,7 @@ impl Ext4Img {
         Ok(exts[0].0)
     }
 
-    // Allocates up to max_extents contiguous runs across block groups
+    // Выделяет до max_extents непрерывных участков по группам блоков
     fn alloc_extents(&mut self, total_count: u32, max_extents: usize) -> Result<Vec<(u32, u32)>, String> {
         for attempt in 0..2 {
             let mut remaining = total_count;
@@ -307,7 +307,7 @@ impl Ext4Img {
                 let first_cand = if g == 0 { 1150.max(g_start) } else { g_start };
                 let mut bbm = self.rd(self.groups[g].bbm_blk)?;
 
-                // Take a single contiguous run if possible, otherwise split into longest chunks
+                // Берем один непрерывный участок, если возможно, иначе делим на самые длинные куски
                 let mut b = first_cand;
                 while b < g_end && remaining > 0 && result.len() < max_extents {
                     let idx = (b - g_start) as usize;
@@ -328,7 +328,7 @@ impl Ext4Img {
                         run_len += 1;
                         b += 1;
                     }
-                    // Last extent slot must cover all remaining blocks
+                    // Последний слот экстента должен покрывать все оставшиеся блоки
                     if run_len == remaining || (result.len() + 1 < max_extents && run_len >= 64) {
                         for k in run_start..run_start + run_len {
                             let ki = (k - g_start) as usize;

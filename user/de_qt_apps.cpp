@@ -88,7 +88,7 @@ QWidget* buildInfoApp(QWidget* parent, DeWindowIpc* ipc, QApplication* app) {
     vbox->setContentsMargins(18, 18, 18, 18);
     vbox->setSpacing(12);
 
-    auto* title = new QLabel("Pillarix OS · KDE Plasma Qt 6", root);
+    auto* title = new QLabel("Pillarix OS - KDE Plasma Qt 6", root);
     title->setStyleSheet("font-size: 18px; font-weight: bold; color: #3daee9;");
     vbox->addWidget(title);
 
@@ -98,10 +98,10 @@ QWidget* buildInfoApp(QWidget* parent, DeWindowIpc* ipc, QApplication* app) {
     cbox->setContentsMargins(14, 14, 14, 14);
     cbox->setSpacing(8);
 
-    cbox->addWidget(new QLabel(QString("Architecture: x86_64 UEFI · SMP %1 CPU").arg(sysCores() > 0 ? sysCores() : 1), card));
+    cbox->addWidget(new QLabel(QString("Architecture: x86_64 UEFI | SMP %1 CPU").arg(sysCores() > 0 ? sysCores() : 1), card));
     cbox->addWidget(new QLabel("Kernel: C + Rust (EEVDF, ext4, POSIX, Per-Process CR3)", card));
     cbox->addWidget(new QLabel("Graphics: Qt 6.8.2 Static QPA (QPillarixIntegration + FreeType 2)", card));
-    cbox->addWidget(new QLabel("Display: 1920x1080 · Dirty-Rect Partial Flush", card));
+    cbox->addWidget(new QLabel("Display: 1920x1080 | Dirty-Rect Partial Flush", card));
     vbox->addWidget(card);
 
     auto* themeLbl = new QLabel("Plasma Theme:", root);

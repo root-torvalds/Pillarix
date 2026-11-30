@@ -42,7 +42,7 @@ struct DeWindow {
     char     title[64];
     DeColor  bg_color;
 
-    /* AF_UNIX + memfd_create IPC (Wayland-style) */
+    /* IPC через AF_UNIX + memfd_create (в стиле Wayland) */
     int          sock_fd;
     uint32_t     client_win_id;
     int          surface_memfd;
@@ -53,7 +53,7 @@ struct DeWindow {
     int32_t      dmg_x, dmg_y, dmg_w, dmg_h;
     int32_t      last_sent_x, last_sent_y, last_sent_w, last_sent_h;
 
-    /* Legacy SHM IPC fallback */
+    /* Устаревший запасной вариант через SHM IPC */
     DeWindowIpc* shm_ipc;
     int          shm_id;
     int          child_tid;
@@ -87,7 +87,7 @@ typedef struct {
     DeWindow* drag_win;
     int32_t   drag_off_x;
     int32_t   drag_off_y;
-    int32_t   resize_mode; /* 0=none, 1=R, 2=B, 3=BR, 4=L */
+    int32_t   resize_mode; /* 0=нет, 1=право, 2=низ, 3=право-низ, 4=лево */
     int32_t   resize_start_x;
     int32_t   resize_start_w;
     int32_t   resize_start_h;

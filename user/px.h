@@ -207,7 +207,7 @@ static inline void fillRoundedRect(uint32_t x, uint32_t y, uint32_t w, uint32_t 
 }
 #endif
 
-/* User-space Driver Hardware, Hybrid VirtIO & Service IPC Primitives (43..61) */
+/* Примитивы пользовательских драйверов, гибридного VirtIO и сервисного IPC (43..61) */
 
 typedef struct {
     uint32_t dev_id;

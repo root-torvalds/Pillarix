@@ -1,5 +1,5 @@
-use crate::ext4::types::Ext4DirItem;
 use crate::sync::IrqSpinlock;
+use super::arena::{DynVec, SlotArena};
 use super::constants::*;
 
 #[repr(C)]
@@ -458,7 +458,6 @@ impl VmRegion {
     }
 }
 
-#[derive(Copy, Clone)]
 pub(in crate::posix) struct TaskPosix {
     pub(in crate::posix) inited: bool,
     pub(in crate::posix) tgid: usize,
@@ -482,12 +481,15 @@ pub(in crate::posix) struct TaskPosix {
     pub(in crate::posix) tid_address: u64,
     pub(in crate::posix) rlimit_nofile: [u64; 2],
     pub(in crate::posix) rlimit_as: [u64; 2],
-    pub(in crate::posix) vm_regions: [VmRegion; MAX_VM_REGIONS],
-    pub(in crate::posix) fds: [FdEntry; MAX_FDS],
+    pub(in crate::posix) vm_regions: DynVec<VmRegion>,
+    pub(in crate::posix) fds: DynVec<FdEntry>,
 }
 
+unsafe impl Send for TaskPosix {}
+unsafe impl Sync for TaskPosix {}
+
 impl TaskPosix {
-    pub(in crate::posix) const fn new() -> Self {
+    pub(in crate::posix) fn new() -> Self {
         Self {
             inited: false,
             tgid: 0,
@@ -518,10 +520,10 @@ impl TaskPosix {
                 sa_mask: 0,
             }; MAX_SIGNALS],
             tid_address: 0,
-            rlimit_nofile: [MAX_FDS as u64, MAX_FDS as u64],
+            rlimit_nofile: [DEFAULT_NOFILE_SOFT, DEFAULT_NOFILE_HARD],
             rlimit_as: [128 * 1024 * 1024, 128 * 1024 * 1024],
-            vm_regions: [VmRegion::empty(); MAX_VM_REGIONS],
-            fds: [FdEntry::empty(); MAX_FDS],
+            vm_regions: DynVec::new(),
+            fds: DynVec::new(),
         }
     }
 
@@ -545,7 +547,7 @@ impl TaskPosix {
         self.sig_mask = 0;
         self.sig_pending = 0;
         self.tid_address = 0;
-        self.rlimit_nofile = [MAX_FDS as u64, MAX_FDS as u64];
+        self.rlimit_nofile = [DEFAULT_NOFILE_SOFT, DEFAULT_NOFILE_HARD];
         self.rlimit_as = [2 * 1024 * 1024, 2 * 1024 * 1024];
         for b in self.termios.iter_mut() {
             *b = 0;
@@ -553,15 +555,71 @@ impl TaskPosix {
         self.termios[0..4].copy_from_slice(&0x0500u32.to_le_bytes());
         self.termios[4..8].copy_from_slice(&0x0005u32.to_le_bytes());
         self.termios[12..16].copy_from_slice(&0x000Bu32.to_le_bytes());
-        for r in self.vm_regions.iter_mut() {
-            *r = VmRegion::empty();
-        }
-        for fd in self.fds.iter_mut() {
+        self.vm_regions.clear();
+        let _ = self.fds.ensure_len(INITIAL_FDS, FdEntry::empty());
+        for fd in self.fds.as_mut_slice().iter_mut() {
             *fd = FdEntry::empty();
         }
-        self.fds[0].kind = FdKind::Stdin;
-        self.fds[1].kind = FdKind::Stdout;
-        self.fds[2].kind = FdKind::Stderr;
+        if let Some(f0) = self.fds.get_mut(0) { f0.kind = FdKind::Stdin; }
+        if let Some(f1) = self.fds.get_mut(1) { f1.kind = FdKind::Stdout; }
+        if let Some(f2) = self.fds.get_mut(2) { f2.kind = FdKind::Stderr; }
+    }
+
+    #[inline]
+    pub(in crate::posix) fn fd_len(&self) -> usize {
+        self.fds.len()
+    }
+
+    #[inline]
+    pub(in crate::posix) fn fd_get(&self, fd: usize) -> Option<FdEntry> {
+        self.fds.get(fd).copied()
+    }
+
+    #[inline]
+    pub(in crate::posix) fn fd_get_mut(&mut self, fd: usize) -> Option<&mut FdEntry> {
+        self.fds.get_mut(fd)
+    }
+
+    pub(in crate::posix) fn fd_ensure(&mut self, fd: usize) -> bool {
+        if fd as u64 >= self.rlimit_nofile[1] {
+            return false;
+        }
+        self.fds.ensure_len(fd + 1, FdEntry::empty())
+    }
+
+    pub(in crate::posix) fn copy_meta_from(&mut self, src: &TaskPosix) {
+        self.ppid = src.ppid;
+        self.pgid = src.pgid;
+        self.sid = src.sid;
+        self.uid = src.uid;
+        self.euid = src.euid;
+        self.gid = src.gid;
+        self.egid = src.egid;
+        self.umask = src.umask;
+        self.cwd_len = src.cwd_len;
+        self.cwd = src.cwd;
+        self.brk_cur = src.brk_cur;
+        self.brk_min = src.brk_min;
+        self.brk_max = src.brk_max;
+        self.termios = src.termios;
+        self.sig_mask = src.sig_mask;
+        self.sig_pending = 0;
+        self.sig_actions = src.sig_actions;
+        self.tid_address = 0;
+        self.rlimit_nofile = src.rlimit_nofile;
+        self.rlimit_as = src.rlimit_as;
+        self.vm_regions.clear();
+        for &r in src.vm_regions.as_slice() {
+            if r.used {
+                let _ = self.vm_regions.push(r);
+            }
+        }
+        let _ = self.fds.ensure_len(src.fds.len(), FdEntry::empty());
+        for (i, &ent) in src.fds.as_slice().iter().enumerate() {
+            if let Some(dst) = self.fds.get_mut(i) {
+                *dst = ent;
+            }
+        }
     }
 
     pub(in crate::posix) fn is_canonical(&self) -> bool {
@@ -575,45 +633,32 @@ impl TaskPosix {
     }
 }
 
-#[derive(Copy, Clone)]
-pub(in crate::posix) struct FutexWaiter {
-    pub(in crate::posix) used: bool,
-    pub(in crate::posix) uaddr: u64,
+fn init_task_zeroed(t: &mut TaskPosix) {
+    t.pgid = 1;
+    t.sid = 1;
+    t.umask = 0o022;
+    t.cwd_len = 1;
+    t.cwd[0] = b'/';
+    t.rlimit_nofile = [DEFAULT_NOFILE_SOFT, DEFAULT_NOFILE_HARD];
+    t.rlimit_as = [128 * 1024 * 1024, 128 * 1024 * 1024];
+}
+fn init_pipe_zeroed(_: &mut PipeChan) {}
+fn init_eventfd_zeroed(_: &mut EventFdState) {}
+fn init_pty_zeroed(p: &mut PtyPair) {
+    p.locked = true;
+    p.fg_pgid = 1;
+    p.winsize = WinSize { ws_row: 36, ws_col: 120, ws_xpixel: 1200, ws_ypixel: 720 };
+}
+fn init_memfd_zeroed(_: &mut MemFdState) {}
+fn init_unix_sock_zeroed(s: &mut UnixSock) {
+    s.state = UnixSockState::Free;
+    s.peer = usize::MAX;
 }
 
-impl FutexWaiter {
-    pub(in crate::posix) const fn empty() -> Self {
-        Self { used: false, uaddr: 0 }
-    }
-}
-
-pub(in crate::posix) struct PosixTable {
-    pub(in crate::posix) tasks: [TaskPosix; MAX_TASKS],
-    pub(in crate::posix) futex_waiters: [FutexWaiter; MAX_TASKS],
-    pub(in crate::posix) poll_waiters: [bool; MAX_TASKS],
-    pub(in crate::posix) pipes: [PipeChan; MAX_PIPES],
-    pub(in crate::posix) eventfds: [EventFdState; MAX_EVENTFDS],
-    pub(in crate::posix) ptys: [PtyPair; MAX_PTYS],
-    pub(in crate::posix) memfds: [MemFdState; MAX_MEMFDS],
-    pub(in crate::posix) socks: [UnixSock; MAX_UNIX_SOCKS],
-    pub(in crate::posix) io_buf: [u8; FILE_IO_BUF],
-    pub(in crate::posix) dir_items: [Ext4DirItem; 64],
-    pub(in crate::posix) rng_seed: u64,
-}
-
-pub(in crate::posix) static POSIX_LOCK: IrqSpinlock<PosixTable> = IrqSpinlock::new(PosixTable {
-    tasks: [TaskPosix::new(); MAX_TASKS],
-    futex_waiters: [FutexWaiter::empty(); MAX_TASKS],
-    poll_waiters: [false; MAX_TASKS],
-    pipes: [PipeChan::empty(); MAX_PIPES],
-    eventfds: [EventFdState::empty(); MAX_EVENTFDS],
-    ptys: [PtyPair::empty(); MAX_PTYS],
-    memfds: [MemFdState::empty(); MAX_MEMFDS],
-    socks: [UnixSock::empty(); MAX_UNIX_SOCKS],
-    io_buf: [0u8; FILE_IO_BUF],
-    dir_items: [Ext4DirItem {
-        name: [0; 256],
-        file_type: 0,
-    }; 64],
-    rng_seed: 0x9E37_79B9_7F4A_7C15,
-});
+pub(in crate::posix) static TASKS: SlotArena<TaskPosix> = SlotArena::new(init_task_zeroed);
+pub(in crate::posix) static PIPES: SlotArena<PipeChan> = SlotArena::new(init_pipe_zeroed);
+pub(in crate::posix) static EVENTFDS: SlotArena<EventFdState> = SlotArena::new(init_eventfd_zeroed);
+pub(in crate::posix) static PTYS: SlotArena<PtyPair> = SlotArena::new(init_pty_zeroed);
+pub(in crate::posix) static MEMFDS: SlotArena<MemFdState> = SlotArena::new(init_memfd_zeroed);
+pub(in crate::posix) static UNIX_SOCKS: SlotArena<UnixSock> = SlotArena::new(init_unix_sock_zeroed);
+pub(in crate::posix) static UNIX_ALLOC_LOCK: IrqSpinlock<()> = IrqSpinlock::new(());

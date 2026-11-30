@@ -13,7 +13,7 @@ pub fn entry_len(name_len: usize) -> usize {
     (EXT4_DIRENT_HEADER + name_len + 3) & !3usize
 }
 
-/// Bounds-checked directory entry read at `offset`.
+/// Чтение записи каталога по смещению `offset` с проверкой границ.
 pub struct DirEntryView<'a> {
     pub offset: usize,
     pub inode: u32,

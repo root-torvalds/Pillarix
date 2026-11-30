@@ -177,7 +177,7 @@ void fm_pane_refresh(FmPane* p, const char* filter, FmSortMode sort, bool desc, 
 
 static int cmp_items(const FmItem* a, const FmItem* b, FmSortMode sort, bool desc) {
     if (a->file_type != b->file_type) {
-        return (a->file_type == 2) ? -1 : 1; /* folders always first */
+        return (a->file_type == 2) ? -1 : 1; /* каталоги всегда первые */
     }
     int r = 0;
     if (sort == SORT_SIZE) {

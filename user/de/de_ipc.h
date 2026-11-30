@@ -73,7 +73,7 @@ typedef struct {
     volatile uint32_t req_theme_id;
     volatile uint32_t theme_req_seq;
 
-    /* Per-Window Pixel Surface (Wayland-style SHM framebuffer) */
+    /* Поверхность пикселей окна (SHM-фреймбуфер в стиле Wayland) */
     volatile int32_t  surface_shm_id;
     volatile uint32_t surface_w;
     volatile uint32_t surface_h;
@@ -85,7 +85,7 @@ typedef struct {
     volatile uint32_t ev_write_idx;
     volatile uint32_t ev_read_idx;
     struct {
-        uint8_t  type;    /* 1=mouse_press, 2=mouse_release, 3=mouse_move, 4=key, 5=mouse_wheel */
+        uint8_t  type;    /* 1=нажатие мыши, 2=отпускание, 3=движение, 4=клавиша, 5=колесо */
         uint8_t  buttons;
         int16_t  x, y;
         int32_t  scancode;

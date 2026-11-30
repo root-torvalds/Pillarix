@@ -50,7 +50,7 @@ pub const EXT4_FT_DIR: u8 = 2;
 pub const EXT4_EXTENTS_FL: u32 = 0x0008_0000;
 pub const EXT4_DIRENT_HEADER: usize = 8;
 
-/// ext4 error codes (C ABI compatible).
+/// Коды ошибок ext4 (совместимые с C ABI).
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 #[repr(i32)]
 pub enum Ext4Error {

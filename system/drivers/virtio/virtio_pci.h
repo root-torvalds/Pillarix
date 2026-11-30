@@ -160,7 +160,7 @@ struct __attribute__((packed, aligned(4))) virtio_gpu_resource_flush {
     uint32_t padding;
 };
 
-/* User-space Hybrid VirtIO Transport ABI structures */
+/* Структуры ABI гибридного транспорта VirtIO для пространства пользователя */
 typedef struct {
     uint32_t dev_id;
     uint16_t vendor_id;

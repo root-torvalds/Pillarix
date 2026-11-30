@@ -2,15 +2,15 @@
 #include "../kernel/kernel.h"
 extern void shrink_alloc(void* ptr, unsigned long new_size);
 
-/* Dynamic loader (PLX0 + ELF64): ET_EXEC, ET_DYN (static-pie), PT_TLS, auxv */
+/* Динамический загрузчик (PLX0 + ELF64): ET_EXEC, ET_DYN (static-pie), PT_TLS, auxv */
 
-#define PX_MAX_LOAD_PROBE (32 * 1024 * 1024) /* 32 MB max binary size */
-#define USER_HEAP_RESERVE (64 * 1024 * 1024) /* 64 MB for brk/mmap */
-#define USER_STACK        (512 * 1024)       /* 512 KB user stack (needed for C++ / Qt 6) */
+#define PX_MAX_LOAD_PROBE (32 * 1024 * 1024) /* Макс. размер бинарника 32 МБ */
+#define USER_HEAP_RESERVE (64 * 1024 * 1024) /* 64 МБ под brk/mmap */
+#define USER_STACK        (512 * 1024)       /* Стек пользователя 512 КБ (нужен для C++ / Qt 6) */
 #define USER_SLOTS        MAX_TASKS
 #define MAX_CMD_ARGS      16
 
-#define ELF_MAGIC 0x464C457Fu /* "\x7FELF" */
+#define ELF_MAGIC 0x464C457Fu /* Магик "\x7FELF" */
 #define ET_EXEC   2
 #define ET_DYN    3
 #define EM_X86_64 62
@@ -19,7 +19,7 @@ extern void shrink_alloc(void* ptr, unsigned long new_size);
 #define PT_PHDR   6
 #define PT_TLS    7
 
-/* Auxiliary vector tags (Linux x86-64 ABI / musl) */
+/* Теги auxiliary vector (ABI Linux x86-64 / musl) */
 #define AT_NULL   0
 #define AT_PHDR   3
 #define AT_PHENT  4
@@ -104,7 +104,7 @@ int user_ptr_ok(uint64_t ptr, uint64_t len) {
     if (!sched_current_user_bounds(&base, &size)) return 0;
     if (len <= size && ptr >= base && (ptr - base <= size - len)) return 1;
 
-    /* Check virtual range of the ELF image itself for ET_EXEC */
+    /* Проверяем виртуальный диапазон самого ELF-образа для ET_EXEC */
     for (int i = 0; i < USER_SLOTS; i++) {
         if (user_slot_used[i] && (uint64_t)slot_mem_base[i] == base && slot_elf_va_size[i] > 0) {
             uint64_t eb = slot_elf_va_base[i];
@@ -113,7 +113,7 @@ int user_ptr_ok(uint64_t ptr, uint64_t len) {
         }
     }
 
-    /* Ensure [ptr, ptr+len) pages are mapped with PTE_US */
+    /* Гарантируем, что страницы [ptr, ptr+len) отображены с флагом PTE_US */
     if (len == 0) return 1;
     uint64_t cur_cr3 = 0;
     __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
@@ -143,19 +143,44 @@ int user_ptr_ok(uint64_t ptr, uint64_t len) {
 #define PTE_NX    (1ULL << 63)
 #define PTE_ADDR  0x000FFFFFFFFFF000ULL
 
-#define PT_POOL   512
-static uint64_t pt_pool[PT_POOL][512] __attribute__((aligned(4096)));
-static int pt_pool_used;
+#define PT_BOOTSTRAP_PAGES 512
+#define PT_SLAB_PAGES      64
+
+typedef struct PtFreeNode {
+    struct PtFreeNode* next;
+} PtFreeNode;
+
+static uint64_t pt_bootstrap_pool[PT_BOOTSTRAP_PAGES][512] __attribute__((aligned(4096)));
+static int pt_bootstrap_used = 0;
+static PtFreeNode* pt_free_list = 0;
+
+static void free_pt_page(uint64_t* pt) {
+    if (!pt) return;
+    PtFreeNode* node = (PtFreeNode*)pt;
+    node->next = pt_free_list;
+    pt_free_list = node;
+}
 
 static uint64_t* alloc_pt_page(void) {
-    if (pt_pool_used < PT_POOL) {
-        uint64_t* t = pt_pool[pt_pool_used++];
+    if (pt_free_list) {
+        uint64_t* t = (uint64_t*)pt_free_list;
+        pt_free_list = pt_free_list->next;
         for (int i = 0; i < 512; i++) t[i] = 0;
         return t;
     }
+    if (pt_bootstrap_used < PT_BOOTSTRAP_PAGES) {
+        uint64_t* t = pt_bootstrap_pool[pt_bootstrap_used++];
+        for (int i = 0; i < 512; i++) t[i] = 0;
+        return t;
+    }
+    /* Динамически расширяем переиспользуемый слэб таблиц страниц из кучи ядра */
     void* raw = 0;
-    uint64_t* t = (uint64_t*)alloc_aligned_4k(4096, &raw);
-    if (!t) return 0;
+    uint8_t* slab = (uint8_t*)alloc_aligned_4k((uint64_t)PT_SLAB_PAGES * 4096ULL, &raw);
+    if (!slab) return 0;
+    for (int p = 1; p < PT_SLAB_PAGES; p++) {
+        free_pt_page((uint64_t*)(slab + (uint64_t)p * 4096ULL));
+    }
+    uint64_t* t = (uint64_t*)slab;
     for (int i = 0; i < 512; i++) t[i] = 0;
     return t;
 }
@@ -192,7 +217,7 @@ static uint64_t vm_create_user_cr3(void) {
     }
     for (int i = 0; i < 512; i++) u_pml4[i] = k_pml4[i];
 
-    /* Private copy of PDPT[0] and PD[0] so ET_EXEC processes don't collide at 0x400000 */
+    /* Приватная копия PDPT[0] и PD[0], чтобы ET_EXEC процессы не пересекались по 0x400000 */
     if (k_pml4[0] & PTE_P) {
         uint64_t* k_pdpt = (uint64_t*)(k_pml4[0] & PTE_ADDR);
         uint64_t* u_pdpt = alloc_pt_page();
@@ -507,7 +532,7 @@ static uint64_t setup_user_args_elf(uint8_t* mem, uint64_t total_size, const cha
     }
     env_ptrs[3] = 0;
 
-    /* 16 random bytes for AT_RANDOM (stack canary / arc4random) */
+    /* 16 случайных байт для AT_RANDOM (канарейка стека / arc4random) */
     uint8_t* rand_bytes = (uint8_t*)(top - 1040);
     uint64_t s = read_tsc_seed() ^ 0x9E3779B97F4A7C15ULL;
     for (int i = 0; i < 16; i++) {
@@ -648,7 +673,7 @@ static int load_elf64_into_slot(int slot, uint64_t target_cr3, const uint8_t* ra
     return 0;
 }
 
-/* Initial TLS block (x86-64 Variant II: [tdata/tbss][TCB(self)]) */
+/* Начальный блок TLS (x86-64 Variant II: [tdata/tbss][TCB(self)]) */
 static uint64_t init_elf_tls_block(const Elf64_TlsInfo* tls, uint64_t* heap_cursor) {
     if (!tls || !tls->has_tls || tls->tls_memsz == 0) return 0;
 
@@ -663,7 +688,7 @@ static uint64_t init_elf_tls_block(const Elf64_TlsInfo* tls, uint64_t* heap_curs
 
     uint64_t tcb_addr = base + tls_sz;
     uint64_t* tcb = (uint64_t*)tcb_addr;
-    tcb[0] = tcb_addr; /* %fs:0 -> self pointer */
+    tcb[0] = tcb_addr; /* %fs:0 -> указатель на себя */
     for (int i = 1; i < 8; i++) tcb[i] = 0;
 
     *heap_cursor = ((tcb_addr + 64) + 4095ULL) & ~4095ULL;

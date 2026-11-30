@@ -630,7 +630,7 @@ void QPillarixIntegration::handleScancode(QWindow* qwin, int sc) const {
     }
 }
 
-/* Plugin Factory */
+/* Фабрика плагинов */
 
 QPlatformIntegration* QPillarixIntegrationPlugin::create(const QString& system, const QStringList&) {
     if (system.compare(QLatin1String("pillarix"), Qt::CaseInsensitive) == 0) {

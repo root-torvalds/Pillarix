@@ -11,7 +11,7 @@ use crate::ffi::{
 use super::uaccess::{copy_user_cstr, write_to_user};
 
 const MAX_TASKS: u64 = 128;
-const TASK_INFO_SIZE: u64 = 96; // sizeof(task_info_t) in sched.h
+const TASK_INFO_SIZE: u64 = 96; // Размер структуры task_info_t в sched.h
 
 #[repr(C, packed)]
 #[derive(Copy, Clone)]

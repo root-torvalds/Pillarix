@@ -295,7 +295,7 @@ static int32_t icos16(int angle16) {
 
 /* Возвращает математический угол точки (dx, -dy) в 1/16 градуса [0..5759] */
 static int iatan2_16(int64_t dx, int64_t dy_screen) {
-    int64_t dy = -dy_screen; /* В Qt 0° справа, 90° сверху */
+    int64_t dy = -dy_screen; /* В Qt 0 град. справа, 90 град. сверху */
     if (dx == 0 && dy == 0) return 0;
 
     int64_t ax = dx < 0 ? -dx : dx;
@@ -516,7 +516,7 @@ void drawArc(int x, int y, int width, int height,
     }
 }
 
-/* Filled anti-aliased pie slice */
+/* Залитый сглаженный сектор круга */
 void drawPie(int x, int y, int width, int height,
              int startAngle, int spanAngle,
              uint8_t r, uint8_t g, uint8_t b, uint8_t a) {

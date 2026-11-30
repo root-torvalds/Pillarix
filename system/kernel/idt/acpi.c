@@ -29,7 +29,7 @@ struct ACPISDTHeader {
 
 struct MADT {
     struct ACPISDTHeader header;
-    uint32_t lica;               // Local Interrupt Controller Address (0xFEE00000)
+    uint32_t lica;               // Адрес локального контроллера прерываний (0xFEE00000)
     uint32_t flags;
 } __attribute__((packed));
 
@@ -39,7 +39,7 @@ struct MADT_LocalAPIC {
     uint8_t length;
     uint8_t acpi_processor_id;
     uint8_t apic_id;
-    uint32_t flags;              // bit 0: Enabled, bit 1: Online Capable
+    uint32_t flags;              // бит 0: включен, бит 1: готов к запуску
 } __attribute__((packed));
 
 // Запись I/O APIC (Тип 1)

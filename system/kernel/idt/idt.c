@@ -38,23 +38,23 @@ void init_idt(void) {
         set_gate(i, dummy_address, 0x8E);
     }
 
-    // LAPIC timer (vec 32) - task switching
+    // Таймер LAPIC (вектор 32) - переключение задач
     set_gate(32, (uint64_t)timer_handler_asm, 0x8E);
 
-    // Keyboard (vec 33) & mouse (vec 0x2C)
+    // Клавиатура (вектор 33) и мышь (вектор 0x2C)
     set_gate(33, (uint64_t)keyboard_handler_asm, 0x8E);
     set_gate(0x2C, (uint64_t)mouse_handler_asm, 0x8E);
 
-    // CPU exceptions (0..31)
+    // Исключения CPU (0..31)
     for (int v = 0; v < 32; v++) {
         if ((v >= 8 && v <= 12) || v == 15) continue;
         set_gate(v, (uint64_t)exception_stubs + 16 * v, 0x8E);
     }
 
-    // Syscalls: int 0x80 (DPL=3)
+    // Системные вызовы: int 0x80 (DPL=3)
     set_gate(SYSCALL_VECTOR, (uint64_t)syscall_handler_asm, 0xEF);
 
-    // Software yield: int 0x81
+    // Программная передача управления: int 0x81
     set_gate(0x81, (uint64_t)sched_yield_asm, 0x8E);
 
     load_idt_ap();

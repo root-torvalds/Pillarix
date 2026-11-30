@@ -4,7 +4,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 const RFLAGS_IF: u64 = 1 << 9;
 
-/// IRQ-safe spinlock that saves and restores the CPU interrupt flag across the critical section.
+/// IRQ-безопасный спинлок: сохраняет и восстанавливает флаг прерываний CPU вокруг критической секции.
 pub struct IrqSpinlock<T> {
     locked: AtomicBool,
     data: UnsafeCell<T>,

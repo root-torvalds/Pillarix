@@ -7,7 +7,7 @@
 #include "px.h"
 #endif
 
-/* Pillarix C Compiler (cc.c) -> PLX0 x86-64 */
+/* Компилятор C для Pillarix (cc.c) -> PLX0 x86-64 */
 
 #define SRC_MAX     40960
 #define OUT_MAX     81920
@@ -163,7 +163,7 @@ static int loop_depth = 0;
 
 static int had_error = 0;
 
-/* Utils */
+/* Утилиты */
 static int c_strlen(const char* s) { int n = 0; while (s[n]) n++; return n; }
 static int c_strcmp(const char* a, const char* b) {
     int i = 0;
@@ -218,7 +218,7 @@ static void compile_error(int line, const char* msg) {
     out_str("]\n");
 }
 
-/* Built-in headers */
+/* Встроенные заголовки */
 static const char builtin_px_h[] =
 "#pragma once\n"
 "typedef unsigned char uint8_t;\n"
@@ -558,7 +558,7 @@ static const char builtin_wm_h[] =
 "  swapBuffers();\n"
 "}\n";
 
-/* Preprocessor */
+/* Препроцессор */
 static int find_macro(const char* name) {
     for (int i = nmacros - 1; i >= 0; i--) {
         if (c_strcmp(macros[i].name, name) == 0) return i;
@@ -739,7 +739,7 @@ static void pp_process(const char* src, int len, const char* filename) {
     pp_buf[pp_len] = '\0';
 }
 
-/* Lexer + macro expansion */
+/* Лексер и раскрытие макросов */
 static int is_alpha(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; }
 static int is_digit(char c) { return c >= '0' && c <= '9'; }
 static int is_alnum(char c) { return is_alpha(c) || is_digit(c); }
@@ -893,7 +893,7 @@ static void lex_str(const char* s, int len, int cur_line) {
                                         for (int k = 0; margs[va][k] && ep < 500; k++) exp[ep++] = margs[va][k];
                                     }
                                 }
-                                bi += 15; /* skip ", ##__VA_ARGS__" */
+                                bi += 15; /* пропускаем ", ##__VA_ARGS__" */
                                 continue;
                             }
                             if (is_alpha(b[bi])) {
@@ -985,7 +985,7 @@ static void lex_str(const char* s, int len, int cur_line) {
     }
 }
 
-/* x86-64 emitter */
+/* Генератор кода x86-64 */
 static void emit1(uint8_t b) { if (code_len < OUT_MAX) code[code_len++] = b; }
 static void emit2(uint8_t b1, uint8_t b2) { emit1(b1); emit1(b2); }
 static void emit3(uint8_t b1, uint8_t b2, uint8_t b3) { emit1(b1); emit1(b2); emit1(b3); }
@@ -1008,7 +1008,7 @@ static int emit_jmp(void) { emit1(0xE9); int p = code_len; emit32(0); return p; 
 static int emit_jz(void) { emit3(0x48, 0x85, 0xC0); emit2(0x0F, 0x84); int p = code_len; emit32(0); return p; }
 static int emit_jnz(void) { emit3(0x48, 0x85, 0xC0); emit2(0x0F, 0x85); int p = code_len; emit32(0); return p; }
 
-/* Types, structs, enums */
+/* Типы, структуры, перечисления */
 static Token* cur(void) { return &toks[tidx]; }
 static int accept(int k) { if (cur()->kind == k) { tidx++; return 1; } return 0; }
 static void expect(int k, const char* msg) { if (!accept(k)) compile_error(cur()->line, msg); }
@@ -1210,7 +1210,7 @@ static int add_sym(const char* name, int kind, Type t, int offset) {
     return idx;
 }
 
-/* Load/store codegen */
+/* Генерация загрузки и сохранения */
 static void emit_load(Type t) {
     if (t.ptr == 0 && t.base == TY_STRUCT) {
         int sz = type_elem_size(t);
@@ -1406,7 +1406,7 @@ static Type primary_expr(void) {
             is_lvalue = 1;
             return syms[s].type;
         }
-        /* Undeclared function, create forward symbol */
+        /* Необъявленная функция, создаем упреждающий символ */
         s = add_sym(name, SYM_FUNC, (Type){ TY_INT, 0, 0, 0, -1, 0 }, 0);
         emit3(0x48, 0x8D, 0x05);
         add_fix(FIX_CALL, code_len, s);
@@ -1885,7 +1885,7 @@ static Type expr(void) {
     return t;
 }
 
-/* Statements */
+/* Операторы */
 static void stmt(void);
 
 static void parse_local_decl(void) {
@@ -2009,7 +2009,7 @@ static void stmt(void) {
     expect(';', "expected ';'");
 }
 
-/* Top-level */
+/* Верхний уровень */
 static void parse_top_level(void) {
     while (cur()->kind != TK_EOF && !had_error) {
         if (accept(TK_TYPEDEF)) {

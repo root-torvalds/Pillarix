@@ -41,7 +41,7 @@ typedef enum {
 
 typedef struct {
     char     name[256];
-    uint8_t  file_type; /* 2 = dir, 1 = file */
+    uint8_t  file_type; /* 2 = каталог, 1 = файл */
     uint32_t size;
 } FmItem;
 
@@ -57,7 +57,7 @@ typedef struct {
     int    filtered_count;
 
     int    scroll;
-    int    selected; /* index into filtered[] or -1 */
+    int    selected; /* индекс в filtered[] или -1 */
     int    hovered;
 } FmPane;
 
@@ -72,7 +72,7 @@ typedef struct {
     int    active_tab;
 
     bool   split_mode;
-    int    active_pane; /* 0 = left/active tab, 1 = right split pane */
+    int    active_pane; /* 0 = левая/активная вкладка, 1 = правая панель */
     FmPane right_pane;
 
     FmViewMode view_mode;

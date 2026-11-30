@@ -2,7 +2,7 @@
 #include "fm_vfs.h"
 #include "app_gfx.h"
 
-/* Breeze Dark palette */
+/* Палитра Breeze Dark */
 #define C_BG_WINDOW     app_rgb(35, 38, 41)
 #define C_BG_VIEW       app_rgb(27, 30, 32)
 #define C_BG_SIDEBAR    app_rgb(30, 33, 36)
@@ -311,7 +311,7 @@ static void draw_statusbar(DeWindowIpc* ipc, const FmState* st, int32_t w, int32
     char summary[64];
     summary[0] = '\0';
     char tmp[16];
-    /* Simple inline formatting */
+    /* Простое встроенное форматирование */
     int k = 0;
     int vals[2] = { dirs, files };
     const char* lbls[2] = { " folders, ", " files" };
@@ -442,7 +442,7 @@ void fm_ui_render(DeWindowIpc* ipc, const FmState* st) {
 
 int fm_ui_toolbar_hit(int32_t mx, int32_t my, int32_t win_w) {
     if (my < 6 || my > 32) return 0;
-    if (mx >= win_w - 160 && mx <= win_w - 8 && win_w - 160 > 654) return 100; /* filter box */
+    if (mx >= win_w - 160 && mx <= win_w - 8 && win_w - 160 > 654) return 100; /* поле фильтра */
     for (int i = 0; i < TB_BTN_COUNT; i++) {
         if (mx >= tb_buttons[i].x && mx <= tb_buttons[i].x + tb_buttons[i].w) {
             return tb_buttons[i].id;

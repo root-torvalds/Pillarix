@@ -8,7 +8,7 @@ use crate::syscall::shm_get_region;
 pub const MAX_SERVICES: usize = 16;
 pub const SVC_NAME_LEN: usize = 32;
 pub const SVC_Q_CAP: usize = 8;
-pub const SVC_SLOT_STRIDE: usize = 262144; // 256 KiB per request slot (8 * 256 KiB = 2 MiB SHM)
+pub const SVC_SLOT_STRIDE: usize = 262144; // 256 КиБ на слот запроса (8 * 256 КиБ = 2 МиБ SHM)
 
 #[derive(Copy, Clone, Eq, PartialEq)]
 #[repr(u8)]
@@ -149,13 +149,13 @@ pub fn svc_owner_tid(name: &str) -> Option<i32> {
 pub fn svc_register(name: &str, shm_id: i32) -> i64 {
     let nb = name.as_bytes();
     if nb.is_empty() || nb.len() >= SVC_NAME_LEN {
-        return -22; // EINVAL
+        return -22; // EINVAL: неверный аргумент
     }
     let Some((shm_ptr, shm_size)) = shm_get_region(shm_id) else {
         return -22;
     };
     if shm_size < SVC_Q_CAP * SVC_SLOT_STRIDE {
-        return -12; // ENOMEM
+        return -12; // ENOMEM: нет памяти
     }
     let tid = unsafe { sched_current_tid() };
     let mut tbl = SVC_LOCK.lock();
@@ -170,7 +170,7 @@ pub fn svc_register(name: &str, shm_id: i32) -> i64 {
             }
         }
         let Some(i) = free_idx else {
-            return -28; // ENOSPC
+            return -28; // ENOSPC: нет места
         };
         i
     };
@@ -260,10 +260,10 @@ pub fn svc_call_kernel(
     loop {
         let mut tbl = SVC_LOCK.lock();
         let Some(sid) = find_svc_idx(&tbl, name.as_bytes()) else {
-            return Err(-2); // ENOENT
+            return Err(-2); // ENOENT: не найдено
         };
         if tbl.entries[sid].owner_tid == caller_tid && caller_tid >= 0 {
-            return Err(-35); // EDEADLK
+            return Err(-35); // EDEADLK: взаимоблокировка
         }
         let mut free_r = None;
         for r in 0..SVC_Q_CAP {

@@ -3,7 +3,7 @@
 #include "ttf.h"
 #include "de/de_ipc.h"
 
-/* mterm - terminal emulator (renders to DE SHM surface or directly to FB) */
+/* mterm - эмулятор терминала (рендерит в SHM-поверхность DE или напрямую в FB) */
 
 PX_ICON("term");
 
@@ -32,7 +32,7 @@ static const TermTheme g_themes[4] = {
 typedef struct __attribute__((packed)) {
     uint16_t ch;
     Rgb fg, bg;
-    uint8_t flags; /* 1=bold, 2=underline, 4=inverse */
+    uint8_t flags; /* 1=жирный, 2=подчеркнутый, 4=инверсия */
 } TermCell;
 
 typedef struct {
@@ -304,7 +304,7 @@ static int create_tab(int idx) {
     return idx;
 }
 
-/* Render into RGB32 buffer (SHM surface or FB) */
+/* Отрисовка в буфер RGB32 (SHM-поверхность или FB) */
 static inline void surf_px(uint32_t* buf, int32_t sw, int32_t sh, int32_t x, int32_t y, Rgb c, uint8_t a) {
     if (x < 0 || x >= sw || y < 0 || y >= sh || a == 0) return;
     uint32_t idx = (uint32_t)(y * sw + x);

@@ -357,7 +357,7 @@ int main(int argc, char **argv) {
 
         if (!g_dirty && now - last_tick >= 100) {
             last_tick = now;
-            /* Partial update for panel clock only to avoid full-screen 8.3 MB blits. */
+            /* Частичное обновление только часов на панели, чтобы не копировать весь экран (8.3 МБ). */
             int32_t py = SCREEN_H - g_theme.dock_h;
             de_gfx_set_clip((DeRect){ SCREEN_W - 220, py, 220, g_theme.dock_h });
             de_panel_render(&g_panel, &g_wm, &g_theme, cur_mx, cur_my, now);

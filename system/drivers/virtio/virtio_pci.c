@@ -54,7 +54,8 @@ uint8_t pci_read_config_byte(uint8_t bus, uint8_t slot, uint8_t func, uint8_t of
 }
 
 uint64_t kernel_virtual_to_physical(void *virtual_addr) {
-    return (uint64_t)virtual_addr;
+    if (!virtual_addr) return 0;
+    return vm_virt_to_phys((uint64_t)(uintptr_t)virtual_addr);
 }
 
 static void* alloc_dma_4k(uint32_t size, void** out_raw) {
@@ -142,7 +143,7 @@ static int virtio_pci_parse_caps(virtio_pci_device_t *vdev, uint8_t bus, uint8_t
     vdev->device_cfg = 0;
     vdev->notify_base_addr = 0;
 
-    /* Enable PCI Memory Space (bit 1) and Bus Master (bit 2) */
+    /* Включаем PCI Memory Space (бит 1) и Bus Master (бит 2) */
     uint32_t cmd_sts = pci_read_config_dword(bus, slot, func, 0x04);
     if ((cmd_sts & 0x06) != 0x06) {
         pci_write_config_dword(bus, slot, func, 0x04, (cmd_sts & 0xFFFF) | 0x06);
@@ -254,7 +255,7 @@ int virtio_hybrid_open(uint32_t dev_id, uint32_t feat_low, uint32_t feat_high, i
     if ((int)dev_id >= virtio_dev_count) return -1;
     virtio_pci_device_t *vdev = &virtio_devs[dev_id];
     if (!vdev->present) return -1;
-    if (vdev->owner_tgid >= 0 && vdev->owner_tgid != tgid) return -13; /* EACCES */
+    if (vdev->owner_tgid >= 0 && vdev->owner_tgid != tgid) return -13; /* EACCES: доступ запрещен */
 
     volatile struct virtio_pci_common_cfg *cfg = vdev->common_cfg;
     cfg->device_status = VIRTIO_STATUS_RESET;
@@ -273,7 +274,7 @@ int virtio_hybrid_open(uint32_t dev_id, uint32_t feat_low, uint32_t feat_high, i
     cfg->driver_feature_select = 0;
     cfg->driver_feature = host_low & feat_low;
     cfg->driver_feature_select = 1;
-    cfg->driver_feature = (host_high & feat_high) | (host_high & 1U); /* keep VIRTIO_F_VERSION_1 */
+    cfg->driver_feature = (host_high & feat_high) | (host_high & 1U); /* Оставляем бит VIRTIO_F_VERSION_1 */
 
     cfg->device_status |= VIRTIO_STATUS_FEATURES_OK;
     if ((cfg->device_status & VIRTIO_STATUS_FEATURES_OK) == 0) {
@@ -375,7 +376,7 @@ int virtio_hybrid_kick(uint32_t dev_id, uint16_t queue_idx, uint32_t flags, int 
             uint64_t addr = q->desc[cur].addr;
             uint32_t len  = q->desc[cur].len;
             if (!virtio_dma_region_ok(tgid, addr, len)) {
-                return -13; /* Rejected unsafe DMA address */
+                return -13; /* Небезопасный DMA-адрес отклонен */
             }
             if (!(q->desc[cur].flags & VIRTQ_DESC_F_NEXT)) break;
             cur = q->desc[cur].next;
@@ -396,7 +397,7 @@ int virtio_hybrid_kick(uint32_t dev_id, uint16_t queue_idx, uint32_t flags, int 
             __asm__ volatile("pause");
             if (++spin > 50000000U) {
                 spin_unlock_irqrestore(&virtio_q_lock, irq_flags);
-                return -110; /* ETIMEDOUT */
+                return -110; /* ETIMEDOUT: таймаут ожидания */
             }
         }
         q->last_seen_used = q->used->idx;
@@ -417,7 +418,7 @@ int virtio_hybrid_read_cfg(uint32_t dev_id, uint32_t offset, uint32_t len, void 
     return 0;
 }
 
-/* Legacy kernel-compatible wrappers (kept for display_manager fast-path) */
+/* Устаревшие обертки для совместимости с ядром (для быстрого пути display_manager) */
 int virtio_pci_init_device(virtio_pci_device_t *vdev, uint8_t bus, uint8_t slot, uint8_t func) {
     int r = virtio_pci_parse_caps(vdev, bus, slot, func);
     if (r != 0) return r;

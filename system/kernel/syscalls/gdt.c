@@ -1,7 +1,7 @@
 #include <stdint.h>
 #include "../kernel/kernel.h"
 
-#define GDT_ENTRIES 7   /* 0:null, 1:kcode, 2:kdata, 3:udata, 4:ucode, 5..6:TSS */
+#define GDT_ENTRIES 7   /* 0:пустой, 1:код ядра, 2:данные ядра, 3:данные польз., 4:код польз., 5..6:TSS */
 #define KSTACK_SIZE (16 * 1024)
 
 #define MSR_EFER           0xC0000080U
@@ -53,14 +53,14 @@ static inline void wrmsr(uint32_t msr, uint64_t val) {
 
 static void init_syscall_msr_cpu(int cpu_id) {
     uint64_t efer = rdmsr(MSR_EFER);
-    efer |= 1ULL; /* EFER.SCE */
+    efer |= 1ULL; /* Бит EFER.SCE */
     wrmsr(MSR_EFER, efer);
 
     /* STAR[47:32] = KERNEL_CS (0x08), STAR[63:48] = 0x10 -> sysretq CS=0x23, SS=0x1B */
     uint64_t star = ((uint64_t)0x0010ULL << 48) | ((uint64_t)KERNEL_CS << 32);
     wrmsr(MSR_STAR, star);
     wrmsr(MSR_LSTAR, (uint64_t)linux_syscall_entry_asm);
-    wrmsr(MSR_FMASK, 0x200ULL); /* clear IF on syscall entry */
+    wrmsr(MSR_FMASK, 0x200ULL); /* Сбрасываем IF при входе в syscall */
 
     cpu_syscall_data[cpu_id].kstack = (uint64_t)(cpu_kstack[cpu_id] + KSTACK_SIZE);
     cpu_syscall_data[cpu_id].user_rsp = 0;
@@ -76,10 +76,10 @@ void init_gdt_cpu(int cpu_id) {
     struct Tss* tss = &cpu_tss[cpu_id];
 
     gdt[0] = 0ULL;
-    gdt[1] = 0x00AF9A000000FFFFULL;   /* 0x08: kernel code 64-bit */
-    gdt[2] = 0x00CF92000000FFFFULL;   /* 0x10: kernel data */
-    gdt[3] = 0x00CFF2000000FFFFULL;   /* 0x18: user data (DPL=3) */
-    gdt[4] = 0x00AFFA000000FFFFULL;   /* 0x20: user code 64-bit (DPL=3) */
+    gdt[1] = 0x00AF9A000000FFFFULL;   /* 0x08: 64-битный код ядра */
+    gdt[2] = 0x00CF92000000FFFFULL;   /* 0x10: данные ядра */
+    gdt[3] = 0x00CFF2000000FFFFULL;   /* 0x18: данные пользователя (DPL=3) */
+    gdt[4] = 0x00AFFA000000FFFFULL;   /* 0x20: 64-битный код пользователя (DPL=3) */
 
     uint64_t base  = (uint64_t)tss;
     uint64_t limit = sizeof(struct Tss) - 1;

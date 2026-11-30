@@ -10,7 +10,7 @@ typedef struct {
     char comment[48];
     char exec_path[96];
     char icon[16];
-    int  category; /* 1 = System, 2 = Utilities */
+    int  category; /* 1 = Система, 2 = Утилиты */
     int  app_id;   /* >= 0 -> cb->on_open_app(app_id), -1 -> sys_spawn(exec_path) */
 } DeDesktopApp;
 

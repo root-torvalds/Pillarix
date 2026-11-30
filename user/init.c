@@ -113,7 +113,7 @@ int main(int argc, char **argv) {
         sys_wait(g_bg_tids[i]);
     }
 
-    /* Fallback recovery shell if the graphical session exits or autostart is empty. */
+    /* Запасная консоль восстановления, если графическая сессия завершилась или автозапуск пуст. */
     for (;;) {
         int tid = sys_spawn_args("/apps/core/msh", "--no-autostart");
         if (tid < 0) {

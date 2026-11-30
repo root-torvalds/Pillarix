@@ -94,13 +94,13 @@ static inline DeTheme de_theme_get(DeThemeId id) {
         t.wp_bot   = DE_RGB(24, 44, 68);
         t.wp_glow1 = DE_RGB(61, 174, 233);
         t.wp_glow2 = DE_RGB(29, 153, 147);
-        t.panel_bg = DE_RGBA(35, 38, 41, 240); /* #232629 Breeze Dark */
+        t.panel_bg = DE_RGBA(35, 38, 41, 240); /* #232629 фон Breeze Dark */
         t.panel_border = DE_RGB(77, 84, 93);
         t.dock_bg  = t.panel_bg;
         t.win_bg   = DE_RGB(35, 38, 41);
-        t.win_header = DE_RGB(49, 54, 59);     /* #31363b Breeze Header */
+        t.win_header = DE_RGB(49, 54, 59);     /* #31363b заголовок Breeze */
         t.win_header_inactive = DE_RGB(39, 43, 47);
-        t.border_active   = DE_RGB(61, 174, 233); /* #3daee9 Breeze Cyan */
+        t.border_active   = DE_RGB(61, 174, 233); /* #3daee9 акцент Breeze Cyan */
         t.border_inactive = DE_RGB(68, 74, 82);
         t.accent     = DE_RGB(61, 174, 233);
         t.accent_alt = DE_RGB(29, 153, 147);

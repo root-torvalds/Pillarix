@@ -16,7 +16,7 @@ typedef struct {
 
 void fm_ui_render(DeWindowIpc* ipc, const FmState* st);
 
-/* Hit-testing helpers shared between renderer and event loop */
+/* Вспомогательные функции проверки попадания для рендера и цикла событий */
 int  fm_ui_toolbar_hit(int32_t mx, int32_t my, int32_t win_w);
 int  fm_ui_sidebar_hit(int32_t mx, int32_t my);
 int  fm_ui_tab_hit(const FmState* st, int32_t mx, int32_t my, int32_t win_w, bool* out_close, bool* out_new);
