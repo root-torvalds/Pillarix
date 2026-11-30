@@ -2,6 +2,7 @@
 #include "de_types.h"
 #include "de_theme.h"
 #include "de_ipc.h"
+#include "de_proto.h"
 
 typedef enum {
     DE_CMD_RECT = 0,
@@ -41,7 +42,18 @@ struct DeWindow {
     char     title[64];
     DeColor  bg_color;
 
-    /* SHM IPC для изолированных дочерних процессов */
+    /* AF_UNIX + memfd_create IPC (Wayland-style) */
+    int          sock_fd;
+    uint32_t     client_win_id;
+    int          surface_memfd;
+    uint32_t     surface_w;
+    uint32_t     surface_h;
+    uint64_t     surface_map_len;
+    bool         surface_dirty;
+    int32_t      dmg_x, dmg_y, dmg_w, dmg_h;
+    int32_t      last_sent_x, last_sent_y, last_sent_w, last_sent_h;
+
+    /* Legacy SHM IPC fallback */
     DeWindowIpc* shm_ipc;
     int          shm_id;
     int          child_tid;
@@ -67,6 +79,10 @@ typedef struct {
     DeWindow* z_order[DE_MAX_WINDOWS];
     uint32_t  count;
     DeWindow* focused;
+
+    int       listen_fd;
+    int       client_fds[DE_MAX_WINDOWS];
+    char      clip_text[64];
 
     DeWindow* drag_win;
     int32_t   drag_off_x;
@@ -101,6 +117,7 @@ void de_win_button(DeWindow* win, const char* label, int32_t x, int32_t y, int32
 bool de_wm_handle_mouse(DeWindowManager* wm, const DeTheme* theme, int32_t mx, int32_t my,
                         uint32_t buttons, uint32_t prev_buttons, int32_t wheel, bool mouse_moved);
 void de_wm_send_key(DeWindowManager* wm, int sc);
+bool de_wm_poll_sockets(DeWindowManager* wm, const DeTheme* theme, int* out_req_theme);
 bool de_wm_poll_shm(DeWindowManager* wm, const DeTheme* theme, int* out_req_theme);
 bool de_wm_flush_dirty_shm(DeWindowManager* wm, const DeTheme* theme);
 void de_wm_render(DeWindowManager* wm, const DeTheme* theme, int32_t mx, int32_t my);

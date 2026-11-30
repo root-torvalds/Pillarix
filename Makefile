@@ -92,7 +92,7 @@ run:
 		-smp 6 \
 		-enable-kvm \
 		-bios ./OVMF.fd \
-		-m 512M \
+		-m 1024M \
 		-vga virtio \
 		-global virtio-gpu-pci.xres=1920 \
 		-global virtio-gpu-pci.yres=1080 \
@@ -162,7 +162,7 @@ DE_SRCS = user/de/main.c \
           user/de/de_apps.c
 
 DE_OBJS   = $(patsubst user/de/%.c,build/de_%.o,$(DE_SRCS))
-DE_APPS   = files mon settings about
+DE_APPS   = mon settings about
 DE_CFLAGS = $(USER_CFLAGS) -Iuser/de
 
 build/de_%.o: user/de/%.c | build_dir
@@ -170,6 +170,17 @@ build/de_%.o: user/de/%.c | build_dir
 
 build/de_app_%.o: user/de/apps/app_%.c | build_dir
 	gcc $(DE_CFLAGS) -Iuser/de/apps -c $< -o $@
+
+FILES_SRCS = $(wildcard user/de/apps/files/*.c)
+FILES_OBJS = $(patsubst user/de/apps/files/%.c,build/files_%.o,$(FILES_SRCS))
+
+build/files_%.o: user/de/apps/files/%.c | build_dir
+	gcc $(DE_CFLAGS) -Iuser/de/apps -Iuser/de/apps/files -c $< -o $@
+
+build/de_files.plx: $(FILES_OBJS) | build_dir
+	nasm -f elf64 user/crt0.asm -o build/crt0.o
+	ld -z max-page-size=0x10 -T user/user.ld -o build/de_files.elf build/crt0.o $(FILES_OBJS)
+	objcopy -O binary build/de_files.elf $@
 
 build/de_%.plx: build/de_app_%.o | build_dir
 	nasm -f elf64 user/crt0.asm -o build/crt0.o
@@ -216,37 +227,81 @@ phase2-test: | build_dir
 	$(MUSL_CXX) $(MUSL_CXXFLAGS) user/test_phase2.cpp $(MUSL_LDFLAGS) -o build/test_phase2.elf
 	./utils/put_plx disk.img build/test_phase2.elf /test_phase2
 
+ifneq ($(wildcard /opt/pillarix-qt6-shared/lib/libQt6Widgets.so.6),)
+SHARED_QT ?= 1
+else
+SHARED_QT ?= 0
+endif
+
+ifeq ($(SHARED_QT),1)
+QT6_PREFIX ?= /opt/pillarix-qt6-shared
+QT_CMAKE_EXTRA = -DPILLARIX_SHARED=ON
+else
 QT6_PREFIX ?= /opt/pillarix-qt6
+QT_CMAKE_EXTRA = -DPILLARIX_SHARED=OFF
+endif
+
+install-libs:
+	@mkdir -p build/shared_libs
+	@printf "/lib\n/usr/lib\n" > build/ld-musl-x86_64.path
+	./utils/put_plx disk.img build/ld-musl-x86_64.path /etc/ld-musl-x86_64.path
+	@if [ -f "$(MUSL_PREFIX)/x86_64-linux-musl/lib/libc.so" ]; then \
+		./utils/put_plx disk.img "$(MUSL_PREFIX)/x86_64-linux-musl/lib/libc.so" /lib/ld-musl-x86_64.so.1; \
+		./utils/put_plx disk.img "$(MUSL_PREFIX)/x86_64-linux-musl/lib/libc.so" /lib/libc.so; \
+	fi
+	@for d in "$(MUSL_PREFIX)/x86_64-linux-musl/lib" "$(MUSL_PREFIX)/x86_64-linux-musl/lib64"; do \
+		for f in libstdc++.so.6 libgcc_s.so.1; do \
+			if [ -f "$$d/$$f" ]; then \
+				cp -L "$$d/$$f" "build/shared_libs/$$f"; \
+				$(MUSL_PREFIX)/bin/x86_64-linux-musl-strip --strip-unneeded "build/shared_libs/$$f" 2>/dev/null || true; \
+				./utils/put_plx disk.img "build/shared_libs/$$f" /lib/$$f; \
+			fi; \
+		done; \
+	done
+	@for f in libQt6Core.so.6 libQt6Gui.so.6 libQt6Widgets.so.6; do \
+		if [ -f "$(QT6_PREFIX)/lib/$$f" ]; then \
+			cp -L "$(QT6_PREFIX)/lib/$$f" "build/shared_libs/$$f"; \
+			$(MUSL_PREFIX)/bin/x86_64-linux-musl-strip --strip-unneeded "build/shared_libs/$$f" 2>/dev/null || true; \
+			./utils/put_plx disk.img "build/shared_libs/$$f" /lib/$$f; \
+		else \
+			echo "WARNING: $(QT6_PREFIX)/lib/$$f not found (run QT6_SHARED=1 ./build_qt6.sh)"; \
+		fi; \
+	done
 
 qt-test: | build_dir
-	$(QT6_PREFIX)/bin/qt-cmake -S user/qt_test -B build/qt_test -G Ninja -DCMAKE_BUILD_TYPE=Release
+	$(QT6_PREFIX)/bin/qt-cmake -S user/qt_test -B build/qt_test -G Ninja -DCMAKE_BUILD_TYPE=Release $(QT_CMAKE_EXTRA)
 	cmake --build build/qt_test --parallel
 	./utils/put_plx disk.img build/qt_test/test_qt_core /test_qt_core
 
 qt-widgets-test: | build_dir
-	$(QT6_PREFIX)/bin/qt-cmake -S user/qt_widgets_test -B build/qt_widgets_test -G Ninja -DCMAKE_BUILD_TYPE=Release
+	$(QT6_PREFIX)/bin/qt-cmake -S user/qt_widgets_test -B build/qt_widgets_test -G Ninja -DCMAKE_BUILD_TYPE=Release $(QT_CMAKE_EXTRA)
 	cmake --build build/qt_widgets_test --parallel
 	./utils/put_plx disk.img build/qt_widgets_test/test_qt_widgets /test_qt_widgets
 
 pillarix-shell: | build_dir
-	$(QT6_PREFIX)/bin/qt-cmake -S user/pillarix_shell -B build/pillarix_shell -G Ninja -DCMAKE_BUILD_TYPE=Release
+	$(QT6_PREFIX)/bin/qt-cmake -S user/pillarix_shell -B build/pillarix_shell -G Ninja -DCMAKE_BUILD_TYPE=Release $(QT_CMAKE_EXTRA)
 	cmake --build build/pillarix_shell --parallel
 	./utils/put_plx disk.img build/pillarix_shell/pillarix_shell /pillarix_shell
 
 de-term: | build_dir
-	$(QT6_PREFIX)/bin/qt-cmake -S user/de_term_qt -B build/de_term_qt -G Ninja -DCMAKE_BUILD_TYPE=Release
+	$(QT6_PREFIX)/bin/qt-cmake -S user/de_term_qt -B build/de_term_qt -G Ninja -DCMAKE_BUILD_TYPE=Release $(QT_CMAKE_EXTRA)
 	cmake --build build/de_term_qt --parallel
 	./utils/put_plx disk.img build/de_term_qt/de_term /apps/GUI/de_term
 
-de-qt-apps: de-term | build_dir
-	$(QT6_PREFIX)/bin/qt-cmake -S user/de_qt_apps -B build/de_qt_apps -G Ninja -DCMAKE_BUILD_TYPE=Release
+de-files: | build_dir
+	$(QT6_PREFIX)/bin/qt-cmake -S user/de_files_qt -B build/de_files_qt -G Ninja -DCMAKE_BUILD_TYPE=Release $(QT_CMAKE_EXTRA)
+	cmake --build build/de_files_qt --parallel
+	./utils/put_plx disk.img build/de_files_qt/de_files /apps/GUI/de_files
+
+de-qt-apps: de-term de-files | build_dir
+	$(QT6_PREFIX)/bin/qt-cmake -S user/de_qt_apps -B build/de_qt_apps -G Ninja -DCMAKE_BUILD_TYPE=Release $(QT_CMAKE_EXTRA)
 	cmake --build build/de_qt_apps --parallel
 	./utils/put_plx disk.img build/de_qt_apps/de_qt_apps /apps/GUI/de_qt_apps
 
 qtest: | build_dir
-	$(QT6_PREFIX)/bin/qt-cmake -S user/qtest -B build/qtest -G Ninja -DCMAKE_BUILD_TYPE=Release
+	$(QT6_PREFIX)/bin/qt-cmake -S user/qtest -B build/qtest -G Ninja -DCMAKE_BUILD_TYPE=Release $(QT_CMAKE_EXTRA)
 	cmake --build build/qtest --parallel
 	./utils/put_plx disk.img build/qtest/qtest /apps/GUI/qtest
 
 .PHONY: all build run clean build_dir drivers app de icons bar cpp-app cpp-test phase2-test \
-        qt-test qt-widgets-test pillarix-shell de-term de-qt-apps qtest
+        install-libs qt-test qt-widgets-test pillarix-shell de-term de-files de-qt-apps qtest

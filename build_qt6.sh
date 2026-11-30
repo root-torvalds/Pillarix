@@ -7,10 +7,21 @@ set -euo pipefail
 QT_TAG="${QT_TAG:-v6.8.2}"
 WORKDIR="${1:-$HOME/pillarix-toolchain/qt6-build}"
 HOST_PREFIX="$WORKDIR/qt6-host"
-TARGET_PREFIX="${2:-/opt/pillarix-qt6}"
+QT6_SHARED="${QT6_SHARED:-0}"
+if [ "$QT6_SHARED" = "1" ]; then
+    TARGET_PREFIX="${2:-/opt/pillarix-qt6-shared}"
+    BUILD_SHARED_VAL="ON"
+    TOOLCHAIN_NAME="pillarix-toolchain-shared.cmake"
+    BUILD_SUBDIR="build-target-shared"
+else
+    TARGET_PREFIX="${2:-/opt/pillarix-qt6}"
+    BUILD_SHARED_VAL="OFF"
+    TOOLCHAIN_NAME="pillarix-toolchain.cmake"
+    BUILD_SUBDIR="build-target"
+fi
 JOBS="${JOBS:-$(nproc)}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-TOOLCHAIN_FILE="$SCRIPT_DIR/pillarix-toolchain.cmake"
+TOOLCHAIN_FILE="$SCRIPT_DIR/$TOOLCHAIN_NAME"
 
 if [ ! -x /opt/pillarix-musl/bin/x86_64-linux-musl-g++ ]; then
     echo "Ошибка: тулчейн /opt/pillarix-musl не найден. Сначала запусти ./build_toolchain.sh"
@@ -45,14 +56,14 @@ cmake --build build-host --parallel "$JOBS"
 cmake --install build-host
 
 echo "=== 2/2 Статическая кросс-сборка qtbase под Pillarix ==="
-mkdir -p build-target
-cmake -S qtbase -B build-target \
+mkdir -p "$BUILD_SUBDIR"
+cmake -S qtbase -B "$BUILD_SUBDIR" \
     -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX="$TARGET_PREFIX" \
     -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN_FILE" \
     -DQT_HOST_PATH="$HOST_PREFIX" \
-    -DBUILD_SHARED_LIBS=OFF \
+    -DBUILD_SHARED_LIBS=$BUILD_SHARED_VAL \
     -DQT_BUILD_EXAMPLES=OFF \
     -DQT_BUILD_TESTS=OFF \
     -DQT_FEATURE_freetype=ON \
@@ -92,12 +103,12 @@ cmake -S qtbase -B build-target \
     -DQT_FEATURE_gui=ON \
     -DQT_FEATURE_widgets=ON
 
-cmake --build build-target --parallel "$JOBS"
+cmake --build "$BUILD_SUBDIR" --parallel "$JOBS"
 
 if mkdir -p "$TARGET_PREFIX" 2>/dev/null && [ -w "$TARGET_PREFIX" ]; then
-    cmake --install build-target
+    cmake --install "$BUILD_SUBDIR"
 else
-    sudo cmake --install build-target
+    sudo cmake --install "$BUILD_SUBDIR"
 fi
 
 echo ""

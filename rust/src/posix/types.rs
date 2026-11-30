@@ -519,7 +519,7 @@ impl TaskPosix {
             }; MAX_SIGNALS],
             tid_address: 0,
             rlimit_nofile: [MAX_FDS as u64, MAX_FDS as u64],
-            rlimit_as: [2 * 1024 * 1024, 2 * 1024 * 1024],
+            rlimit_as: [128 * 1024 * 1024, 128 * 1024 * 1024],
             vm_regions: [VmRegion::empty(); MAX_VM_REGIONS],
             fds: [FdEntry::empty(); MAX_FDS],
         }

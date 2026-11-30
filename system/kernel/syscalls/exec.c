@@ -8,7 +8,7 @@ extern void shrink_alloc(void* ptr, unsigned long new_size);
  */
 
 #define PX_MAX_LOAD_PROBE (32 * 1024 * 1024) /* Макс. размер бинарника на диске (32 МБ) */
-#define USER_HEAP_RESERVE (16 * 1024 * 1024) /* 16 МБ под brk/mmap процесса */
+#define USER_HEAP_RESERVE (64 * 1024 * 1024) /* 16 МБ под brk/mmap процесса */
 #define USER_STACK        (512 * 1024)       /* 512 КБ стек программы (для C++ / Qt 6) */
 #define USER_SLOTS        MAX_TASKS
 #define MAX_CMD_ARGS      16
@@ -721,11 +721,11 @@ static int spawn_from_raw(const char* name, const char* path, const char* args,
     uint64_t heap_res = USER_HEAP_RESERVE;
     uint64_t total_size = 0;
     int slot = -1;
-    while (heap_res >= 128 * 1024) {
+    while (heap_res >= 2 * 1024 * 1024) {
         total_size = image_bytes + heap_res + USER_STACK;
         slot = alloc_user_slot(total_size);
         if (slot >= 0) break;
-        heap_res >>= 1;
+        heap_res -= 2 * 1024 * 1024;
     }
     if (slot < 0) return -2;
     uint8_t* mem = slot_mem_base[slot];
@@ -782,6 +782,10 @@ static int spawn_from_raw(const char* name, const char* path, const char* args,
                 }
                 free(iraw);
             }
+        }
+        if (interp_path[0] != '\0' && at_base == 0) {
+            free_user_slot(slot);
+            return -9;
         }
         initial_fs = init_elf_tls_block(&tls_info, &heap_start);
         user_rsp = setup_user_args_elf(mem, total_size, path, args, phdr_addr, phent, phnum, main_entry, at_base);

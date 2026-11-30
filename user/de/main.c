@@ -8,6 +8,7 @@
 #include "de_dock.h"
 #include "de_launcher.h"
 #include "de_apps.h"
+#include "de_posix_sock.h"
 
 static DeTheme         g_theme;
 static DeWindowManager g_wm;
@@ -179,6 +180,7 @@ int main(int argc, char** argv) {
     g_theme = de_theme_get(THEME_BREEZE);
     de_gfx_init(&g_theme);
     de_wm_init(&g_wm);
+    if (g_wm.listen_fd < 0) de_osd_show("AF_UNIX ERR");
     de_panel_init(&g_panel);
     de_launcher_init(&g_launcher);
 
@@ -275,6 +277,10 @@ int main(int argc, char** argv) {
         }
 
         int req_theme = -1;
+        if (de_wm_poll_sockets(&g_wm, &g_theme, &req_theme)) {
+            if (req_theme >= 0 && req_theme <= 2) cb_set_theme((DeThemeId)req_theme);
+            g_dirty = true;
+        }
         if (de_wm_poll_shm(&g_wm, &g_theme, &req_theme)) {
             if (req_theme >= 0 && req_theme <= 2) cb_set_theme((DeThemeId)req_theme);
             g_dirty = true;
@@ -327,7 +333,27 @@ int main(int argc, char** argv) {
         }
 
         if (!rendered && !had_ev && !g_wm.drag_win) {
-            sys_sleep_ms(10);
+            PxPollFd pfds[DE_MAX_WINDOWS + 1];
+            uint64_t nfds = 0;
+            if (g_wm.listen_fd >= 0) {
+                pfds[nfds].fd = g_wm.listen_fd;
+                pfds[nfds].events = PX_POLLIN;
+                pfds[nfds].revents = 0;
+                nfds++;
+            }
+            for (int k = 0; k < DE_MAX_WINDOWS; k++) {
+                if (g_wm.client_fds[k] >= 0) {
+                    pfds[nfds].fd = g_wm.client_fds[k];
+                    pfds[nfds].events = PX_POLLIN;
+                    pfds[nfds].revents = 0;
+                    nfds++;
+                }
+            }
+            if (nfds > 0) {
+                px_poll(pfds, nfds, 10);
+            } else {
+                sys_sleep_ms(10);
+            }
         } else {
             sys_yield();
         }

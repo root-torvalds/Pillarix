@@ -116,3 +116,81 @@ pub(in crate::posix) fn vm_free_region(t: &mut TaskPosix, addr: u64, len: u64) -
     0
 }
 
+pub(in crate::posix) fn vm_remap_region(
+    t: &mut TaskPosix,
+    old_addr: u64,
+    old_len: u64,
+    new_len: u64,
+    flags: u64,
+    new_addr_hint: u64,
+) -> Result<u64, i64> {
+    if (old_addr & 4095) != 0 || old_len == 0 || new_len == 0 {
+        return Err(-EINVAL);
+    }
+    let old_aligned = (old_len + 4095) & !4095;
+    let new_aligned = (new_len + 4095) & !4095;
+
+    if new_aligned <= old_aligned {
+        if new_aligned < old_aligned {
+            vm_free_region(t, old_addr + new_aligned, old_aligned - new_aligned);
+        }
+        return Ok(old_addr);
+    }
+
+    let mut hstart = 0u64;
+    let mut hend = 0u64;
+    if unsafe { sched_current_heap_bounds(&mut hstart, &mut hend) } == 0 || hend <= hstart {
+        hend = t.brk_max;
+    }
+
+    let grow_start = old_addr.saturating_add(old_aligned);
+    let grow_len = new_aligned - old_aligned;
+    let grow_end = grow_start.saturating_add(grow_len);
+    if grow_end <= hend {
+        let mut conflict = false;
+        for i in 0..MAX_VM_REGIONS {
+            if !t.vm_regions[i].used { continue; }
+            let r = t.vm_regions[i];
+            if vm_overlaps(grow_start, grow_len, r.start, r.len) {
+                conflict = true;
+                break;
+            }
+        }
+        if !conflict {
+            let mut extended = false;
+            for i in 0..MAX_VM_REGIONS {
+                if t.vm_regions[i].used && t.vm_regions[i].start + t.vm_regions[i].len == grow_start {
+                    t.vm_regions[i].len += grow_len;
+                    extended = true;
+                    break;
+                }
+            }
+            if !extended {
+                for i in 0..MAX_VM_REGIONS {
+                    if !t.vm_regions[i].used {
+                        t.vm_regions[i] = VmRegion { used: true, start: grow_start, len: grow_len };
+                        extended = true;
+                        break;
+                    }
+                }
+            }
+            if extended {
+                unsafe { core::ptr::write_bytes(grow_start as *mut u8, 0, grow_len as usize); }
+                return Ok(old_addr);
+            }
+        }
+    }
+
+    if (flags & MREMAP_MAYMOVE) == 0 {
+        return Err(-ENOMEM);
+    }
+
+    let fixed = (flags & MREMAP_FIXED) != 0;
+    let new_addr = vm_alloc_region(t, if fixed { new_addr_hint } else { 0 }, new_aligned, fixed)?;
+    let copy_n = old_aligned.min(new_aligned) as usize;
+    unsafe {
+        core::ptr::copy_nonoverlapping(old_addr as *const u8, new_addr as *mut u8, copy_n);
+    }
+    vm_free_region(t, old_addr, old_aligned);
+    Ok(new_addr)
+}

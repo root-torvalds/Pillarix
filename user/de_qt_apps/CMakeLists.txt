@@ -34,4 +34,9 @@ target_link_libraries(de_qt_apps PRIVATE
     Qt6::Widgets
 )
 target_compile_options(de_qt_apps PRIVATE -Os)
-target_link_options(de_qt_apps PRIVATE -static -pthread -Wl,--gc-sections -s)
+option(PILLARIX_SHARED "Link dynamically against Qt6 .so and ld-musl" OFF)
+if(PILLARIX_SHARED)
+    target_link_options(de_qt_apps PRIVATE -pthread -Wl,--gc-sections -Wl,-rpath,/lib -Wl,--dynamic-linker,/lib/ld-musl-x86_64.so.1 -s)
+else()
+    target_link_options(de_qt_apps PRIVATE -static -pthread -Wl,--gc-sections -s)
+endif()

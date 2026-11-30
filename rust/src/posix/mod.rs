@@ -70,7 +70,7 @@ pub(in crate::posix) fn ensure_task_init(t: &mut TaskPosix, tid: usize) {
         let mut hend = 0u64;
         if unsafe { sched_current_heap_bounds(&mut hstart, &mut hend) } != 0 && hend > hstart {
             let span = hend - hstart;
-            let brk_cap = (span / 4).min(4 * 1024 * 1024);
+            let brk_cap = (span / 2).min(16 * 1024 * 1024);
             t.brk_min = hstart;
             t.brk_max = hstart + brk_cap;
             t.brk_cur = hstart;
@@ -481,7 +481,15 @@ pub extern "C" fn posix_syscall_dispatch(
             ready
         }
         24 => { unsafe { sched_yield() }; 0 }                                          // sched_yield
-        25 => -ENOMEM,                                                                 // mremap
+        25 => {                                                                        // mremap
+            let leader = current_tgid();
+            let mut tbl = POSIX_LOCK.lock();
+            ensure_task_init(&mut tbl.tasks[leader], leader);
+            match vm_remap_region(&mut tbl.tasks[leader], a1, a2, a3, a4, a5) {
+                Ok(a) => a as i64,
+                Err(e) => e,
+            }
+        }
         32 => sys_posix_dup_common(a1 as i64, 0, false),                               // dup
         33 => {                                                                        // dup2
             let oldfd = a1 as i64;
@@ -1037,7 +1045,16 @@ pub extern "C" fn posix_syscall_dispatch(
             let path = path_str(&resolved, rlen);
             if ext4::ext4_is_dir(path) || ext4::ext4_find_inode_by_path(path).is_some() { 0 } else { -ENOENT }
         }
-        271 => sys_posix_poll(a1, a2, 0),                                              // ppoll
+        271 => {                                                                       // ppoll
+            let timeout_ms = if a3 == 0 {
+                -1i64
+            } else if let Some(ts) = read_user::<Timespec>(a3) {
+                (ts.tv_sec.max(0) * 1000).saturating_add(ts.tv_nsec.max(0) / 1_000_000)
+            } else {
+                return -EFAULT;
+            };
+            sys_posix_poll(a1, a2, timeout_ms)
+        }
         288 => sys_unix_accept(a1 as i64, a2, a3, a4),                                 // accept4
         292 => {                                                                       // dup3
             let oldfd = a1 as i64;
