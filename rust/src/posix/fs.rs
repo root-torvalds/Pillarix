@@ -1,6 +1,6 @@
 use crate::ext4;
 use crate::ffi::{free, kbd_wait_char, malloc, sched_block_current, sched_current_exe_path, sched_get_total_ticks, sched_prepare_block_current, sched_yield};
-use crate::syscall::sys_write;
+use crate::syscall::sys_write_inner;
 use super::constants::*;
 use super::types::*;
 use super::uaccess::*;
@@ -120,6 +120,57 @@ pub(in crate::posix) fn resolve_at(dirfd: i64, raw_path: &str, out: &mut [u8; MA
     }
 }
 
+
+pub(in crate::posix) fn check_posix_perm(path: &str, want_r: bool, want_w: bool) -> bool {
+    if crate::posix::current_is_root() {
+        return true;
+    }
+    let uid = crate::posix::current_uid() as u16;
+    let gid = crate::posix::current_gid() as u16;
+    if let Some((_, mode, fuid, fgid)) = ext4::ext4_get_inode_meta(path) {
+        let shift = if uid == fuid { 6 } else if gid == fgid { 3 } else { 0 };
+        let p = (mode >> shift) & 0o7;
+        if want_r && (p & 0o4) == 0 { return false; }
+        if want_w && (p & 0o2) == 0 { return false; }
+        return true;
+    }
+    if want_w {
+        let (dir, _) = ext4::ext4_split_path(path);
+        if let Some((_, dmode, duid, dgid)) = ext4::ext4_get_inode_meta(dir) {
+            let shift = if uid == duid { 6 } else if gid == dgid { 3 } else { 0 };
+            let p = (dmode >> shift) & 0o7;
+            return (p & 0o2) != 0;
+        }
+        return false;
+    }
+    true
+}
+
+pub(in crate::posix) fn check_posix_unlink_perm(path: &str) -> bool {
+    if crate::posix::current_is_root() {
+        return true;
+    }
+    let uid = crate::posix::current_uid() as u16;
+    let gid = crate::posix::current_gid() as u16;
+    let (dir, _) = ext4::ext4_split_path(path);
+    let Some((_, dmode, duid, dgid)) = ext4::ext4_get_inode_meta(dir) else {
+        return false;
+    };
+    let shift = if uid == duid { 6 } else if gid == dgid { 3 } else { 0 };
+    let p = (dmode >> shift) & 0o7;
+    if (p & 0o2) == 0 {
+        return false;
+    }
+    if (dmode & 0o1000) != 0 {
+        if let Some((_, _, fuid, _)) = ext4::ext4_get_inode_meta(path) {
+            if uid != duid && uid != fuid {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 pub(in crate::posix) fn fill_stat_for_path(path: &str, st: &mut LinuxStat) -> i64 {
     if path == "/dev/null" || path == "/dev/zero" || path == "/dev/urandom" || path == "/dev/ptmx" {
         *st = unsafe { core::mem::zeroed() };
@@ -143,13 +194,17 @@ pub(in crate::posix) fn fill_stat_for_path(path: &str, st: &mut LinuxStat) -> i6
         if n < 0 { 0 } else { n as i64 }
     };
 
+    let (meta_mode, meta_uid, meta_gid) = ext4::ext4_get_inode_meta(path)
+        .map(|(_, m, u, g)| (m as u32, u as u32, g as u32))
+        .unwrap_or((if is_dir { 0o040755 } else { 0o100644 }, 0, 0));
+
     *st = LinuxStat {
         st_dev: 1,
         st_ino: ino as u64,
         st_nlink: 1,
-        st_mode: if is_dir { 0o040755 } else { 0o100644 },
-        st_uid: 0,
-        st_gid: 0,
+        st_mode: meta_mode,
+        st_uid: meta_uid,
+        st_gid: meta_gid,
         __pad0: 0,
         st_rdev: 0,
         st_size: size,
@@ -491,19 +546,37 @@ pub(in crate::posix) fn sys_posix_open(dirfd: i64, pathname_ptr: u64, flags: u64
     if exists && (flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL) {
         return -EEXIST;
     }
+    let acc = flags & O_ACCMODE;
+    let want_r = acc == O_RDONLY || acc == O_RDWR;
+    let want_w = acc == O_WRONLY || acc == O_RDWR;
     if !exists {
         if (flags & O_CREAT) != 0 {
+            if !check_posix_perm(path, false, true) {
+                return -EACCES;
+            }
             let (dir, name) = ext4::ext4_split_path(path);
-            let cr = ext4::ext4_create_file(dir, name, ext4::EXT4_MODE_FILE, &[]);
+            let mode = if path == "/etc/users.db" { ext4::EXT4_MODE_FILE_PRIVATE } else { ext4::EXT4_MODE_FILE };
+            let cr = ext4::ext4_create_file(dir, name, mode, &[]);
             if cr < 0 {
                 return -EACCES;
             }
+            let _ = ext4::ext4_set_inode_meta(
+                path,
+                Some(mode),
+                Some(crate::posix::current_uid() as u16),
+                Some(crate::posix::current_gid() as u16),
+            );
         } else {
             return -ENOENT;
         }
-    } else if (flags & O_TRUNC) != 0 && !is_dir && (flags & O_ACCMODE) != O_RDONLY {
-        let (dir, name) = ext4::ext4_split_path(path);
-        let _ = ext4::ext4_create_file(dir, name, ext4::EXT4_MODE_FILE, &[]);
+    } else {
+        if !check_posix_perm(path, want_r, want_w) {
+            return -EACCES;
+        }
+        if (flags & O_TRUNC) != 0 && !is_dir && want_w {
+            let (dir, name) = ext4::ext4_split_path(path);
+            let _ = ext4::ext4_create_file(dir, name, ext4::EXT4_MODE_FILE, &[]);
+        }
     }
 
     let mut initial_off = 0usize;
@@ -541,9 +614,14 @@ pub(in crate::posix) fn sys_posix_read_at(fd: i64, buf_ptr: u64, count: u64, exp
     if count == 0 {
         return 0;
     }
-    let Some(dst) = user_slice_mut(buf_ptr, count) else {
-        return -EFAULT;
-    };
+    if fd < 0 {
+        return -EBADF;
+    }
+    with_user_bytes_mut(buf_ptr, count, |dst| sys_posix_read_at_inner(fd, dst, explicit_off))
+        .unwrap_or(-EFAULT)
+}
+
+fn sys_posix_read_at_inner(fd: i64, dst: &mut [u8], explicit_off: Option<usize>) -> i64 {
     if fd < 0 {
         return -EBADF;
     }
@@ -804,9 +882,14 @@ pub(in crate::posix) fn sys_posix_write_at(fd: i64, buf_ptr: u64, count: u64, ex
     if count == 0 {
         return 0;
     }
-    let Some(src) = user_slice(buf_ptr, count) else {
-        return -EFAULT;
-    };
+    if fd < 0 {
+        return -EBADF;
+    }
+    with_user_bytes(buf_ptr, count, |src| sys_posix_write_at_inner(fd, src, explicit_off))
+        .unwrap_or(-EFAULT)
+}
+
+fn sys_posix_write_at_inner(fd: i64, src: &[u8], explicit_off: Option<usize>) -> i64 {
     if fd < 0 {
         return -EBADF;
     }
@@ -823,7 +906,7 @@ pub(in crate::posix) fn sys_posix_write_at(fd: i64, buf_ptr: u64, count: u64, ex
     match entry.kind {
         FdKind::Empty | FdKind::Stdin | FdKind::Dir | FdKind::PipeRead => -EBADF,
         FdKind::DevNull | FdKind::DevZero | FdKind::DevUrandom => src.len() as i64,
-        FdKind::Stdout | FdKind::Stderr => sys_write(buf_ptr, count),
+        FdKind::Stdout | FdKind::Stderr => sys_write_inner(src),
         FdKind::PipeWrite => {
             let pid = entry.aux_id;
             let Some(plock) = PIPES.get_existing(pid) else { return -EBADF; };
@@ -1035,9 +1118,17 @@ pub(in crate::posix) fn sys_posix_rename(old_dirfd: i64, old_ptr: u64, new_dirfd
     if old_path == new_path {
         return 0;
     }
+    if !check_posix_unlink_perm(old_path) || !check_posix_perm(new_path, false, true) {
+        return -EACCES;
+    }
+    if ext4::ext4_find_inode_by_path(new_path).is_some() && !check_posix_unlink_perm(new_path) {
+        return -EACCES;
+    }
     if ext4::ext4_is_dir(old_path) {
         return -EISDIR;
     }
+    let old_meta = ext4::ext4_get_inode_meta(old_path);
+    let file_mode = old_meta.map(|(_, m, _, _)| m).unwrap_or(ext4::EXT4_MODE_FILE);
     let mut io = EXT4_IO.lock();
     let Some(buf) = io.ensure_buf(FILE_IO_BUF) else { return -ENOMEM; };
     let n = ext4::ext4_read_file_to_buffer(old_path, buf);
@@ -1045,8 +1136,11 @@ pub(in crate::posix) fn sys_posix_rename(old_dirfd: i64, old_ptr: u64, new_dirfd
         return -ENOENT;
     }
     let (dir, name) = ext4::ext4_split_path(new_path);
-    if ext4::ext4_create_file(dir, name, ext4::EXT4_MODE_FILE, &buf[..n as usize]) < 0 {
+    if ext4::ext4_create_file(dir, name, file_mode, &buf[..n as usize]) < 0 {
         return -EIO;
+    }
+    if let Some((_, m, u, g)) = old_meta {
+        let _ = ext4::ext4_set_inode_meta(new_path, Some(m), Some(u), Some(g));
     }
     let _ = ext4::ext4_remove(old_path);
     0
@@ -1103,10 +1197,9 @@ pub(in crate::posix) fn sys_posix_readlink(dirfd: i64, path_ptr: u64, buf_ptr: u
             return -ENOENT;
         }
         let copy_len = (elen as usize).min(bufsiz as usize);
-        let Some(dst) = user_slice_mut(buf_ptr, copy_len as u64) else {
+        if !copy_bytes_to_user(buf_ptr, &exe[..copy_len]) {
             return -EFAULT;
-        };
-        dst.copy_from_slice(&exe[..copy_len]);
+        }
         return copy_len as i64;
     }
     -EINVAL

@@ -1,7 +1,7 @@
 use crate::ffi::{drawRect, fillScreen, measure_text, printf, swapBuffers};
 use crate::sync::IrqSpinlock;
 
-use super::uaccess::{user_bytes_slice, user_bytes_slice_mut};
+use super::uaccess::{with_user_bytes, with_user_bytes_mut};
 
 const OUT_LINE_H: i32 = 20;
 
@@ -215,7 +215,7 @@ fn out_handle_csi(out: &mut OutState, cmd: u8) {
     }
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn sys_out_begin(x: i32, y: i32) {
     let mut out = OUT_LOCK.lock();
     out.x0 = x;
@@ -229,16 +229,17 @@ pub extern "C" fn sys_out_begin(x: i32, y: i32) {
     out.esc_len = 0;
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn sys_out_lines() -> i32 {
     let out = OUT_LOCK.lock();
     out.line + i32::from(out.cx > out.x0)
 }
 
 pub(crate) fn sys_write(s_ptr: u64, n: u64) -> i64 {
-    let Some(bytes) = user_bytes_slice(s_ptr, n) else {
-        return -1;
-    };
+    with_user_bytes(s_ptr, n, sys_write_inner).unwrap_or(-1)
+}
+
+pub(crate) fn sys_write_inner(bytes: &[u8]) -> i64 {
     {
         let mut cap = CAPTURE_LOCK.lock();
         if cap.enabled {
@@ -247,7 +248,7 @@ pub(crate) fn sys_write(s_ptr: u64, n: u64) -> i64 {
             let start = cap.len;
             cap.buf[start..start + take].copy_from_slice(&bytes[..take]);
             cap.len += take;
-            return n as i64;
+            return bytes.len() as i64;
         }
     }
     {
@@ -305,7 +306,7 @@ pub(crate) fn sys_write(s_ptr: u64, n: u64) -> i64 {
         out_flush(&mut out, &mut seg, &mut k);
     }
     unsafe { swapBuffers(0) };
-    n as i64
+    bytes.len() as i64
 }
 
 pub(crate) fn sys_clear() -> i64 {
@@ -339,10 +340,7 @@ pub(crate) fn handle_out_capture(op: u64, buf_ptr: u64, buf_len: u64) -> i64 {
             tty.tail = 0;
             0
         }
-        2 => {
-            let Some(out) = user_bytes_slice_mut(buf_ptr, buf_len) else {
-                return -1;
-            };
+        2 => with_user_bytes_mut(buf_ptr, buf_len, |out| {
             let mut cap = CAPTURE_LOCK.lock();
             let take = cap.len.min(out.len());
             out[..take].copy_from_slice(&cap.buf[..take]);
@@ -355,11 +353,8 @@ pub(crate) fn handle_out_capture(op: u64, buf_ptr: u64, buf_len: u64) -> i64 {
                 cap.len = 0;
             }
             take as i64
-        }
-        3 => {
-            let Some(inp) = user_bytes_slice(buf_ptr, buf_len) else {
-                return -1;
-            };
+        }).unwrap_or(-1),
+        3 => with_user_bytes(buf_ptr, buf_len, |inp| {
             let mut tty = TTY_IN_LOCK.lock();
             let mut pushed = 0usize;
             let blen = tty.buf.len();
@@ -374,7 +369,7 @@ pub(crate) fn handle_out_capture(op: u64, buf_ptr: u64, buf_len: u64) -> i64 {
                 pushed += 1;
             }
             pushed as i64
-        }
+        }).unwrap_or(-1),
         _ => -1,
     }
 }

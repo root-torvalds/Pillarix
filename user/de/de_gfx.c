@@ -531,14 +531,3 @@ void de_gfx_draw_icon(int icon_id, int32_t x, int32_t y, int32_t size, DeColor a
     }
 }
 
-void de_gfx_draw_cursor(int32_t mx, int32_t my) {
-    static const int8_t cur_w[16] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 6, 6, 4, 4, 2, 0 };
-    for (int32_t row = 0; row < 15; row++) {
-        int32_t w = cur_w[row];
-        for (int32_t col = 0; col <= w; col++) {
-            bool edge = (col == 0 || col == w || row == 14);
-            if (edge) blend_pixel(mx + col, my + row, 255, 255, 255, 255);
-            else      blend_pixel(mx + col, my + row, 18, 20, 28, 255);
-        }
-    }
-}

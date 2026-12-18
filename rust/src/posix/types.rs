@@ -204,29 +204,6 @@ pub(in crate::posix) struct PtyPair {
 }
 
 impl PtyPair {
-    pub(in crate::posix) const fn empty() -> Self {
-        Self {
-            used: false,
-            locked: true,
-            fg_pgid: 1,
-            termios: [0; 60],
-            winsize: WinSize {
-                ws_row: 36,
-                ws_col: 120,
-                ws_xpixel: 1200,
-                ws_ypixel: 720,
-            },
-            m2s_head: 0,
-            m2s_tail: 0,
-            m2s_len: 0,
-            m2s: [0; PTY_BUF_SIZE],
-            s2m_head: 0,
-            s2m_tail: 0,
-            s2m_len: 0,
-            s2m: [0; PTY_BUF_SIZE],
-        }
-    }
-
     pub(in crate::posix) fn init_defaults(&mut self) {
         self.used = true;
         self.locked = true;
@@ -311,12 +288,6 @@ pub(in crate::posix) struct EventFdState {
     pub(in crate::posix) refs: u16,
     pub(in crate::posix) counter: u64,
     pub(in crate::posix) semaphore: bool,
-}
-
-impl EventFdState {
-    pub(in crate::posix) const fn empty() -> Self {
-        Self { used: false, refs: 0, counter: 0, semaphore: false }
-    }
 }
 
 #[derive(Copy, Clone)]
@@ -452,12 +423,6 @@ pub(in crate::posix) struct VmRegion {
     pub(in crate::posix) len: u64,
 }
 
-impl VmRegion {
-    pub(in crate::posix) const fn empty() -> Self {
-        Self { used: false, start: 0, len: 0 }
-    }
-}
-
 pub(in crate::posix) struct TaskPosix {
     pub(in crate::posix) inited: bool,
     pub(in crate::posix) tgid: usize,
@@ -489,44 +454,6 @@ unsafe impl Send for TaskPosix {}
 unsafe impl Sync for TaskPosix {}
 
 impl TaskPosix {
-    pub(in crate::posix) fn new() -> Self {
-        Self {
-            inited: false,
-            tgid: 0,
-            ppid: 0,
-            pgid: 1,
-            sid: 1,
-            uid: 0,
-            euid: 0,
-            gid: 0,
-            egid: 0,
-            umask: 0o022,
-            cwd_len: 1,
-            cwd: {
-                let mut b = [0u8; MAX_PATH];
-                b[0] = b'/';
-                b
-            },
-            brk_cur: 0,
-            brk_min: 0,
-            brk_max: 0,
-            termios: [0; 60],
-            sig_mask: 0,
-            sig_pending: 0,
-            sig_actions: [SigAction {
-                sa_handler: 0,
-                sa_flags: 0,
-                sa_restorer: 0,
-                sa_mask: 0,
-            }; MAX_SIGNALS],
-            tid_address: 0,
-            rlimit_nofile: [DEFAULT_NOFILE_SOFT, DEFAULT_NOFILE_HARD],
-            rlimit_as: [128 * 1024 * 1024, 128 * 1024 * 1024],
-            vm_regions: DynVec::new(),
-            fds: DynVec::new(),
-        }
-    }
-
     pub(in crate::posix) fn reset(&mut self, tid: usize) {
         self.inited = true;
         self.tgid = tid;

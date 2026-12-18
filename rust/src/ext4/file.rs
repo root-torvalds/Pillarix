@@ -382,3 +382,28 @@ pub fn ext4_remove(path: &str) -> i32 {
     }
     0
 }
+
+pub fn ext4_get_inode_meta(path: &str) -> Option<(u32, u16, u16, u16)> {
+    let ino = ext4_find_inode_by_path(path)?;
+    let inode = read_inode(ino)?;
+    Some((ino, inode.i_mode, inode.i_uid, inode.i_gid))
+}
+
+pub fn ext4_set_inode_meta(path: &str, mode: Option<u16>, uid: Option<u16>, gid: Option<u16>) -> i32 {
+    let Some(ino) = ext4_find_inode_by_path(path) else {
+        return EXT4_E_NOENT;
+    };
+    let Some(mut inode) = read_inode(ino) else {
+        return EXT4_E_IO;
+    };
+    if let Some(m) = mode {
+        inode.i_mode = (inode.i_mode & EXT4_S_IFMT) | (m & 0o7777);
+    }
+    if let Some(u) = uid {
+        inode.i_uid = u;
+    }
+    if let Some(g) = gid {
+        inode.i_gid = g;
+    }
+    if write_inode(ino, &inode) { 0 } else { EXT4_E_IO }
+}

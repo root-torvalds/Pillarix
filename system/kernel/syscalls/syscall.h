@@ -80,6 +80,7 @@ void     sys_out_begin(int x, int y);
 int      sys_out_lines(void);
 
 int      user_ptr_ok(uint64_t ptr, uint64_t len);
+int      user_ptr_ok_write(uint64_t ptr, uint64_t len);
 int      px_run(const char* name, int x, int y);
 int      px_run_mode(const char* name, int x, int y, int background);
 int      px_spawn(const char* name);

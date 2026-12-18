@@ -3,7 +3,9 @@ use crate::ffi::{
     sched_yield,
 };
 use crate::sync::IrqSpinlock;
-use crate::syscall::shm_get_region;
+use crate::ffi::sched_current_tgid;
+use crate::posix::current_is_root;
+use crate::syscall::shm_get_region_owned;
 
 pub const MAX_SERVICES: usize = 16;
 pub const SVC_NAME_LEN: usize = 32;
@@ -146,12 +148,25 @@ pub fn svc_owner_tid(name: &str) -> Option<i32> {
     find_svc_idx(&tbl, name.as_bytes()).map(|i| tbl.entries[i].owner_tid)
 }
 
+fn is_privileged_svc_name(name: &str) -> bool {
+    name.starts_with("blk.")
+        || name.starts_with("gpu.")
+        || name.starts_with("sys.")
+        || name.starts_with("auth.")
+        || name.starts_with("drv.")
+        || name.starts_with("vfs.")
+}
+
 pub fn svc_register(name: &str, shm_id: i32) -> i64 {
     let nb = name.as_bytes();
     if nb.is_empty() || nb.len() >= SVC_NAME_LEN {
         return -22; // EINVAL: неверный аргумент
     }
-    let Some((shm_ptr, shm_size)) = shm_get_region(shm_id) else {
+    if is_privileged_svc_name(name) && !current_is_root() {
+        return -1; // EPERM: системные имена сервисов только для root
+    }
+    let tgid = unsafe { sched_current_tgid() };
+    let Some((shm_ptr, shm_size)) = shm_get_region_owned(shm_id, tgid) else {
         return -22;
     };
     if shm_size < SVC_Q_CAP * SVC_SLOT_STRIDE {
@@ -160,6 +175,9 @@ pub fn svc_register(name: &str, shm_id: i32) -> i64 {
     let tid = unsafe { sched_current_tid() };
     let mut tbl = SVC_LOCK.lock();
     let idx = if let Some(existing) = find_svc_idx(&tbl, nb) {
+        if tbl.entries[existing].owner_tid != tid && !current_is_root() {
+            return -17; // EEXIST: сервис уже занят другим процессом
+        }
         existing
     } else {
         let mut free_idx = None;
@@ -195,6 +213,10 @@ pub fn svc_recv(svc_id: usize, out_req: &mut SvcReq) -> i64 {
             if !tbl.entries[svc_id].used {
                 return -2;
             }
+            let cur_tid = unsafe { sched_current_tid() };
+            if tbl.entries[svc_id].owner_tid != cur_tid && !current_is_root() {
+                return -1; // EPERM
+            }
             for r in 0..SVC_Q_CAP {
                 if tbl.entries[svc_id].reqs[r].state == ReqState::Pending {
                     tbl.entries[svc_id].reqs[r].state = ReqState::InProgress;
@@ -228,6 +250,10 @@ pub fn svc_reply(svc_id: usize, req_id: usize, ret_val: i64, out_len: u32) -> i6
         let mut tbl = SVC_LOCK.lock();
         if !tbl.entries[svc_id].used {
             return -2;
+        }
+        let cur_tid = unsafe { sched_current_tid() };
+        if tbl.entries[svc_id].owner_tid != cur_tid && !current_is_root() {
+            return -1; // EPERM
         }
         let slot = &mut tbl.entries[svc_id].reqs[req_id];
         if slot.state != ReqState::InProgress {
@@ -342,6 +368,35 @@ pub fn svc_call_kernel(
                 sched_yield();
                 core::arch::asm!("sti; hlt", options(nomem, nostack));
             }
+        }
+    }
+}
+
+pub fn svc_cleanup_tid(tid: i32) {
+    let mut wake_list = [-1i32; MAX_SERVICES * SVC_Q_CAP];
+    let mut wake_cnt = 0usize;
+    {
+        let mut tbl = SVC_LOCK.lock();
+        for entry in tbl.entries.iter_mut() {
+            if entry.used && entry.owner_tid == tid {
+                for r in entry.reqs.iter_mut() {
+                    if r.state == ReqState::Pending || r.state == ReqState::InProgress {
+                        r.ret_val = -5; // EIO
+                        r.out_len = 0;
+                        r.state = ReqState::Done;
+                        if r.caller_tid >= 0 && wake_cnt < wake_list.len() {
+                            wake_list[wake_cnt] = r.caller_tid;
+                            wake_cnt += 1;
+                        }
+                    }
+                }
+                *entry = ServiceEntry::empty();
+            }
+        }
+    }
+    for &ctid in &wake_list[..wake_cnt] {
+        if ctid >= 0 {
+            unsafe { sched_wake_task(ctid) };
         }
     }
 }

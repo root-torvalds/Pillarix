@@ -1,6 +1,8 @@
-use crate::ffi::sched_current_heap_bounds;
+use crate::ffi::{sched_current_heap_bounds, user_ptr_ok, vm_map_user};
+use crate::uaccess::is_user_range;
 use super::constants::*;
 use super::types::*;
+use super::uaccess::SmapGuard;
 
 pub(in crate::posix) fn vm_overlaps(a_start: u64, a_len: u64, b_start: u64, b_len: u64) -> bool {
     let a_end = a_start.saturating_add(a_len);
@@ -60,10 +62,13 @@ pub(in crate::posix) fn vm_alloc_region(t: &mut TaskPosix, hint: u64, len: u64, 
                 slot.len = r_end - end;
             }
         }
+        if unsafe { vm_map_user(hint as *mut u8, len, 1) } != 0 {
+            return Err(-ENOMEM);
+        }
         if !vm_insert_region(t, hint, len) {
             return Err(-ENOMEM);
         }
-        unsafe { core::ptr::write_bytes(hint as *mut u8, 0, len as usize); }
+        { let _smap = SmapGuard::new(); unsafe { core::ptr::write_bytes(hint as *mut u8, 0, len as usize); } }
         return Ok(hint);
     }
 
@@ -81,13 +86,16 @@ pub(in crate::posix) fn vm_alloc_region(t: &mut TaskPosix, hint: u64, len: u64, 
             }
         }
         if conflict_end == 0 {
+            if unsafe { vm_map_user(cand as *mut u8, len, 1) } != 0 {
+                return Err(-ENOMEM);
+            }
             if !vm_insert_region(t, cand, len) {
                 return Err(-ENOMEM);
             }
-            unsafe { core::ptr::write_bytes(cand as *mut u8, 0, len as usize); }
+            { let _smap = SmapGuard::new(); unsafe { core::ptr::write_bytes(cand as *mut u8, 0, len as usize); } }
             return Ok(cand);
         }
-        cand = (conflict_end + 4095) & !4095;
+        cand = conflict_end.checked_next_multiple_of(4096).ok_or(-ENOMEM)?;
     }
 }
 
@@ -95,7 +103,9 @@ pub(in crate::posix) fn vm_free_region(t: &mut TaskPosix, addr: u64, len: u64) -
     if (addr & 4095) != 0 || len == 0 {
         return -EINVAL;
     }
-    let aligned_len = (len + 4095) & !4095;
+    let Some(aligned_len) = len.checked_next_multiple_of(4096) else {
+        return -EINVAL;
+    };
     let end = addr.saturating_add(aligned_len);
     let n = t.vm_regions.len();
     for i in 0..n {
@@ -136,8 +146,34 @@ pub(in crate::posix) fn vm_remap_region(
     if (old_addr & 4095) != 0 || old_len == 0 || new_len == 0 {
         return Err(-EINVAL);
     }
-    let old_aligned = (old_len + 4095) & !4095;
-    let new_aligned = (new_len + 4095) & !4095;
+    let Some(old_aligned) = old_len.checked_next_multiple_of(4096) else {
+        return Err(-EINVAL);
+    };
+    let Some(new_aligned) = new_len.checked_next_multiple_of(4096) else {
+        return Err(-EINVAL);
+    };
+    if !is_user_range(old_addr, old_aligned) || unsafe { user_ptr_ok(old_addr, old_aligned) } == 0 {
+        return Err(-EFAULT);
+    }
+    let old_in_vma = t.vm_regions.as_slice().iter().any(|r| {
+        r.used && old_addr >= r.start && old_addr.saturating_add(old_aligned) <= r.start.saturating_add(r.len)
+    });
+    if !old_in_vma {
+        return Err(-EFAULT);
+    }
+    let Some(old_end) = old_addr.checked_add(old_aligned) else {
+        return Err(-EFAULT);
+    };
+    let mut owned = false;
+    for &r in t.vm_regions.as_slice().iter() {
+        if r.used && old_addr >= r.start && old_end <= r.start.saturating_add(r.len) {
+            owned = true;
+            break;
+        }
+    }
+    if !owned {
+        return Err(-EFAULT);
+    }
 
     if new_aligned <= old_aligned {
         if new_aligned < old_aligned {
@@ -177,7 +213,10 @@ pub(in crate::posix) fn vm_remap_region(
                 extended = vm_insert_region(t, grow_start, grow_len);
             }
             if extended {
-                unsafe { core::ptr::write_bytes(grow_start as *mut u8, 0, grow_len as usize); }
+                if unsafe { vm_map_user(grow_start as *mut u8, grow_len, 1) } != 0 {
+                    return Err(-ENOMEM);
+                }
+                { let _smap = SmapGuard::new(); unsafe { core::ptr::write_bytes(grow_start as *mut u8, 0, grow_len as usize); } }
                 return Ok(old_addr);
             }
         }
@@ -190,8 +229,11 @@ pub(in crate::posix) fn vm_remap_region(
     let fixed = (flags & MREMAP_FIXED) != 0;
     let new_addr = vm_alloc_region(t, if fixed { new_addr_hint } else { 0 }, new_aligned, fixed)?;
     let copy_n = old_aligned.min(new_aligned) as usize;
-    unsafe {
-        core::ptr::copy_nonoverlapping(old_addr as *const u8, new_addr as *mut u8, copy_n);
+    {
+        let _smap = SmapGuard::new();
+        unsafe {
+            core::ptr::copy_nonoverlapping(old_addr as *const u8, new_addr as *mut u8, copy_n);
+        }
     }
     vm_free_region(t, old_addr, old_aligned);
     Ok(new_addr)

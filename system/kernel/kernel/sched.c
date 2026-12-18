@@ -732,10 +732,17 @@ int sched_exc_dbg(uint64_t vec, uint64_t err, uint64_t rip, uint64_t cr2) {
             }
         }
     }
-    dbg_com_str("[exc] vec="); dbg_com_hex(vec);
+    int cpu = smp_current_cpu();
+    int tid = (cpu >= 0 && cpu < MAX_CPUS) ? cpu_current_task[cpu] : -1;
+    dbg_com_str("[exc] tid="); dbg_com_hex((uint64_t)(tid >= 0 ? tid : 0));
+    if (tid >= 0 && tid < MAX_TASKS) { dbg_com_str(" name="); dbg_com_str(tasks[tid].name); dbg_com_str(" base="); dbg_com_hex(tasks[tid].user_mem_base); dbg_com_str(" sz="); dbg_com_hex(tasks[tid].user_mem_size); }
+    dbg_com_str(" vec="); dbg_com_hex(vec);
     dbg_com_str(" err="); dbg_com_hex(err);
     dbg_com_str(" rip="); dbg_com_hex(rip);
     dbg_com_str(" cr2="); dbg_com_hex(cr2);
+    if (rip >= 0x1000ULL && rip < 0x0000800000000000ULL) {
+        dbg_com_str(" op="); dbg_com_hex(*(const uint64_t*)rip);
+    }
     dbg_com_str("\n");
     sched_exit_group(0xDEAD0000ULL | (vec & 0xFF));
     return 0;

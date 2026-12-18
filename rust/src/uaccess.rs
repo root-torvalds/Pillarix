@@ -1,0 +1,287 @@
+use core::marker::PhantomData;
+use core::mem::size_of;
+use core::sync::atomic::{AtomicU8, Ordering};
+
+use crate::ffi::{free, malloc, user_ptr_ok, user_ptr_ok_write};
+
+pub(crate) const PAGE_SIZE: usize = 4096;
+pub(crate) const USER_ADDR_LIMIT: u64 = 0x0000_8000_0000_0000;
+
+const CR4_SMAP: u64 = 1 << 21;
+static SMAP_STATE: AtomicU8 = AtomicU8::new(0); // 0=unknown, 1=off, 2=on
+
+#[inline]
+pub(crate) fn is_user_range(uptr: u64, len: u64) -> bool {
+    if len == 0 {
+        return true;
+    }
+    uptr != 0
+        && uptr < USER_ADDR_LIMIT
+        && len <= USER_ADDR_LIMIT - uptr
+}
+
+#[inline]
+pub(crate) fn smap_supported() -> bool {
+    let st = SMAP_STATE.load(Ordering::Relaxed);
+    if st != 0 {
+        return st == 2;
+    }
+    let cr4: u64;
+    unsafe {
+        core::arch::asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack));
+    }
+    let on = (cr4 & CR4_SMAP) != 0;
+    SMAP_STATE.store(if on { 2 } else { 1 }, Ordering::Relaxed);
+    on
+}
+
+pub(crate) struct SmapGuard {
+    active: bool,
+}
+
+impl SmapGuard {
+    #[inline]
+    pub(crate) fn new() -> Self {
+        let active = smap_supported();
+        if active {
+            unsafe {
+                core::arch::asm!("stac", options(nomem, nostack));
+            }
+        }
+        Self { active }
+    }
+}
+
+impl Drop for SmapGuard {
+    #[inline]
+    fn drop(&mut self) {
+        if self.active {
+            unsafe {
+                core::arch::asm!("clac", options(nomem, nostack));
+            }
+        }
+    }
+}
+
+/// Типизированный указатель на структуру в пространстве пользователя (только чтение).
+#[repr(transparent)]
+#[derive(Copy, Clone)]
+pub(crate) struct UserPtr<T: Copy> {
+    addr: u64,
+    _marker: PhantomData<T>,
+}
+
+impl<T: Copy> UserPtr<T> {
+    #[inline]
+    pub(crate) fn new(addr: u64) -> Option<Self> {
+        let sz = size_of::<T>() as u64;
+        if !is_user_range(addr, sz) || addr == 0 {
+            return None;
+        }
+        if unsafe { user_ptr_ok(addr, sz) } == 0 {
+            return None;
+        }
+        Some(Self { addr, _marker: PhantomData })
+    }
+
+    #[inline]
+    pub(crate) fn read(self) -> T {
+        let _smap = SmapGuard::new();
+        unsafe { core::ptr::read_unaligned(self.addr as *const T) }
+    }
+}
+
+/// Типизированный указатель на структуру в пространстве пользователя (запись).
+#[repr(transparent)]
+#[derive(Copy, Clone)]
+pub(crate) struct UserMutPtr<T: Copy> {
+    addr: u64,
+    _marker: PhantomData<T>,
+}
+
+impl<T: Copy> UserMutPtr<T> {
+    #[inline]
+    pub(crate) fn new(addr: u64) -> Option<Self> {
+        let sz = size_of::<T>() as u64;
+        if !is_user_range(addr, sz) || addr == 0 {
+            return None;
+        }
+        if unsafe { user_ptr_ok_write(addr, sz) } == 0 {
+            return None;
+        }
+        Some(Self { addr, _marker: PhantomData })
+    }
+
+    #[inline]
+    pub(crate) fn write(self, val: &T) {
+        let _smap = SmapGuard::new();
+        unsafe { core::ptr::write_unaligned(self.addr as *mut T, *val) };
+    }
+}
+
+#[inline]
+pub(crate) fn copy_from_user<T: Copy>(uptr: u64) -> Option<T> {
+    Some(UserPtr::<T>::new(uptr)?.read())
+}
+
+#[inline]
+pub(crate) fn write_to_user<T: Copy>(uptr: u64, val: &T) -> bool {
+    let Some(ptr) = UserMutPtr::<T>::new(uptr) else {
+        return false;
+    };
+    ptr.write(val);
+    true
+}
+
+pub(crate) fn copy_bytes_to_user(uptr: u64, src: &[u8]) -> bool {
+    if src.is_empty() {
+        return true;
+    }
+    let len = src.len() as u64;
+    if !is_user_range(uptr, len) || unsafe { user_ptr_ok_write(uptr, len) } == 0 {
+        return false;
+    }
+    let _smap = SmapGuard::new();
+    unsafe {
+        core::ptr::copy_nonoverlapping(src.as_ptr(), uptr as *mut u8, src.len());
+    }
+    true
+}
+
+pub(crate) fn copy_bytes_from_user(uptr: u64, dst: &mut [u8]) -> bool {
+    if dst.is_empty() {
+        return true;
+    }
+    let len = dst.len() as u64;
+    if !is_user_range(uptr, len) || unsafe { user_ptr_ok(uptr, len) } == 0 {
+        return false;
+    }
+    let _smap = SmapGuard::new();
+    unsafe {
+        core::ptr::copy_nonoverlapping(uptr as *const u8, dst.as_mut_ptr(), dst.len());
+    }
+    true
+}
+
+/// Безопасный scoped-доступ на чтение к буферу пользователя под `SmapGuard`.
+/// Срез не покидает замыкание, а при `len == 0` передаётся пустой срез без разыменования `uptr`.
+#[inline]
+pub(crate) fn with_user_bytes<R>(uptr: u64, len: u64, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
+    if len == 0 {
+        return Some(f(&[]));
+    }
+    if !is_user_range(uptr, len) || unsafe { user_ptr_ok(uptr, len) } == 0 {
+        return None;
+    }
+    let len_usize = usize::try_from(len).ok()?;
+    let _smap = SmapGuard::new();
+    let slice = unsafe { core::slice::from_raw_parts(uptr as *const u8, len_usize) };
+    Some(f(slice))
+}
+
+/// Безопасный scoped-доступ на запись к буферу пользователя под `SmapGuard`.
+#[inline]
+pub(crate) fn with_user_bytes_mut<R>(
+    uptr: u64,
+    len: u64,
+    f: impl FnOnce(&mut [u8]) -> R,
+) -> Option<R> {
+    if len == 0 {
+        return Some(f(&mut []));
+    }
+    if !is_user_range(uptr, len) || unsafe { user_ptr_ok_write(uptr, len) } == 0 {
+        return None;
+    }
+    let len_usize = usize::try_from(len).ok()?;
+    let _smap = SmapGuard::new();
+    let slice = unsafe { core::slice::from_raw_parts_mut(uptr as *mut u8, len_usize) };
+    Some(f(slice))
+}
+
+pub(crate) fn copy_user_cstr<'a>(uptr: u64, dst: &'a mut [u8]) -> Option<&'a str> {
+    if uptr == 0 || uptr >= USER_ADDR_LIMIT || dst.is_empty() {
+        return None;
+    }
+    let max = dst.len() - 1;
+    let mut i = 0usize;
+    let _smap = SmapGuard::new();
+    while i < max {
+        let addr = uptr.checked_add(i as u64)?;
+        if addr >= USER_ADDR_LIMIT || unsafe { user_ptr_ok(addr, 1) } == 0 {
+            return None;
+        }
+        let b = unsafe { *(addr as *const u8) };
+        dst[i] = b;
+        if b == 0 {
+            return core::str::from_utf8(&dst[..i]).ok();
+        }
+        i += 1;
+    }
+    None
+}
+
+pub(crate) fn copy_user_cstr_truncate(uptr: u64, dst: &mut [u8]) -> usize {
+    if uptr == 0 || uptr >= USER_ADDR_LIMIT || dst.is_empty() {
+        return 0;
+    }
+    let max = dst.len() - 1;
+    let mut len = 0usize;
+    let _smap = SmapGuard::new();
+    while len < max {
+        let Some(addr) = uptr.checked_add(len as u64) else {
+            break;
+        };
+        if addr >= USER_ADDR_LIMIT || unsafe { user_ptr_ok(addr, 1) } == 0 {
+            break;
+        }
+        let b = unsafe { *(addr as *const u8) };
+        dst[len] = b;
+        if b == 0 {
+            return len;
+        }
+        len += 1;
+    }
+    dst[len] = 0;
+    len
+}
+
+/// RAII-обёртка над выровненным по странице выделением в ядерной куче.
+pub(crate) struct PageAlignedAlloc {
+    raw: *mut u8,
+    aligned: usize,
+    size: usize,
+}
+
+impl PageAlignedAlloc {
+    pub(crate) fn new_zeroed(size: usize) -> Option<Self> {
+        let sz = size.checked_next_multiple_of(PAGE_SIZE)?;
+        let total = sz.checked_add(PAGE_SIZE)?;
+        let raw = unsafe { malloc(total) };
+        if raw.is_null() {
+            return None;
+        }
+        let aligned = ((raw as usize) + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
+        unsafe { core::ptr::write_bytes(aligned as *mut u8, 0, sz) };
+        Some(Self { raw, aligned, size: sz })
+    }
+
+    #[inline]
+    pub(crate) fn into_raw_parts(self) -> (*mut u8, usize, usize) {
+        let parts = (self.raw, self.aligned, self.size);
+        core::mem::forget(self);
+        parts
+    }
+}
+
+impl Drop for PageAlignedAlloc {
+    fn drop(&mut self) {
+        if !self.raw.is_null() {
+            unsafe { free(self.raw) };
+        }
+    }
+}
+
+#[inline]
+pub(crate) fn alloc_page_aligned_zeroed(size: usize) -> Option<(*mut u8, usize, usize)> {
+    PageAlignedAlloc::new_zeroed(size).map(PageAlignedAlloc::into_raw_parts)
+}

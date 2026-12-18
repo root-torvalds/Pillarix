@@ -20,7 +20,7 @@ use crate::ffi::{
 };
 use arena::{
     ARENA_MAX_SLOTS, EXT4_IO, futex_cleanup_tid, futex_register_waiter,
-    futex_unregister_waiter, futex_wake_addr, next_random_u64, set_poll_waiter,
+    fill_random_bytes, futex_unregister_waiter, futex_wake_addr, set_poll_waiter,
 };
 use constants::*;
 use fs::*;
@@ -30,7 +30,94 @@ use net::*;
 use types::*;
 use uaccess::*;
 
-#[no_mangle]
+pub(crate) fn current_uid() -> u32 {
+    let tid = current_tid();
+    if let Some(tlock) = TASKS.get_existing(tid) {
+        let t = tlock.lock();
+        if t.inited {
+            return t.euid;
+        }
+    }
+    0
+}
+
+pub(crate) fn current_gid() -> u32 {
+    let tid = current_tid();
+    if let Some(tlock) = TASKS.get_existing(tid) {
+        let t = tlock.lock();
+        if t.inited {
+            return t.egid;
+        }
+    }
+    0
+}
+
+pub(crate) fn current_is_root() -> bool {
+    let tid = current_tid();
+    if let Some(tlock) = TASKS.get_existing(tid) {
+        let t = tlock.lock();
+        if !t.inited {
+            return tid == 0;
+        }
+        return t.euid == 0;
+    }
+    tid == 0
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn posix_set_task_creds(tid: i32, uid: u32, gid: u32, parent_tid: i32) {
+    if tid < 0 || (tid as usize) >= ARENA_MAX_SLOTS {
+        return;
+    }
+    if let Some(clock) = TASKS.get_or_alloc(tid as usize) {
+        let mut c = clock.lock();
+        if !c.inited {
+            c.reset(tid as usize);
+        }
+        c.uid = uid;
+        c.gid = gid;
+        c.euid = uid;
+        c.egid = gid;
+        if parent_tid >= 0 {
+            c.ppid = parent_tid;
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn posix_inherit_creds(parent_tid: i32, child_tid: i32) {
+    if child_tid < 0 || (child_tid as usize) >= ARENA_MAX_SLOTS {
+        return;
+    }
+    let mut uid = 0u32;
+    let mut gid = 0u32;
+    let mut euid = 0u32;
+    let mut egid = 0u32;
+    if parent_tid >= 0 && (parent_tid as usize) < ARENA_MAX_SLOTS {
+        if let Some(plock) = TASKS.get_existing(parent_tid as usize) {
+            let p = plock.lock();
+            uid = p.uid;
+            gid = p.gid;
+            euid = p.euid;
+            egid = p.egid;
+        }
+    }
+    if let Some(clock) = TASKS.get_or_alloc(child_tid as usize) {
+        let mut c = clock.lock();
+        if !c.inited {
+            c.reset(child_tid as usize);
+        }
+        c.uid = uid;
+        c.gid = gid;
+        c.euid = euid;
+        c.egid = egid;
+        if parent_tid >= 0 {
+            c.ppid = parent_tid;
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn posix_cleanup_task(tid: i32) {
     if tid < 0 || (tid as usize) >= ARENA_MAX_SLOTS {
         return;
@@ -62,10 +149,12 @@ pub extern "C" fn posix_cleanup_task(tid: i32) {
         t.vm_regions.free_mem();
         t.fds.free_mem();
     }
+    crate::svc::svc_cleanup_tid(tid);
     if is_leader {
         for &ent in to_release.as_slice() {
             release_fd_entry(ent);
         }
+        crate::syscall::shm_cleanup_tgid(tid);
     }
     to_release.free_mem();
 }
@@ -113,8 +202,30 @@ pub(in crate::posix) fn ensure_task_init(t: &mut TaskPosix, tid: usize) {
     }
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn posix_syscall_dispatch(
+    num: u64,
+    a1: u64,
+    a2: u64,
+    a3: u64,
+    a4: u64,
+    a5: u64,
+    a6: u64,
+) -> i64 {
+    let ret = posix_syscall_dispatch_inner(num, a1, a2, a3, a4, a5, a6);
+    if (ret == -EFAULT || ret == -EPERM || ret == -EACCES || ret == -ENOSYS)
+        && !matches!(num, 204 | 274 | 332 | 334)
+    {
+        dbg_str("[posix] err sys=");
+        dbg_hex(num);
+        dbg_str(" ret=");
+        dbg_hex((-ret) as u64);
+        dbg_putc(b'\n');
+    }
+    ret
+}
+
+fn posix_syscall_dispatch_inner(
     num: u64,
     a1: u64,
     a2: u64,
@@ -231,7 +342,7 @@ pub extern "C" fn posix_syscall_dispatch(
             new_off
         }
         9 => {                                                                         // mmap
-            let len = (a2 + 4095) & !4095;
+            let Some(len) = a2.checked_next_multiple_of(4096) else { return -EINVAL; };
             if len == 0 { return -EINVAL; }
             let shared = (a4 & MAP_SHARED) != 0;
             let fixed = (a4 & MAP_FIXED) != 0;
@@ -252,7 +363,7 @@ pub extern "C" fn posix_syscall_dispatch(
                     if ent.kind == FdKind::MemFd {
                         let Some(mlock) = MEMFDS.get_existing(ent.aux_id) else { return -EINVAL; };
                         let m = *mlock.lock();
-                        if !m.used || m.aligned_ptr == 0 || file_off + (len as usize) > m.cap {
+                        if !m.used || m.aligned_ptr == 0 || file_off.checked_add(len as usize).map_or(true, |end| end > m.cap) {
                             return -EINVAL;
                         }
                         let map_addr = (m.aligned_ptr + file_off) as *mut u8;
@@ -283,9 +394,12 @@ pub extern "C" fn posix_syscall_dispatch(
                             if total > 0 && file_off < (total as usize) {
                                 let avail = (total as usize) - file_off;
                                 let copy_n = avail.min(a2 as usize).min(len as usize);
-                                unsafe {
-                                    let dst = core::slice::from_raw_parts_mut(addr as *mut u8, copy_n);
-                                    dst.copy_from_slice(&buf[file_off..file_off + copy_n]);
+                                if unsafe { crate::ffi::user_ptr_ok_write(addr, copy_n as u64) } != 0 {
+                                    let _smap = SmapGuard::new();
+                                    unsafe {
+                                        let dst = core::slice::from_raw_parts_mut(addr as *mut u8, copy_n);
+                                        dst.copy_from_slice(&buf[file_off..file_off + copy_n]);
+                                    }
                                 }
                             }
                         }
@@ -295,15 +409,21 @@ pub extern "C" fn posix_syscall_dispatch(
                             if m.used && m.aligned_ptr != 0 && file_off < m.size {
                                 let avail = m.size - file_off;
                                 let copy_n = avail.min(a2 as usize).min(len as usize);
-                                unsafe {
-                                    let src = core::slice::from_raw_parts((m.aligned_ptr + file_off) as *const u8, copy_n);
-                                    let dst = core::slice::from_raw_parts_mut(addr as *mut u8, copy_n);
-                                    dst.copy_from_slice(src);
+                                if unsafe { crate::ffi::user_ptr_ok_write(addr, copy_n as u64) } != 0 {
+                                    let _smap = SmapGuard::new();
+                                    unsafe {
+                                        let src = core::slice::from_raw_parts((m.aligned_ptr + file_off) as *const u8, copy_n);
+                                        let dst = core::slice::from_raw_parts_mut(addr as *mut u8, copy_n);
+                                        dst.copy_from_slice(src);
+                                    }
                                 }
                             }
                         }
                     }
                 }
+            }
+            if a3 != 7 {
+                let _ = unsafe { crate::ffi::vm_protect_user(addr, len, a3) };
             }
             addr as i64
         }
@@ -331,7 +451,13 @@ pub extern "C" fn posix_syscall_dispatch(
             }
             r
         }
-        10 | 26 | 27 | 28 => 0,                                                        // Заглушки mprotect, msync, mincore, madvise
+        10 => {                                                                        // mprotect
+            if a2 == 0 { return 0; }
+            if a1 == 0 || (a1 & 4095) != 0 { return -EINVAL; }
+            if unsafe { crate::ffi::vm_protect_user(a1, a2, a3) } == 0 { 0 } else { -ENOMEM }
+        }
+        26 | 27 => -ENOSYS,                                                            // msync, mincore
+        28 => 0,                                                                       // madvise
         12 => {                                                                        // brk
             let tid = current_tid();
             let Some(tlock) = TASKS.get_or_alloc(tid) else { return -ENOMEM; };
@@ -339,7 +465,15 @@ pub extern "C" fn posix_syscall_dispatch(
             ensure_task_init(&mut t, tid);
             if a1 >= t.brk_min && a1 <= t.brk_max {
                 if a1 > t.brk_cur {
-                    unsafe { core::ptr::write_bytes(t.brk_cur as *mut u8, 0, (a1 - t.brk_cur) as usize); }
+                    let map_start = t.brk_cur & !4095;
+                    let Some(map_end) = a1.checked_next_multiple_of(4096) else { return t.brk_cur as i64; };
+                    if map_end > map_start {
+                        let _ = unsafe { vm_map_user(map_start as *mut u8, map_end - map_start, 0) };
+                    }
+                    {
+                        let _smap = SmapGuard::new();
+                        unsafe { core::ptr::write_bytes(t.brk_cur as *mut u8, 0, (a1 - t.brk_cur) as usize); }
+                    }
                 }
                 t.brk_cur = a1;
             }
@@ -376,7 +510,7 @@ pub extern "C" fn posix_syscall_dispatch(
             }
             0
         }
-        15 => 0,                                                                       // rt_sigreturn
+        15 => -ENOSYS,                                                                 // rt_sigreturn
         16 => {                                                                        // Команды ioctl
             let fd = a1 as i64;
             if fd < 0 { return -EBADF; }
@@ -404,13 +538,13 @@ pub extern "C" fn posix_syscall_dispatch(
                         }
                         TCGETS => {
                             let td = p.termios;
-                            let Some(dst) = user_slice_mut(a3, 36) else { return -EFAULT; };
-                            dst.copy_from_slice(&td[..36]);
+                            if !copy_bytes_to_user(a3, &td[..36]) { return -EFAULT; }
                             0
                         }
                         TCSETS | TCSETSW | TCSETSF => {
-                            let Some(src) = user_slice(a3, 36) else { return -EFAULT; };
-                            p.termios[..36].copy_from_slice(src);
+                            let mut tbuf = [0u8; 36];
+                            if !crate::uaccess::copy_bytes_from_user(a3, &mut tbuf) { return -EFAULT; }
+                            p.termios[..36].copy_from_slice(&tbuf);
                             0
                         }
                         TIOCGWINSZ => {
@@ -441,14 +575,14 @@ pub extern "C" fn posix_syscall_dispatch(
                             let Some(tlock) = TASKS.get_existing(tid) else { return -EBADF; };
                             tlock.lock().termios
                         };
-                        let Some(dst) = user_slice_mut(a3, 36) else { return -EFAULT; };
-                        dst.copy_from_slice(&tdata[..36]);
+                        if !copy_bytes_to_user(a3, &tdata[..36]) { return -EFAULT; }
                         0
                     }
                     TCSETS | TCSETSW | TCSETSF => {
-                        let Some(src) = user_slice(a3, 36) else { return -EFAULT; };
+                        let mut tbuf = [0u8; 36];
+                        if !crate::uaccess::copy_bytes_from_user(a3, &mut tbuf) { return -EFAULT; }
                         let Some(tlock) = TASKS.get_existing(tid) else { return -EBADF; };
-                        tlock.lock().termios[..36].copy_from_slice(src);
+                        tlock.lock().termios[..36].copy_from_slice(&tbuf);
                         0
                     }
                     TIOCGWINSZ => {
@@ -617,7 +751,7 @@ pub extern "C" fn posix_syscall_dispatch(
             }
             0
         }
-        36 | 38 => 0,                                                                  // Заглушки getitimer, setitimer
+        36 | 38 => -ENOSYS,                                                            // getitimer, setitimer
         39 => current_tgid() as i64,                                                   // getpid
         186 => current_tid() as i64,                                                   // gettid
         41 => sys_unix_socket(a1, a2, a3),                                             // socket
@@ -633,9 +767,10 @@ pub extern "C" fn posix_syscall_dispatch(
         48 => sys_unix_shutdown(a1 as i64, a2 as i32),                                 // shutdown
         49 => sys_unix_bind(a1 as i64, a2, a3),                                        // bind
         50 => sys_unix_listen(a1 as i64, a2 as i32),                                   // listen
-        51 | 52 => 0,                                                                  // Заглушки getsockname, getpeername
+        51 | 52 => -ENOSYS,                                                            // getsockname, getpeername
         53 => sys_unix_socketpair(a1, a2, a3, a4),                                     // socketpair
-        54 | 55 => 0,                                                                  // Заглушки setsockopt, getsockopt
+        54 => 0,                                                                       // setsockopt
+        55 => -ENOSYS,                                                                 // getsockopt
         56 => {                                                                        // clone
             if (a1 & CLONE_VM) == 0 || (a1 & CLONE_THREAD) == 0 {
                 return -ENOSYS;
@@ -707,11 +842,49 @@ pub extern "C" fn posix_syscall_dispatch(
             retain_list.free_mem();
             ctid as i64
         }
-        59 => {                                                                        // execve (запуск нового процесса и выход)
+        59 => {                                                                        // execve (с пробросом argv и закрытием FD_CLOEXEC)
             let mut pbuf = [0u8; MAX_PATH];
-            if read_user_cstr(a1, &mut pbuf).is_none() { return -EFAULT; }
-            let new_tid = unsafe { px_spawn(pbuf.as_ptr()) };
+            let Some(path) = read_user_cstr(a1, &mut pbuf) else { return -EFAULT; };
+            if !fs::check_posix_perm(path, true, false) { return -EACCES; }
+            let mut args_buf = [0u8; 512];
+            let mut apos = 0usize;
+            if a2 != 0 {
+                for idx in 1u64..16 {
+                    let Some(arg_ptr) = read_user::<u64>(a2 + idx * 8) else { break; };
+                    if arg_ptr == 0 { break; }
+                    let mut abuf = [0u8; 128];
+                    let Some(arg) = read_user_cstr(arg_ptr, &mut abuf) else { break; };
+                    let b = arg.as_bytes();
+                    if apos > 0 && apos + 1 < args_buf.len() {
+                        args_buf[apos] = b' ';
+                        apos += 1;
+                    }
+                    let take = b.len().min(args_buf.len() - 1 - apos);
+                    args_buf[apos..apos + take].copy_from_slice(&b[..take]);
+                    apos += take;
+                }
+            }
+            args_buf[apos] = 0;
+            let new_tid = if apos > 0 {
+                unsafe { crate::ffi::px_spawn_args(pbuf.as_ptr(), args_buf.as_ptr()) }
+            } else {
+                unsafe { px_spawn(pbuf.as_ptr()) }
+            };
             if new_tid < 0 { return -ENOENT; }
+            let tid = current_tid();
+            if let Some(tlock) = TASKS.get_existing(tid) {
+                let mut t = tlock.lock();
+                for fd_idx in 0..t.fds.len() {
+                    if let Some(ent) = t.fds.get(fd_idx).copied() {
+                        if ent.kind != FdKind::Empty && (ent.fd_flags & FD_CLOEXEC) != 0 {
+                            release_fd_entry(ent);
+                            if let Some(slot) = t.fds.get_mut(fd_idx) {
+                                *slot = FdEntry::empty();
+                            }
+                        }
+                    }
+                }
+            }
             unsafe { sched_exit_current(0) };
             0
         }
@@ -741,22 +914,27 @@ pub extern "C" fn posix_syscall_dispatch(
             let sig = if num == 234 { a3 as usize } else { a2 as usize };
             if target < 0 || (target as usize) >= ARENA_MAX_SLOTS { return -ESRCH; }
             if sig >= MAX_SIGNALS { return -EINVAL; }
-            if sig == 0 { return 0; }
-            if let Some(tlock) = TASKS.get_or_alloc(target as usize) {
-                tlock.lock().sig_pending |= 1u64 << sig;
+            let Some(tlock) = TASKS.get_existing(target as usize) else { return -ESRCH; };
+            let caller_root = current_is_root();
+            let caller_uid = current_uid();
+            let mut tgt = tlock.lock();
+            if !tgt.inited { return -ESRCH; }
+            if !caller_root && caller_uid != tgt.uid && caller_uid != tgt.euid {
+                return -EPERM;
             }
+            if sig == 0 { return 0; }
+            tgt.sig_pending |= 1u64 << sig;
             0
         }
         63 => {                                                                        // uname
-            let Some(out) = user_slice_mut(a1, 390) else { return -EFAULT; };
-            for b in out.iter_mut() { *b = 0; }
+            let mut buf = [0u8; 390];
             let fields: [&[u8]; 5] = [b"Pillarix", b"pillarix", b"6.0.0-pillarix", b"#1 SMP Pillarix OS", b"x86_64"];
             for (idx, val) in fields.iter().enumerate() {
                 let off = idx * 65;
                 let n = val.len().min(64);
-                out[off..off + n].copy_from_slice(&val[..n]);
+                buf[off..off + n].copy_from_slice(&val[..n]);
             }
-            0
+            if copy_bytes_to_user(a1, &buf) { 0 } else { -EFAULT }
         }
         72 => {                                                                        // fcntl
             let fd = a1 as i64;
@@ -802,7 +980,15 @@ pub extern "C" fn posix_syscall_dispatch(
                 _ => 0,
             }
         }
-        73 | 74 | 75 | 76 | 162 => 0,                                                  // Операции flock, fsync, fdatasync, truncate, sync
+        73 | 76 => -ENOSYS,                                                            // flock, truncate
+        74 | 75 => {                                                                   // fsync, fdatasync
+            let fd = a1 as i64;
+            if fd < 0 { return -EBADF; }
+            let tid = current_tid();
+            let valid = TASKS.get_existing(tid).and_then(|l| l.lock().fd_get(fd as usize)).is_some();
+            if valid { 0 } else { -EBADF }
+        }
+        162 => 0,                                                                      // sync
         77 => sys_posix_ftruncate(a1 as i64, a2 as i64),                               // ftruncate
         79 => {                                                                        // getcwd
             let tid = current_tid();
@@ -813,9 +999,10 @@ pub extern "C" fn posix_syscall_dispatch(
                 (t.cwd, t.cwd_len)
             };
             if a2 < (clen as u64 + 1) { return -ERANGE; }
-            let Some(dst) = user_slice_mut(a1, clen as u64 + 1) else { return -EFAULT; };
-            dst[..clen].copy_from_slice(&cwd[..clen]);
-            dst[clen] = 0;
+            let mut kcwd = [0u8; MAX_PATH];
+            kcwd[..clen].copy_from_slice(&cwd[..clen]);
+            kcwd[clen] = 0;
+            if !copy_bytes_to_user(a1, &kcwd[..clen + 1]) { return -EFAULT; }
             a1 as i64
         }
         80 => {                                                                        // chdir
@@ -860,8 +1047,14 @@ pub extern "C" fn posix_syscall_dispatch(
             };
             let path = path_str(&resolved, rlen);
             if ext4::ext4_is_dir(path) { return -EEXIST; }
+            if !check_posix_perm(path, false, true) { return -EACCES; }
             let (dir, name) = ext4::ext4_split_path(path);
-            if ext4::ext4_create_dir(dir, name) == 0 { 0 } else { -EACCES }
+            if ext4::ext4_create_dir(dir, name) == 0 {
+                let _ = ext4::ext4_set_inode_meta(path, None, Some(current_uid() as u16), Some(current_gid() as u16));
+                0
+            } else {
+                -EACCES
+            }
         }
         84 | 87 => {                                                                   // rmdir, unlink
             let mut pbuf = [0u8; MAX_PATH];
@@ -871,13 +1064,58 @@ pub extern "C" fn posix_syscall_dispatch(
                 Ok(n) => n,
                 Err(e) => return e,
             };
-            let r = ext4::ext4_remove(path_str(&resolved, rlen));
+            let path = path_str(&resolved, rlen);
+            if !check_posix_unlink_perm(path) { return -EACCES; }
+            let r = ext4::ext4_remove(path);
             if r == 0 { 0 } else if r == -21 { -ENOTEMPTY } else { -ENOENT }
         }
         85 => sys_posix_open(AT_FDCWD, a1, O_CREAT | O_WRONLY | O_TRUNC),              // creat
         86 | 88 => -EPERM,                                                             // link, symlink
         89 => sys_posix_readlink(AT_FDCWD, a1, a2, a3),                                // readlink
-        90 | 91 | 92 | 93 | 94 => 0,                                                   // Права и владельцы: chmod, fchmod, chown, fchown, lchown
+        90 => {                                                                        // chmod
+            let mut pbuf = [0u8; MAX_PATH];
+            let Some(raw) = read_user_cstr(a1, &mut pbuf) else { return -EFAULT; };
+            let mut resolved = [0u8; MAX_PATH];
+            let Ok(rlen) = resolve_at(AT_FDCWD, raw, &mut resolved) else { return -ENOENT; };
+            let path = path_str(&resolved, rlen);
+            let Some((_, _, fuid, _)) = ext4::ext4_get_inode_meta(path) else { return -ENOENT; };
+            if !current_is_root() && current_uid() as u16 != fuid { return -EPERM; }
+            if ext4::ext4_set_inode_meta(path, Some((a2 as u16) & 0o7777), None, None) == 0 { 0 } else { -EIO }
+        }
+        91 => {                                                                        // fchmod
+            let fd = a1 as i64;
+            if fd < 0 { return -EBADF; }
+            let tid = current_tid();
+            let ent = TASKS.get_or_alloc(tid).and_then(|l| l.lock().fd_get(fd as usize)).unwrap_or(FdEntry::empty());
+            if ent.kind != FdKind::File && ent.kind != FdKind::Dir { return -EBADF; }
+            let path = path_str(&ent.path, ent.path_len);
+            let Some((_, _, fuid, _)) = ext4::ext4_get_inode_meta(path) else { return -ENOENT; };
+            if !current_is_root() && current_uid() as u16 != fuid { return -EPERM; }
+            if ext4::ext4_set_inode_meta(path, Some((a2 as u16) & 0o7777), None, None) == 0 { 0 } else { -EIO }
+        }
+        92 | 94 => {                                                                   // chown, lchown
+            let mut pbuf = [0u8; MAX_PATH];
+            let Some(raw) = read_user_cstr(a1, &mut pbuf) else { return -EFAULT; };
+            let mut resolved = [0u8; MAX_PATH];
+            let Ok(rlen) = resolve_at(AT_FDCWD, raw, &mut resolved) else { return -ENOENT; };
+            let path = path_str(&resolved, rlen);
+            if !current_is_root() { return -EPERM; }
+            let new_uid = if (a2 as i32) >= 0 { Some(a2 as u16) } else { None };
+            let new_gid = if (a3 as i32) >= 0 { Some(a3 as u16) } else { None };
+            if ext4::ext4_set_inode_meta(path, None, new_uid, new_gid) == 0 { 0 } else { -ENOENT }
+        }
+        93 => {                                                                        // fchown
+            let fd = a1 as i64;
+            if fd < 0 { return -EBADF; }
+            if !current_is_root() { return -EPERM; }
+            let tid = current_tid();
+            let ent = TASKS.get_or_alloc(tid).and_then(|l| l.lock().fd_get(fd as usize)).unwrap_or(FdEntry::empty());
+            if ent.kind != FdKind::File && ent.kind != FdKind::Dir { return -EBADF; }
+            let path = path_str(&ent.path, ent.path_len);
+            let new_uid = if (a2 as i32) >= 0 { Some(a2 as u16) } else { None };
+            let new_gid = if (a3 as i32) >= 0 { Some(a3 as u16) } else { None };
+            if ext4::ext4_set_inode_meta(path, None, new_uid, new_gid) == 0 { 0 } else { -ENOENT }
+        }
         95 => {                                                                        // umask
             let tid = current_tid();
             let Some(tlock) = TASKS.get_or_alloc(tid) else { return -ENOMEM; };
@@ -908,8 +1146,8 @@ pub extern "C" fn posix_syscall_dispatch(
             if write_user(a2, &lim) { 0 } else { -EFAULT }
         }
         98 => {                                                                        // getrusage
-            let Some(out) = user_slice_mut(a2, 144) else { return -EFAULT; };
-            for b in out.iter_mut() { *b = 0; }
+            let zeros = [0u8; 144];
+            if !copy_bytes_to_user(a2, &zeros) { return -EFAULT; }
             0
         }
         99 => {                                                                        // sysinfo
@@ -939,14 +1177,54 @@ pub extern "C" fn posix_syscall_dispatch(
         }
         102 => TASKS.get_or_alloc(current_tid()).map(|l| l.lock().uid as i64).unwrap_or(0),   // getuid
         104 => TASKS.get_or_alloc(current_tid()).map(|l| l.lock().gid as i64).unwrap_or(0),   // getgid
-        105 => { if let Some(l) = TASKS.get_or_alloc(current_tid()) { l.lock().uid = a1 as u32; } 0 } // setuid
-        106 => { if let Some(l) = TASKS.get_or_alloc(current_tid()) { l.lock().gid = a1 as u32; } 0 } // setgid
+        105 => {                                                                       // setuid
+            let new_uid = a1 as u32;
+            let tid = current_tid();
+            let Some(l) = TASKS.get_or_alloc(tid) else { return -ENOMEM; };
+            let mut t = l.lock();
+            if !t.inited { t.reset(tid); }
+            if t.euid == 0 {
+                t.uid = new_uid;
+                t.euid = new_uid;
+                0
+            } else if new_uid == t.uid || new_uid == t.euid {
+                t.euid = new_uid;
+                0
+            } else {
+                -EPERM
+            }
+        }
+        106 => {                                                                       // setgid
+            let new_gid = a1 as u32;
+            let tid = current_tid();
+            let Some(l) = TASKS.get_or_alloc(tid) else { return -ENOMEM; };
+            let mut t = l.lock();
+            if !t.inited { t.reset(tid); }
+            if t.euid == 0 {
+                t.gid = new_gid;
+                t.egid = new_gid;
+                0
+            } else if new_gid == t.gid || new_gid == t.egid {
+                t.egid = new_gid;
+                0
+            } else {
+                -EPERM
+            }
+        }
         107 => TASKS.get_or_alloc(current_tid()).map(|l| l.lock().euid as i64).unwrap_or(0),  // geteuid
         108 => TASKS.get_or_alloc(current_tid()).map(|l| l.lock().egid as i64).unwrap_or(0),  // getegid
         109 => {                                                                       // setpgid
-            let target = if a1 == 0 { current_tid() } else { a1 as usize };
-            let Some(l) = TASKS.get_or_alloc(target) else { return -ESRCH; };
-            l.lock().pgid = if a2 == 0 { target as i32 } else { a2 as i32 };
+            let cur = current_tid();
+            let target = if a1 == 0 { cur } else { a1 as usize };
+            if target >= ARENA_MAX_SLOTS { return -ESRCH; }
+            let caller_root = current_is_root();
+            let Some(l) = TASKS.get_existing(target) else { return -ESRCH; };
+            let mut tgt = l.lock();
+            if !tgt.inited { return -ESRCH; }
+            if target != cur && !caller_root && tgt.ppid != cur as i32 {
+                return -EPERM;
+            }
+            tgt.pgid = if a2 == 0 { target as i32 } else { a2 as i32 };
             0
         }
         110 => TASKS.get_or_alloc(current_tid()).map(|l| l.lock().ppid as i64).unwrap_or(0),  // getppid
@@ -960,7 +1238,34 @@ pub extern "C" fn posix_syscall_dispatch(
             }
             tid as i64
         }
-        113 | 114 => 0,                                                                // Смена uid/gid: setreuid, setregid
+        113 => {                                                                       // setreuid
+            let ruid = a1 as i32;
+            let euid = a2 as i32;
+            let tid = current_tid();
+            let Some(l) = TASKS.get_or_alloc(tid) else { return -ENOMEM; };
+            let mut t = l.lock();
+            if !t.inited { t.reset(tid); }
+            let is_root = t.euid == 0;
+            if ruid >= 0 && !is_root && (ruid as u32) != t.uid && (ruid as u32) != t.euid { return -EPERM; }
+            if euid >= 0 && !is_root && (euid as u32) != t.uid && (euid as u32) != t.euid { return -EPERM; }
+            if ruid >= 0 { t.uid = ruid as u32; }
+            if euid >= 0 { t.euid = euid as u32; }
+            0
+        }
+        114 => {                                                                       // setregid
+            let rgid = a1 as i32;
+            let egid = a2 as i32;
+            let tid = current_tid();
+            let Some(l) = TASKS.get_or_alloc(tid) else { return -ENOMEM; };
+            let mut t = l.lock();
+            if !t.inited { t.reset(tid); }
+            let is_root = t.euid == 0;
+            if rgid >= 0 && !is_root && (rgid as u32) != t.gid && (rgid as u32) != t.egid { return -EPERM; }
+            if egid >= 0 && !is_root && (egid as u32) != t.gid && (egid as u32) != t.egid { return -EPERM; }
+            if rgid >= 0 { t.gid = rgid as u32; }
+            if egid >= 0 { t.egid = egid as u32; }
+            0
+        }
         121 => {                                                                       // getpgid
             let target = if a1 == 0 { current_tid() } else { a1 as usize };
             TASKS.get_or_alloc(target).map(|l| l.lock().pgid as i64).unwrap_or(-ESRCH)
@@ -969,7 +1274,21 @@ pub extern "C" fn posix_syscall_dispatch(
             let target = if a1 == 0 { current_tid() } else { a1 as usize };
             TASKS.get_or_alloc(target).map(|l| l.lock().sid as i64).unwrap_or(-ESRCH)
         }
-        131 | 157 | 160 => 0,                                                          // Настройки процесса: sigaltstack, prctl, setrlimit
+        131 | 157 => 0,                                                                // sigaltstack, prctl
+        160 => {                                                                       // setrlimit
+            let Some(lim) = read_user::<[u64; 2]>(a2) else { return -EFAULT; };
+            if lim[0] > lim[1] { return -EINVAL; }
+            if a1 == 7 || a1 == 9 {
+                let tid = current_tid();
+                let Some(tlock) = TASKS.get_or_alloc(tid) else { return -ENOMEM; };
+                let mut t = tlock.lock();
+                ensure_task_init(&mut t, tid);
+                let cur_hard = if a1 == 7 { t.rlimit_nofile[1] } else { t.rlimit_as[1] };
+                if t.euid != 0 && lim[1] > cur_hard { return -EPERM; }
+                if a1 == 7 { t.rlimit_nofile = lim; } else { t.rlimit_as = lim; }
+            }
+            0
+        }
         137 | 138 => {                                                                 // statfs, fstatfs
             let sfs = LinuxStatFs {
                 f_type: 0xEF53,
@@ -1048,7 +1367,6 @@ pub extern "C" fn posix_syscall_dispatch(
         217 => {                                                                       // getdents64
             let fd = a1 as i64;
             if fd < 0 { return -EBADF; }
-            let Some(out) = user_slice_mut(a2, a3) else { return -EFAULT; };
             let tid = current_tid();
             let ent = {
                 let Some(tlock) = TASKS.get_or_alloc(tid) else { return -ENOMEM; };
@@ -1057,11 +1375,11 @@ pub extern "C" fn posix_syscall_dispatch(
                 t.fd_get(fd as usize).unwrap_or(FdEntry::empty())
             };
             if ent.kind != FdKind::Dir { return -ENOTDIR; }
-            let new_idx = {
+            let Some(res) = with_user_bytes_mut(a2, a3, |out| {
                 let mut io = EXT4_IO.lock();
                 let dir_path = path_str(&ent.path, ent.path_len);
                 let cnt = ext4::ext4_list_dir(dir_path, &mut io.dir_items);
-                if cnt <= 0 || ent.offset >= cnt as usize { return 0; }
+                if cnt <= 0 || ent.offset >= cnt as usize { return Ok((ent.offset, 0usize)); }
                 let mut pos = 0usize;
                 let mut idx = ent.offset;
                 while idx < cnt as usize {
@@ -1076,12 +1394,13 @@ pub extern "C" fn posix_syscall_dispatch(
                     out[pos + 16..pos + 18].copy_from_slice(&(reclen as u16).to_le_bytes());
                     out[pos + 18] = d_type;
                     out[pos + 19..pos + 19 + nlen].copy_from_slice(&io.dir_items[idx].name[..nlen]);
-                    for z in (pos + 19 + nlen)..(pos + reclen) { out[z] = 0; }
+                    out[pos + 19 + nlen..pos + reclen].fill(0);
                     pos += reclen;
                     idx += 1;
                 }
-                (idx, pos)
-            };
+                Ok::<(usize, usize), i64>((idx, pos))
+            }) else { return -EFAULT; };
+            let Ok(new_idx) = res else { return -EFAULT; };
             if let Some(tlock) = TASKS.get_existing(tid) {
                 if let Some(slot) = tlock.lock().fd_get_mut(fd as usize) {
                     slot.offset = new_idx.0;
@@ -1137,10 +1456,36 @@ pub extern "C" fn posix_syscall_dispatch(
             };
             let path = path_str(&resolved, rlen);
             if ext4::ext4_is_dir(path) { return -EEXIST; }
+            if !check_posix_perm(path, false, true) { return -EACCES; }
             let (dir, name) = ext4::ext4_split_path(path);
-            if ext4::ext4_create_dir(dir, name) == 0 { 0 } else { -EACCES }
+            if ext4::ext4_create_dir(dir, name) == 0 {
+                let _ = ext4::ext4_set_inode_meta(path, None, Some(current_uid() as u16), Some(current_gid() as u16));
+                0
+            } else {
+                -EACCES
+            }
         }
-        260 | 268 | 280 => 0,                                                          // Атрибуты файлов: fchownat, fchmodat, utimensat
+        260 => {                                                                       // fchownat
+            let mut pbuf = [0u8; MAX_PATH];
+            let Some(raw) = read_user_cstr(a2, &mut pbuf) else { return -EFAULT; };
+            let mut resolved = [0u8; MAX_PATH];
+            let Ok(rlen) = resolve_at(a1 as i64, raw, &mut resolved) else { return -ENOENT; };
+            if !current_is_root() { return -EPERM; }
+            let new_uid = if (a3 as i32) >= 0 { Some(a3 as u16) } else { None };
+            let new_gid = if (a4 as i32) >= 0 { Some(a4 as u16) } else { None };
+            if ext4::ext4_set_inode_meta(path_str(&resolved, rlen), None, new_uid, new_gid) == 0 { 0 } else { -ENOENT }
+        }
+        268 => {                                                                       // fchmodat
+            let mut pbuf = [0u8; MAX_PATH];
+            let Some(raw) = read_user_cstr(a2, &mut pbuf) else { return -EFAULT; };
+            let mut resolved = [0u8; MAX_PATH];
+            let Ok(rlen) = resolve_at(a1 as i64, raw, &mut resolved) else { return -ENOENT; };
+            let path = path_str(&resolved, rlen);
+            let Some((_, _, fuid, _)) = ext4::ext4_get_inode_meta(path) else { return -ENOENT; };
+            if !current_is_root() && current_uid() as u16 != fuid { return -EPERM; }
+            if ext4::ext4_set_inode_meta(path, Some((a3 as u16) & 0o7777), None, None) == 0 { 0 } else { -EIO }
+        }
+        280 => -ENOSYS,                                                                // utimensat
         262 => {                                                                       // newfstatat
             let mut pbuf = [0u8; MAX_PATH];
             let Some(raw) = read_user_cstr(a2, &mut pbuf) else { return -EFAULT; };
@@ -1163,6 +1508,7 @@ pub extern "C" fn posix_syscall_dispatch(
                 Err(e) => return e,
             };
             let path = path_str(&resolved, rlen);
+            if !check_posix_unlink_perm(path) { return -EACCES; }
             if (a3 & AT_REMOVEDIR) != 0 && !ext4::ext4_is_dir(path) { return -ENOTDIR; }
             let r = ext4::ext4_remove(path);
             if r == 0 { 0 } else if r == -21 { -ENOTEMPTY } else { -ENOENT }
@@ -1232,24 +1578,33 @@ pub extern "C" fn posix_syscall_dispatch(
             }
             if a3 != 0 {
                 let Some(lim) = read_user::<[u64; 2]>(a3) else { return -EFAULT; };
+                if lim[0] > lim[1] { return -EINVAL; }
+                let cur_hard = if a2 == 7 { t.rlimit_nofile[1] } else { t.rlimit_as[1] };
+                if t.euid != 0 && lim[1] > cur_hard { return -EPERM; }
                 if a2 == 7 { t.rlimit_nofile = lim; }
                 else { t.rlimit_as = lim; }
             }
             0
         }
-        273 => 0,                                                                      // set_robust_list
+        273 => if a1 == 0 || unsafe { crate::ffi::user_ptr_ok(a1, a2.max(1)) } != 0 { 0 } else { -EFAULT }, // set_robust_list
         204 | 274 | 332 | 334 => -ENOSYS,                                              // Заглушки sched_getaffinity, get_robust_list, statx, rseq
         319 => sys_posix_memfd_create(a1, a2),                                         // memfd_create
         318 => {                                                                       // getrandom
-            let Some(out) = user_slice_mut(a1, a2) else { return -EFAULT; };
-            let mut seed = next_random_u64() ^ unsafe { sched_get_total_ticks() };
-            for b in out.iter_mut() {
-                seed ^= seed << 13;
-                seed ^= seed >> 7;
-                seed ^= seed << 17;
-                *b = (seed & 0xFF) as u8;
+            if a2 == 0 { return 0; }
+            if a1 == 0 || unsafe { crate::ffi::user_ptr_ok_write(a1, a2) } == 0 { return -EFAULT; }
+            let mut rem = a2 as usize;
+            let mut off = 0usize;
+            let mut chunk = [0u8; 256];
+            while rem > 0 {
+                let take = rem.min(chunk.len());
+                fill_random_bytes(&mut chunk[..take]);
+                if !copy_bytes_to_user(a1 + off as u64, &chunk[..take]) {
+                    return if off > 0 { off as i64 } else { -EFAULT };
+                }
+                off += take;
+                rem -= take;
             }
-            out.len() as i64
+            off as i64
         }
         _ => {
             dbg_str("[posix] UNIMPL sys=");

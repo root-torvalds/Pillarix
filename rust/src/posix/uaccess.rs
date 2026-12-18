@@ -1,62 +1,7 @@
-use core::mem::size_of;
-use crate::ffi::user_ptr_ok;
-
-pub(in crate::posix) fn read_user<T: Copy>(uptr: u64) -> Option<T> {
-    if uptr == 0 || unsafe { user_ptr_ok(uptr, size_of::<T>() as u64) } == 0 {
-        return None;
-    }
-    Some(unsafe { core::ptr::read_unaligned(uptr as *const T) })
-}
-
-pub(in crate::posix) fn write_user<T: Copy>(uptr: u64, val: &T) -> bool {
-    if uptr == 0 || unsafe { user_ptr_ok(uptr, size_of::<T>() as u64) } == 0 {
-        return false;
-    }
-    unsafe { core::ptr::write_unaligned(uptr as *mut T, *val) };
-    true
-}
-
-pub(in crate::posix) fn user_slice<'a>(uptr: u64, len: u64) -> Option<&'a [u8]> {
-    if len == 0 {
-        return Some(&[]);
-    }
-    if uptr == 0 || unsafe { user_ptr_ok(uptr, len) } == 0 {
-        return None;
-    }
-    Some(unsafe { core::slice::from_raw_parts(uptr as *const u8, len as usize) })
-}
-
-pub(in crate::posix) fn user_slice_mut<'a>(uptr: u64, len: u64) -> Option<&'a mut [u8]> {
-    if len == 0 {
-        return Some(&mut []);
-    }
-    if uptr == 0 || unsafe { user_ptr_ok(uptr, len) } == 0 {
-        return None;
-    }
-    Some(unsafe { core::slice::from_raw_parts_mut(uptr as *mut u8, len as usize) })
-}
-
-pub(in crate::posix) fn read_user_cstr<'a>(uptr: u64, dst: &'a mut [u8]) -> Option<&'a str> {
-    if uptr == 0 || dst.is_empty() {
-        return None;
-    }
-    let max = dst.len() - 1;
-    let mut i = 0usize;
-    while i < max {
-        let addr = uptr.checked_add(i as u64)?;
-        if unsafe { user_ptr_ok(addr, 1) } == 0 {
-            return None;
-        }
-        let b = unsafe { *(addr as *const u8) };
-        dst[i] = b;
-        if b == 0 {
-            return core::str::from_utf8(&dst[..i]).ok();
-        }
-        i += 1;
-    }
-    None
-}
-
+pub(in crate::posix) use crate::uaccess::{
+    copy_bytes_to_user, copy_from_user as read_user, copy_user_cstr as read_user_cstr,
+    with_user_bytes, with_user_bytes_mut, write_to_user as write_user, SmapGuard,
+};
 
 pub(in crate::posix) fn dbg_putc(b: u8) {
     unsafe {
@@ -82,4 +27,3 @@ pub(in crate::posix) fn dbg_hex(v: u64) {
         sh -= 4;
     }
 }
-

@@ -1,0 +1,43 @@
+[ ЭТАП 0: ЖЕЛЕЗО И ПАМЯТЬ (Kernel-Mode Driver / KMD) ]
+ ├── PCIe & BARs: Поиск AMD (0x1002), маппинг BAR0 (VRAM), BAR2 (Doorbell), BAR5 (MMIO).
+ ├── Firmware: Загрузка бинарников микрокода (CP, SMC, RLC, SDMA) из linux-firmware.
+ └── Memory & GPUVM: Аллокатор VRAM, настройка таблиц страниц GPU (GART/VM).
+
+[ ЭТАП 1: ВЫВОД НА ЭКРАН / DISPLAY CORE (KMD) ]
+ ├── DCE / DCN: Чтение EDID монитора, настройка PLL (частот) и CRTC (таймингов).
+ ├── Scanout: Привязка физического адреса буфера в VRAM к контроллеру дисплея.
+ └── Flip & Cursor: Аппаратный курсор и переключение кадров (Page Flip) по VBlank.
+
+[ ЭТАП 2: ОЧЕРЕДИ КОМАНД (KMD) ]
+ ├── Ring Buffers: Выделение кольцевых буферов в памяти (GFX, Compute, SDMA).
+ ├── PM4 Packets: Формирование пакетов команд и запись в Doorbell для запуска GPU.
+ └── Sync (Fences): Отслеживание выполнения команд через прерывания (MSI/MSI-X) и память.
+
+[ ЭТАП 3: АППАРАТНЫЙ 2D-ТРЕУГОЛЬНИК (Первый рендер) ]
+ ├── GFX Setup: Настройка Viewport, Scissor и Render Target (куда рисовать).
+ ├── Shaders (ISA): Минимальный Vertex и Pixel шейдеры (сборка через llvm-mc).
+ └── Draw Call: Отправка вершин в VRAM и вызов пакета DRAW_INDEX_AUTO.
+
+[ ЭТАП 4: ПОЛНОЦЕННОЕ 2D-УСКОРЕНИЕ (GUI / Compositor) ]
+ ├── Textures: Дескрипторы текстур (SQ_IMG_RSRC) и сэмплеры для шрифтов и иконок.
+ ├── Blending: Аппаратное альфа-смешивание (Color Block) для полупрозрачных окон.
+ └── SDMA Blit: Быстрое аппаратное копирование и заливка областей памяти без шейдеров.
+
+[ ЭТАП 5: БАЗОВОЕ 3D И USER-MODE ДРАЙВЕР (UMD) ]
+ ├── KMD / UMD Split: Ядро только выделяет память и проверяет буферы; UMD строит команды.
+ ├── 3D Pipeline: Z-буфер (Depth/Stencil) и передача матриц (Constant Buffers).
+ └── Shader Compiler: Портирование компилятора (Mesa ACO / LLVM) для GLSL/SPIR-V -> ISA.
+
+[ ЭТАП 6: СОВРЕМЕННЫЕ API (Vulkan / DX12) ]
+ ├── Vulkan ICD: Реализация драйвера пользовательского пространства под Vulkan.
+ ├── Bindless: Прямая 64-битная адресация тысяч текстур и буферов из шейдеров.
+ └── Async Compute: Параллельное выполнение графики (GFX) и вычислений (Compute).
+
+[ ЭТАП 7: УРОВЕНЬ NANITE И LUMEN (RDNA 2/3+) ]
+ ├── Nanite (Геометрия):
+ │    ├── Mesh / Task Shaders: Генерация кластеров треугольников на GPU вместо VS.
+ │    ├── 64-bit Atomics: Быстрые атомарные операции в VRAM для программного растеризатора.
+ │    └── Sparse Memory: Частичная подгрузка страниц геометрии/текстур (Page Faults).
+ └── Lumen (Освещение):
+      ├── Hardware RT: Аппаратная трассировка лучей (BVH-деревья, ray-intersection ISA).
+      └── Wave Intrinsics: Оптимизация Wave32/Wave64 для быстрой трассировки SDF.

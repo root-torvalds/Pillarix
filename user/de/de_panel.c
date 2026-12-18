@@ -6,6 +6,8 @@
 void de_panel_init(DePanelState* ps) {
     ps->show_apple_menu = false;
     ps->show_control_center = false;
+    de_strcpy(ps->current_user, "user", sizeof(ps->current_user));
+    ps->current_uid = 1000;
 }
 
 static void format_uptime(uint64_t ticks, char* out) {
@@ -38,7 +40,7 @@ bool de_panel_handle_mouse(DePanelState* ps, const DeTheme* theme,
     int32_t py = SCREEN_H - theme->dock_h;
 
     if (ps->show_control_center) {
-        DeRect cc = { SCREEN_W - 284, py - 184, 272, 174 };
+        DeRect cc = { SCREEN_W - 284, py - 224, 272, 214 };
         if (de_pt_in_rect(mx, my, cc)) {
             if (de_pt_in_rect(mx, my, (DeRect){ cc.x + 14, cc.y + 42, 118, 40 })) {
                 if (cb && cb->on_cycle_theme) cb->on_cycle_theme();
@@ -49,11 +51,16 @@ bool de_panel_handle_mouse(DePanelState* ps, const DeTheme* theme,
                 if (cb && cb->on_open_app) cb->on_open_app(0);
                 return true;
             }
-            if (de_pt_in_rect(mx, my, (DeRect){ cc.x + 14, cc.y + 124, 118, 34 })) {
+            if (de_pt_in_rect(mx, my, (DeRect){ cc.x + 14, cc.y + 122, 244, 34 })) {
+                ps->show_control_center = false;
+                if (cb && cb->on_lock_screen) cb->on_lock_screen();
+                return true;
+            }
+            if (de_pt_in_rect(mx, my, (DeRect){ cc.x + 14, cc.y + 166, 118, 34 })) {
                 sys_reboot();
                 return true;
             }
-            if (de_pt_in_rect(mx, my, (DeRect){ cc.x + 140, cc.y + 124, 118, 34 })) {
+            if (de_pt_in_rect(mx, my, (DeRect){ cc.x + 140, cc.y + 166, 118, 34 })) {
                 sys_shutdown();
                 return true;
             }
@@ -131,12 +138,16 @@ void de_panel_render(const DePanelState* ps, const DeWindowManager* wm, const De
     de_gfx_draw_text(tbuf, SCREEN_W - 88, py + 27, theme->text_primary);
 
     if (ps->show_control_center) {
-        DeRect cc = { SCREEN_W - 284, py - 184, 272, 174 };
+        DeRect cc = { SCREEN_W - 284, py - 224, 272, 214 };
         de_gfx_draw_shadow(cc.x, cc.y, cc.w, cc.h, 8, 12);
         de_gfx_fill_round_rect(cc.x, cc.y, cc.w, cc.h, 8, theme->panel_bg);
         de_gfx_stroke_round_rect(cc.x, cc.y, cc.w, cc.h, 8, theme->panel_border);
 
-        de_gfx_draw_text("Plasma System Tray", cc.x + 14, cc.y + 24, theme->text_primary);
+        char ubuf[48];
+        de_strcpy(ubuf, "User: ", sizeof(ubuf));
+        de_strcat(ubuf, ps->current_user[0] ? ps->current_user : "user", sizeof(ubuf));
+        de_strcat(ubuf, ps->current_uid == 0 ? " (root)" : " (user)", sizeof(ubuf));
+        de_gfx_draw_text(ubuf, cc.x + 14, cc.y + 24, theme->text_primary);
 
         de_gfx_fill_round_rect(cc.x + 14, cc.y + 42, 118, 40, 6, theme->accent);
         de_gfx_draw_text(theme->name, cc.x + 24, cc.y + 66, theme->text_primary);
@@ -152,9 +163,12 @@ void de_panel_render(const DePanelState* ps, const DeWindowManager* wm, const De
         de_strcat(sbuf, nbuf, 40);
         de_gfx_draw_text(sbuf, cc.x + 14, cc.y + 108, theme->text_secondary);
 
-        de_gfx_fill_round_rect(cc.x + 14, cc.y + 124, 118, 34, 6, DE_RGB(210, 130, 42));
-        de_gfx_draw_text("Reboot", cc.x + 42, cc.y + 146, theme->text_primary);
-        de_gfx_fill_round_rect(cc.x + 140, cc.y + 124, 118, 34, 6, DE_RGB(205, 58, 68));
-        de_gfx_draw_text("Shutdown", cc.x + 162, cc.y + 146, theme->text_primary);
+        de_gfx_fill_round_rect(cc.x + 14, cc.y + 122, 244, 34, 6, DE_RGBA(255, 255, 255, 22));
+        de_gfx_draw_text("Lock / Switch User", cc.x + 62, cc.y + 144, theme->text_primary);
+
+        de_gfx_fill_round_rect(cc.x + 14, cc.y + 166, 118, 34, 6, DE_RGB(210, 130, 42));
+        de_gfx_draw_text("Reboot", cc.x + 42, cc.y + 188, theme->text_primary);
+        de_gfx_fill_round_rect(cc.x + 140, cc.y + 166, 118, 34, 6, DE_RGB(205, 58, 68));
+        de_gfx_draw_text("Shutdown", cc.x + 162, cc.y + 188, theme->text_primary);
     }
 }

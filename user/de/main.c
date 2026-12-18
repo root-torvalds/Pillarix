@@ -8,6 +8,7 @@
 #include "de_dock.h"
 #include "de_launcher.h"
 #include "de_apps.h"
+#include "de_login.h"
 #include "de_posix_sock.h"
 
 #define SC_ESC          0x01
@@ -25,6 +26,8 @@ static DeTheme         g_theme;
 static DeWindowManager g_wm;
 static DePanelState    g_panel;
 static DeLauncher      g_launcher;
+static DeLoginState    g_login;
+static bool            g_first_login_done = false;
 static bool            g_dirty = true;
 static bool            g_alt_down = false;
 
@@ -109,7 +112,7 @@ static bool de_desktop_handle_click(int32_t mx, int32_t my, uint32_t ev_tick) {
             if (g_desk_icons[i].app_id >= 0) {
                 de_apps_open(&g_wm, &g_theme, g_desk_icons[i].app_id);
             } else {
-                sys_spawn_async(g_desk_icons[i].exec_path, 0);
+                de_apps_spawn(g_desk_icons[i].exec_path, 0);
             }
             de_osd_show(g_desk_icons[i].label);
             return true;
@@ -192,12 +195,22 @@ static void cb_cycle_theme(void) {
     cb_set_theme((DeThemeId)(((int)g_theme.id + 1) % 3));
 }
 
+static void cb_lock_screen(void) {
+    de_login_show(&g_login);
+    g_dirty = true;
+}
+
 static bool handle_keyboard_events(void) {
     bool had_ev = false;
     int sc;
 
     while ((sc = get_scancode(0)) > 0) {
         had_ev = true;
+        if (g_login.active) {
+            de_login_handle_scancode(&g_login, sc);
+            g_dirty = true;
+            continue;
+        }
         if (sc == SC_LALT_MAKE) {
             g_alt_down = true;
         } else if (sc == SC_LALT_BREAK) {
@@ -265,17 +278,17 @@ int main(int argc, char **argv) {
     if (g_wm.listen_fd < 0) de_osd_show("AF_UNIX ERR");
     de_panel_init(&g_panel);
     de_launcher_init(&g_launcher);
+    de_login_init(&g_login);
 
     DeAppContext app_ctx = { cb_set_theme };
     de_apps_init(&app_ctx);
 
-    DeShellCallbacks shell_cb = { cb_open_app, cb_toggle_launcher, cb_cycle_theme };
+    DeShellCallbacks shell_cb = { cb_open_app, cb_toggle_launcher, cb_cycle_theme, cb_lock_screen };
 
     for (int i = 0; i < DESK_ICON_COUNT; i++) {
         uint32_t w = de_gfx_measure_text(g_desk_icons[i].label);
         if (w > 0) g_desk_tw[i] = (int32_t)w;
     }
-    de_apps_open(&g_wm, &g_theme, 2);
 
     int32_t cur_mx = SCREEN_W / 2;
     int32_t cur_my = SCREEN_H / 2;
@@ -301,11 +314,15 @@ int main(int argc, char **argv) {
             if (mev.type == 1) ev_prev = ev_btns & ~(uint32_t)mev.wheel;
             else if (mev.type == 2) ev_prev = ev_btns | (uint32_t)mev.wheel;
 
-            if (btn_changed || (mouse_moved && (g_launcher.active || g_wm.drag_win || g_alt_tab_active))) {
+            if (btn_changed || (mouse_moved && (g_login.active || g_launcher.active || g_wm.drag_win || g_alt_tab_active))) {
                 g_dirty = true;
             }
 
-            if (g_launcher.active && de_launcher_handle_mouse(&g_launcher, &g_theme, &shell_cb, cur_mx, cur_my, left_pressed)) {
+            if (g_login.active) {
+                if (de_login_handle_mouse(&g_login, &g_theme, cur_mx, cur_my, left_pressed, cb_cycle_theme)) {
+                    g_dirty = true;
+                }
+            } else if (g_launcher.active && de_launcher_handle_mouse(&g_launcher, &g_theme, &shell_cb, cur_mx, cur_my, left_pressed)) {
                 g_dirty = true;
             } else if (left_pressed && de_panel_handle_mouse(&g_panel, &g_theme, &shell_cb, cur_mx, cur_my, left_pressed)) {
                 g_dirty = true;
@@ -324,24 +341,43 @@ int main(int argc, char **argv) {
             had_ev = true;
         }
 
-        int req_theme = -1;
-        if (de_wm_poll_sockets(&g_wm, &g_theme, &req_theme)) {
-            if (req_theme >= 0 && req_theme <= 2) cb_set_theme((DeThemeId)req_theme);
-            g_dirty = true;
+        if (!g_login.active) {
+            int req_theme = -1;
+            if (de_wm_poll_sockets(&g_wm, &g_theme, &req_theme)) {
+                if (req_theme >= 0 && req_theme <= 2) cb_set_theme((DeThemeId)req_theme);
+                g_dirty = true;
+            }
+            if (de_wm_poll_shm(&g_wm, &g_theme, &req_theme)) {
+                if (req_theme >= 0 && req_theme <= 2) cb_set_theme((DeThemeId)req_theme);
+                g_dirty = true;
+            }
         }
-        if (de_wm_poll_shm(&g_wm, &g_theme, &req_theme)) {
-            if (req_theme >= 0 && req_theme <= 2) cb_set_theme((DeThemeId)req_theme);
+
+        if (g_login.authenticated) {
+            g_login.authenticated = false;
+            g_login.active = false;
+            de_apps_set_session(g_login.logged_uid, g_login.logged_gid);
+            de_strcpy(g_panel.current_user, g_login.logged_user, sizeof(g_panel.current_user));
+            g_panel.current_uid = g_login.logged_uid;
+            if (!g_first_login_done) {
+                de_apps_open(&g_wm, &g_theme, 2);
+                g_first_login_done = true;
+            }
+            char welcome[64];
+            de_strcpy(welcome, "Welcome, ", sizeof(welcome));
+            de_strcat(welcome, g_login.logged_user, sizeof(welcome));
+            de_osd_show(welcome);
             g_dirty = true;
         }
 
         bool rendered = false;
-        if (!g_dirty && !g_launcher.active && !g_alt_tab_active && de_wm_flush_dirty_shm(&g_wm, &g_theme)) {
+        if (!g_login.active && !g_dirty && !g_launcher.active && !g_alt_tab_active && de_wm_flush_dirty_shm(&g_wm, &g_theme)) {
             rendered = true;
         }
 
         uint64_t now = sys_get_ticks();
         bool osd_now = (g_osd_text[0] && now < g_osd_until);
-        if (osd_was_active && !osd_now) {
+        if (!g_login.active && osd_was_active && !osd_now) {
             g_osd_text[0] = '\0';
             if (!g_dirty) {
                 int32_t ox = SCREEN_W - 306, oy = 10, ow = 296, oh = 58;
@@ -355,9 +391,8 @@ int main(int argc, char **argv) {
         }
         osd_was_active = osd_now;
 
-        if (!g_dirty && now - last_tick >= 100) {
+        if (!g_login.active && !g_dirty && now - last_tick >= 100) {
             last_tick = now;
-            /* Частичное обновление только часов на панели, чтобы не копировать весь экран (8.3 МБ). */
             int32_t py = SCREEN_H - g_theme.dock_h;
             de_gfx_set_clip((DeRect){ SCREEN_W - 220, py, 220, g_theme.dock_h });
             de_panel_render(&g_panel, &g_wm, &g_theme, cur_mx, cur_my, now);
@@ -367,14 +402,18 @@ int main(int argc, char **argv) {
         }
 
         if (g_dirty) {
-            de_gfx_draw_wallpaper();
-            de_desktop_render(cur_mx, cur_my);
-            de_wm_render(&g_wm, &g_theme, cur_mx, cur_my);
-            de_dock_render(&g_wm, &g_theme, cur_mx, cur_my);
-            de_panel_render(&g_panel, &g_wm, &g_theme, cur_mx, cur_my, now);
-            de_launcher_render(&g_launcher, &g_theme, cur_mx, cur_my);
-            de_alttab_render();
-            de_osd_render(now);
+            if (g_login.active) {
+                de_login_render(&g_login, &g_theme, cur_mx, cur_my, now);
+            } else {
+                de_gfx_draw_wallpaper();
+                de_desktop_render(cur_mx, cur_my);
+                de_wm_render(&g_wm, &g_theme, cur_mx, cur_my);
+                de_dock_render(&g_wm, &g_theme, cur_mx, cur_my);
+                de_panel_render(&g_panel, &g_wm, &g_theme, cur_mx, cur_my, now);
+                de_launcher_render(&g_launcher, &g_theme, cur_mx, cur_my);
+                de_alttab_render();
+                de_osd_render(now);
+            }
             de_gfx_swap();
             g_dirty = false;
             rendered = true;

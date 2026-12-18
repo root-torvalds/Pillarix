@@ -9,12 +9,12 @@ pub mod posix;
 pub mod svc;
 pub mod sync;
 pub mod syscall;
+pub mod uaccess;
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn memcmp(s1: *const u8, s2: *const u8, n: usize) -> i32 {
     for i in 0..n {
-        let a = *s1.add(i);
-        let b = *s2.add(i);
+        let (a, b) = unsafe { (*s1.add(i), *s2.add(i)) };
         if a != b {
             return (a as i32) - (b as i32);
         }
@@ -22,18 +22,22 @@ pub unsafe extern "C" fn memcmp(s1: *const u8, s2: *const u8, n: usize) -> i32 {
     0
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn memmove(dst: *mut u8, src: *const u8, n: usize) -> *mut u8 {
     // Volatile-доступы не дают LLVM свернуть этот цикл обратно в рекурсивный вызов memmove.
     if (dst as usize) < (src as usize) {
         for i in 0..n {
-            core::ptr::write_volatile(dst.add(i), core::ptr::read_volatile(src.add(i)));
+            unsafe {
+                core::ptr::write_volatile(dst.add(i), core::ptr::read_volatile(src.add(i)));
+            }
         }
     } else if (dst as usize) > (src as usize) {
         let mut i = n;
         while i > 0 {
             i -= 1;
-            core::ptr::write_volatile(dst.add(i), core::ptr::read_volatile(src.add(i)));
+            unsafe {
+                core::ptr::write_volatile(dst.add(i), core::ptr::read_volatile(src.add(i)));
+            }
         }
     }
     dst

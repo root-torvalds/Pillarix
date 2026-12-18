@@ -32,9 +32,11 @@ pub(in crate::posix) fn read_unix_addr(addr_ptr: u64, addrlen: u64) -> Result<([
     if addrlen < 2 || addrlen > size_of::<SockAddrUn>() as u64 {
         return Err(-EINVAL);
     }
-    let Some(raw) = user_slice(addr_ptr, addrlen) else {
+    let mut raw_buf = [0u8; size_of::<SockAddrUn>()];
+    let raw = &mut raw_buf[..addrlen as usize];
+    if !crate::uaccess::copy_bytes_from_user(addr_ptr, raw) {
         return Err(-EFAULT);
-    };
+    }
     let fam = u16::from_le_bytes([raw[0], raw[1]]);
     if fam as u64 != AF_UNIX {
         return Err(-EAFNOSUPPORT);
@@ -658,8 +660,11 @@ pub(in crate::posix) fn sys_unix_sendmsg(fd: i64, msg_ptr: u64, flags: u64) -> i
         if iov.iov_len == 0 {
             continue;
         }
-        let Some(src) = user_slice(iov.iov_base, iov.iov_len) else { return -EFAULT; };
-        let w = unix_sock_send_bytes(sid, nonblock || total > 0, src, tid);
+        let Some(w) = with_user_bytes(iov.iov_base, iov.iov_len, |src| {
+            unix_sock_send_bytes(sid, nonblock || total > 0, src, tid)
+        }) else {
+            return -EFAULT;
+        };
         if w < 0 {
             return if total > 0 { total } else { w };
         }
@@ -697,8 +702,11 @@ pub(in crate::posix) fn sys_unix_recvmsg(fd: i64, msg_ptr: u64, flags: u64) -> i
         if iov.iov_len == 0 {
             continue;
         }
-        let Some(dst) = user_slice_mut(iov.iov_base, iov.iov_len) else { return -EFAULT; };
-        let r = unix_sock_recv_bytes(sid, nonblock || total > 0, dst, tid);
+        let Some(r) = with_user_bytes_mut(iov.iov_base, iov.iov_len, |dst| {
+            unix_sock_recv_bytes(sid, nonblock || total > 0, dst, tid)
+        }) else {
+            return -EFAULT;
+        };
         if r < 0 {
             return if total > 0 { total } else { r };
         }

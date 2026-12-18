@@ -52,6 +52,17 @@ typedef struct {
     int16_t revents;
 } PxPollFd;
 
+typedef struct {
+    uint64_t st_dev, st_ino, st_nlink;
+    uint32_t st_mode, st_uid, st_gid, __pad0;
+    uint64_t st_rdev;
+    int64_t  st_size, st_blksize, st_blocks;
+    int64_t  st_atime, st_atime_nsec;
+    int64_t  st_mtime, st_mtime_nsec;
+    int64_t  st_ctime, st_ctime_nsec;
+    int64_t  __unused[3];
+} PxStat;
+
 static inline int64_t px_linux_syscall6(uint64_t n, uint64_t a1, uint64_t a2, uint64_t a3,
                                         uint64_t a4, uint64_t a5, uint64_t a6) {
     int64_t ret;
@@ -67,6 +78,10 @@ static inline int64_t px_linux_syscall6(uint64_t n, uint64_t a1, uint64_t a2, ui
 
 static inline int px_close(int fd) {
     return (int)px_linux_syscall6(3, (uint64_t)fd, 0, 0, 0, 0, 0);
+}
+
+static inline int px_fstat(int fd, PxStat* st) {
+    return (int)px_linux_syscall6(5, (uint64_t)fd, (uint64_t)st, 0, 0, 0, 0);
 }
 
 static inline int px_poll(PxPollFd* fds, uint64_t nfds, int timeout_ms) {

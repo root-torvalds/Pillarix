@@ -1,6 +1,7 @@
 #define PX_USER_GFX
 #include "px.h"
 #include "posix.h"
+#include "auth.h"
 
 #define MSH_MAX_LINE   512
 #define MSH_HIST_MAX   64
@@ -88,6 +89,7 @@ static const char g_builtins[][12] = {
     "touch", "mkdir", "rmdir", "rm", "cp", "mv", "head", "tail", "wc",
     "grep", "tree", "ps", "cores", "mem", "free", "export", "unset",
     "env", "alias", "history", "which", "jobs", "kill", "sleep",
+    "whoami", "id", "users", "passwd", "useradd", "su",
     "exit", "reboot", "shutdown", ""
 };
 
@@ -183,6 +185,30 @@ static void resolve_path(const char* in, char* out, size_t max) {
     }
 }
 
+
+static void msh_read_secret(const char* prompt, char* out, int max) {
+    out_str(1, prompt);
+    int len = 0;
+    out[0] = '\0';
+    for (;;) {
+        uint8_t ch = 0;
+        if (px_read(0, &ch, 1) <= 0) { px_sched_yield(); continue; }
+        if (ch == '\r' || ch == '\n') {
+            out_ch(1, '\n');
+            break;
+        }
+        if ((ch == 0x7F || ch == '\b') && len > 0) {
+            len--;
+            out[len] = '\0';
+            out_str(1, "\b \b");
+        } else if (ch >= 32 && ch < 127 && len < max - 1) {
+            out[len++] = (char)ch;
+            out[len] = '\0';
+            out_ch(1, '*');
+        }
+    }
+}
+
 static int is_known_cmd(const char* cmd) {
     if (!cmd || !cmd[0]) return 0;
     for (int i = 0; g_builtins[i][0]; i++) {
@@ -271,6 +297,7 @@ static int exec_single(int argc, char* argv[], int in_fd, int out_fd, int bg) {
         out_str(out_fd, "  \x1b[32mFiles:\x1b[0m   ls [-la], cd, pwd, cat, cp, mv, rm, mkdir, touch, tree\n");
         out_str(out_fd, "  \x1b[32mText:\x1b[0m    echo, head, wc, grep\n");
         out_str(out_fd, "  \x1b[32mSystem:\x1b[0m  ps, cores, mem, uname, ver, clear, sleep, reboot, shutdown\n");
+        out_str(out_fd, "  \x1b[32mUsers:\x1b[0m   whoami, id, users, passwd, useradd, su\n");
         out_str(out_fd, "  \x1b[32mShell:\x1b[0m   export, unset, env, alias, history, which, jobs, kill\n");
         return 0;
     }
@@ -521,6 +548,129 @@ static int exec_single(int argc, char* argv[], int in_fd, int out_fd, int bg) {
     if (m_strcmp(cmd, "kill") == 0 && argc >= 2) {
         int pid = (int)m_atoi(argv[argc - 1]);
         return px_kill(pid, SIGTERM) == 0 ? 0 : 1;
+    }
+    if (m_strcmp(cmd, "whoami") == 0) {
+        AuthDB db; auth_db_load(&db);
+        uint32_t uid = (uint32_t)px_getuid();
+        int idx = auth_find_by_uid(&db, uid);
+        out_str(out_fd, idx >= 0 ? db.users[idx].username : (uid == 0 ? "root" : "user"));
+        out_ch(out_fd, '\n');
+        return 0;
+    }
+    if (m_strcmp(cmd, "id") == 0) {
+        AuthDB db; auth_db_load(&db);
+        uint32_t uid = (uint32_t)px_getuid();
+        uint32_t gid = (uint32_t)px_getgid();
+        int idx = auth_find_by_uid(&db, uid);
+        const char* uname = (idx >= 0) ? db.users[idx].username : (uid == 0 ? "root" : "user");
+        const char* role  = (idx >= 0) ? db.users[idx].role : (uid == 0 ? "admin" : "user");
+        out_str(out_fd, "uid="); out_num(out_fd, uid);
+        out_ch(out_fd, '('); out_str(out_fd, uname); out_str(out_fd, ") ");
+        out_str(out_fd, "gid="); out_num(out_fd, gid);
+        out_ch(out_fd, '('); out_str(out_fd, uname); out_str(out_fd, ") ");
+        out_str(out_fd, "role="); out_str(out_fd, role); out_ch(out_fd, '\n');
+        return 0;
+    }
+    if (m_strcmp(cmd, "users") == 0) {
+        AuthDB db; auth_db_load(&db);
+        for (int i = 0; i < db.count; i++) {
+            out_str(out_fd, db.users[i].username);
+            out_str(out_fd, " (uid="); out_num(out_fd, db.users[i].uid);
+            out_str(out_fd, ", gid="); out_num(out_fd, db.users[i].gid);
+            out_str(out_fd, ", role="); out_str(out_fd, db.users[i].role);
+            out_str(out_fd, ")\n");
+        }
+        return 0;
+    }
+    if (m_strcmp(cmd, "passwd") == 0) {
+        AuthDB db; auth_db_load(&db);
+        uint32_t cur_uid = (uint32_t)px_getuid();
+        int cur_idx = auth_find_by_uid(&db, cur_uid);
+        const char* target = (argc >= 2) ? argv[1] : (cur_idx >= 0 ? db.users[cur_idx].username : "root");
+        int tidx = auth_find_user(&db, target);
+        if (tidx < 0) { out_str(2, "passwd: user not found\n"); return 1; }
+        if (cur_uid != 0 && db.users[tidx].uid != cur_uid) {
+            out_str(2, "passwd: permission denied\n");
+            return 1;
+        }
+        if (cur_uid != 0) {
+            char cur_p[AUTH_PASS_MAX];
+            msh_read_secret("Current password: ", cur_p, sizeof(cur_p));
+            bool ok = auth_verify_password(cur_p, db.users[tidx].salt_hex, db.users[tidx].hash_hex);
+            auth_secure_zero(cur_p, sizeof(cur_p));
+            if (!ok) {
+                out_str(2, "passwd: incorrect password\n");
+                return 1;
+            }
+        }
+        char p1[AUTH_PASS_MAX], p2[AUTH_PASS_MAX];
+        msh_read_secret("New password: ", p1, sizeof(p1));
+        msh_read_secret("Confirm password: ", p2, sizeof(p2));
+        bool match = (p1[0] != '\0' && m_strcmp(p1, p2) == 0);
+        auth_secure_zero(p2, sizeof(p2));
+        if (!match) {
+            auth_secure_zero(p1, sizeof(p1));
+            out_str(2, "passwd: passwords do not match or empty\n");
+            return 1;
+        }
+        bool saved = auth_set_password(&db, target, p1);
+        auth_secure_zero(p1, sizeof(p1));
+        if (!saved) {
+            out_str(2, "passwd: failed to save\n");
+            return 1;
+        }
+        out_str(out_fd, "passwd: password updated (SHA-256)\n");
+        return 0;
+    }
+    if (m_strcmp(cmd, "useradd") == 0) {
+        if ((uint32_t)px_getuid() != 0) {
+            out_str(2, "useradd: permission denied (root required)\n");
+            return 1;
+        }
+        if (argc < 2) { out_str(out_fd, "usage: useradd <name> [root|user]\n"); return 1; }
+        AuthDB db; auth_db_load(&db);
+        const char* role = (argc >= 3) ? argv[2] : "user";
+        char p1[AUTH_PASS_MAX], p2[AUTH_PASS_MAX];
+        msh_read_secret("Password: ", p1, sizeof(p1));
+        msh_read_secret("Confirm password: ", p2, sizeof(p2));
+        bool match = (p1[0] != '\0' && m_strcmp(p1, p2) == 0);
+        auth_secure_zero(p2, sizeof(p2));
+        if (!match) {
+            auth_secure_zero(p1, sizeof(p1));
+            out_str(2, "useradd: passwords do not match or empty\n");
+            return 1;
+        }
+        bool created = auth_create_user(&db, argv[1], role, p1);
+        auth_secure_zero(p1, sizeof(p1));
+        if (!created) {
+            out_str(2, "useradd: failed (invalid name or user exists)\n");
+            return 1;
+        }
+        out_str(out_fd, "useradd: user created (SHA-256)\n");
+        return 0;
+    }
+    if (m_strcmp(cmd, "su") == 0) {
+        AuthDB db; auth_db_load(&db);
+        const char* target = (argc >= 2) ? argv[1] : "root";
+        int tidx = auth_find_user(&db, target);
+        if (tidx < 0) { out_str(2, "su: user not found\n"); return 1; }
+        if ((uint32_t)px_getuid() != 0) {
+            char pass[AUTH_PASS_MAX];
+            msh_read_secret("Password: ", pass, sizeof(pass));
+            bool ok = auth_verify_password(pass, db.users[tidx].salt_hex, db.users[tidx].hash_hex);
+            auth_secure_zero(pass, sizeof(pass));
+            if (!ok) {
+                out_str(2, "su: authentication failure\n");
+                return 1;
+            }
+        }
+        if (px_setgid((int)db.users[tidx].gid) < 0 || px_setuid((int)db.users[tidx].uid) < 0) {
+            out_str(2, "su: failed to switch credentials\n");
+            return 1;
+        }
+        env_set("USER", db.users[tidx].username);
+        out_str(out_fd, "Switched to "); out_str(out_fd, db.users[tidx].username); out_ch(out_fd, '\n');
+        return 0;
     }
     if (m_strcmp(cmd, "which") == 0 && argc >= 2) {
         for (int i = 0; g_builtins[i][0]; i++) {

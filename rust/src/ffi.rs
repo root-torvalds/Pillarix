@@ -5,7 +5,7 @@ pub struct SpinlockC {
     _opaque: [u8; 8],
 }
 
-extern "C" {
+unsafe extern "C" {
     // Диск (ahci.c)
     pub fn ahci_read_sector(lba: u64, target_buffer: *mut u8) -> bool;
     pub fn ahci_write_sector(lba: u64, source_buffer: *const u8) -> bool;
@@ -41,7 +41,9 @@ extern "C" {
     pub fn free(ptr: *mut u8);
     pub fn realloc(ptr: *mut u8, size: usize) -> *mut u8;
     pub fn user_ptr_ok(ptr: u64, size: u64) -> i32;
+    pub fn user_ptr_ok_write(ptr: u64, size: u64) -> i32;
     pub fn vm_map_user(addr: *mut u8, size: u64, flags: i32) -> i32;
+    pub fn vm_protect_user(addr: u64, len: u64, prot: u64) -> i32;
     // Порты ввода-вывода, MMIO, DMA, транспорт VirtIO
     pub fn inb(port: u16) -> u8;
     pub fn outb(port: u16, val: u8);
@@ -86,6 +88,7 @@ extern "C" {
     pub fn px_spawn(path: *const u8) -> i32;
     pub fn px_spawn_args(path: *const u8, args: *const u8) -> i32;
     pub fn px_spawn_async(path: *const u8, args: *const u8) -> i32;
+    pub fn px_spawn_async_as(path: *const u8, args: *const u8, uid: u32, gid: u32) -> i32;
     pub fn mouse_pop_event(out_ev: *mut c_void) -> i32;
     pub fn px_wait(tid: i32) -> u64;
     pub fn sys_reset();

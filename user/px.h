@@ -114,6 +114,7 @@ typedef struct {
 static inline void sys_sleep_ms(uint64_t ms) { syscall3(40, ms, 0, 0); }
 static inline int sys_screen_info(PxScreenInfo* out) { return (int)syscall3(41, (uint64_t)out, 0, 0); }
 static inline int sys_spawn_async(const char* p, const char* args) { return (int)syscall3(42, (uint64_t)p, (uint64_t)args, 0); }
+static inline int sys_spawn_async_as(const char* p, const char* args, uint32_t uid, uint32_t gid) { return (int)syscall3(62, (uint64_t)p, (uint64_t)args, ((uint64_t)uid << 32) | (uint64_t)gid); }
 static inline uint64_t sys_get_ticks(void) { return (uint64_t)syscall3(18, 0, 0, 0); }
 static inline int get_scancode(int blocking) { return (int)syscall3(19, (uint64_t)blocking, 0, 0); }
 static inline int fs_read(const char* p, void* b, uint64_t max) { return (int)syscall3(20, (uint64_t)p, (uint64_t)b, max); }
@@ -136,7 +137,9 @@ static inline int fs_remove(const char* p) { return (int)syscall3(32, (uint64_t)
 static inline uint32_t* sys_map_fb(void) { return (uint32_t*)syscall3(33, 0, 0, 0); }
 static inline void sys_fb_flush(void) { syscall3(34, 0, 0, 0); }
 static inline void sys_fb_flush_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h) { syscall3(39, ((uint64_t)x << 32) | y, ((uint64_t)w << 32) | h, 0); }
+#define SHM_FLAG_PUBLIC 1ULL
 static inline int sys_shm_alloc(uint64_t size) { return (int)syscall3(35, size, 0, 0); }
+static inline int sys_shm_alloc_flags(uint64_t size, uint64_t flags) { return (int)syscall3(35, size, flags, 0); }
 static inline void* sys_shm_map(int id) { return (void*)syscall3(36, (uint64_t)id, 0, 0); }
 
 #ifndef PX_USER_GFX

@@ -155,7 +155,8 @@ DE_SRCS = user/de/main.c \
           user/de/de_panel.c \
           user/de/de_dock.c \
           user/de/de_launcher.c \
-          user/de/de_apps.c
+          user/de/de_apps.c \
+          user/de/de_login.c
 
 DE_OBJS   = $(patsubst user/de/%.c,build/de_%.o,$(DE_SRCS))
 DE_APPS   = mon settings about

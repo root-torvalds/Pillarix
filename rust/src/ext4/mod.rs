@@ -41,7 +41,8 @@ pub const EXT4_EXT_MAGIC: u16 = 0xF30A;
 
 pub const EXT4_S_IFMT: u16 = 0xF000;
 pub const EXT4_S_IFDIR: u16 = 0x4000;
-pub const EXT4_MODE_FILE: u16 = 0x8180;
+pub const EXT4_MODE_FILE: u16 = 0x81A4;
+pub const EXT4_MODE_FILE_PRIVATE: u16 = 0x8180;
 pub const EXT4_MODE_DIR: u16 = 0x41ED;
 
 pub const EXT4_FT_REG: u8 = 1;
@@ -81,5 +82,5 @@ pub const EXT4_E_IO: i32 = -2;
 pub const EXT4_E_ISDIR: i32 = -3;
 
 pub use dir::{ext4_cat, ext4_list_dir, ext4_ls};
-pub use file::{ext4_create_dir, ext4_create_file, ext4_read_file_to_buffer, ext4_remove};
+pub use file::{ext4_create_dir, ext4_create_file, ext4_get_inode_meta, ext4_read_file_to_buffer, ext4_remove, ext4_set_inode_meta};
 pub use namei::{ext4_find_inode_by_path, ext4_is_dir, ext4_split_path};

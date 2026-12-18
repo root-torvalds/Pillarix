@@ -80,7 +80,7 @@ static void wm_init_socket_server(DeWindowManager* wm) {
 
 static void init_wm_registry(void) {
     if (g_wm_reg) return;
-    int id = sys_shm_alloc(4096);
+    int id = sys_shm_alloc_flags(4096, SHM_FLAG_PUBLIC);
     if (id < 0) return;
     DeWmRegistry* r = (DeWmRegistry*)sys_shm_map(id);
     if (!r) return;
@@ -174,7 +174,7 @@ int de_wm_alloc_ipc_shm(DeWindowManager* wm) {
     if (wm && wm->free_ipc_count > 0) {
         return wm->free_ipc_shm[--wm->free_ipc_count];
     }
-    return sys_shm_alloc(DE_IPC_SHM_SIZE);
+    return sys_shm_alloc_flags(DE_IPC_SHM_SIZE, SHM_FLAG_PUBLIC);
 }
 
 void de_win_clear(DeWindow* win, DeColor bg) {
@@ -1009,6 +1009,7 @@ bool de_wm_poll_sockets(DeWindowManager* wm, const DeTheme* theme, int* out_req_
                 break;
             }
             if ((uint64_t)r < sizeof(msg) || msg.magic != PX_PROTO_MAGIC) continue;
+            msg.text[sizeof(msg.text) - 1] = '\0';
 
             int recv_fd = -1;
             if (hdr.msg_controllen >= sizeof(PxCMsgHdr) + 4) {
@@ -1062,16 +1063,21 @@ bool de_wm_poll_sockets(DeWindowManager* wm, const DeTheme* theme, int* out_req_
                 }
             } else if (msg.type == PX_C2S_ATTACH_BUFFER) {
                 DeWindow* w = wm_find_by_sock(wm, fd, msg.win_id);
-                if (w && recv_fd >= 0 && msg.w > 0 && msg.h > 0) {
-                    uint64_t map_len = (uint64_t)msg.w * (uint64_t)msg.h * 4ULL;
-                    if (w->surface_memfd >= 0) {
-                        if (w->cached_surface_ptr && w->surface_map_len > 0) {
-                            px_munmap((void*)w->cached_surface_ptr, w->surface_map_len);
-                        }
-                        px_close(w->surface_memfd);
-                    }
+                bool valid_dims = (w && recv_fd >= 0 && msg.w > 0 && msg.h > 0 &&
+                                   msg.w <= SCREEN_W && msg.h <= SCREEN_H);
+                uint64_t map_len = valid_dims ? ((uint64_t)msg.w * (uint64_t)msg.h * 4ULL) : 0;
+                PxStat st;
+                bool valid_fd = valid_dims && map_len > 0 && map_len <= (16ULL * 1024ULL * 1024ULL) &&
+                                (px_fstat(recv_fd, &st) == 0) && (st.st_size >= (int64_t)map_len);
+                if (valid_fd) {
                     void* ptr = px_mmap(0, map_len, PX_PROT_READ | PX_PROT_WRITE, PX_MAP_SHARED, recv_fd, 0);
                     if (ptr) {
+                        if (w->surface_memfd >= 0) {
+                            if (w->cached_surface_ptr && w->surface_map_len > 0) {
+                                px_munmap((void*)w->cached_surface_ptr, w->surface_map_len);
+                            }
+                            px_close(w->surface_memfd);
+                        }
                         w->surface_memfd = recv_fd;
                         w->surface_w = (uint32_t)msg.w;
                         w->surface_h = (uint32_t)msg.h;
@@ -1089,11 +1095,11 @@ bool de_wm_poll_sockets(DeWindowManager* wm, const DeTheme* theme, int* out_req_
                 DeWindow* w = wm_find_by_sock(wm, fd, msg.win_id);
                 if (w) {
                     w->surface_dirty = true;
-                    w->dmg_x = msg.x;
-                    w->dmg_y = msg.y;
-                    w->dmg_w = msg.w;
-                    w->dmg_h = msg.h;
-                    if (w != wm->z_order[wm->count - 1]) changed = true;
+                    w->dmg_x = msg.x < 0 ? 0 : msg.x;
+                    w->dmg_y = msg.y < 0 ? 0 : msg.y;
+                    w->dmg_w = (msg.w > SCREEN_W) ? SCREEN_W : msg.w;
+                    w->dmg_h = (msg.h > SCREEN_H) ? SCREEN_H : msg.h;
+                    if (wm->count > 0 && w != wm->z_order[wm->count - 1]) changed = true;
                 }
             } else if (msg.type == PX_C2S_SET_GEOMETRY) {
                 DeWindow* w = wm_find_by_sock(wm, fd, msg.win_id);
@@ -1103,8 +1109,11 @@ bool de_wm_poll_sockets(DeWindowManager* wm, const DeTheme* theme, int* out_req_
                         w->x = msg.x;
                         w->y = msg.y;
                     }
-                    if (msg.w >= 64) w->w = msg.w;
-                    if (msg.h >= 32) w->h = msg.h + th;
+                    if (msg.w >= 64) w->w = (msg.w > SCREEN_W) ? SCREEN_W : msg.w;
+                    if (msg.h >= 32) {
+                        int32_t gh = (msg.h > SCREEN_H - th) ? (SCREEN_H - th) : msg.h;
+                        w->h = gh + th;
+                    }
                     w->last_sent_x = w->x;
                     w->last_sent_y = w->y + th;
                     w->last_sent_w = w->w;
@@ -1119,6 +1128,7 @@ bool de_wm_poll_sockets(DeWindowManager* wm, const DeTheme* theme, int* out_req_
                     changed = true;
                 }
             } else if (msg.type == PX_C2S_SET_THEME) {
+                if (msg.param < 0 || msg.param > 2) continue;
                 if (out_req_theme) *out_req_theme = msg.param;
                 PxProtoMsg tm;
                 for (uint32_t k = 0; k < sizeof(tm); k++) ((uint8_t*)&tm)[k] = 0;

@@ -201,22 +201,32 @@ int main(int argc, char** argv) {
             sys_sleep_ms(1);
             continue;
         }
+        if (req.shm_off > 7 * SVC_SLOT_STRIDE) {
+            sys_svc_reply(svc, req.req_id, -22, 0);
+            continue;
+        }
         uint8_t* slot = shm + req.shm_off;
         int64_t ret = -22;
         uint32_t out_len = 0;
 
         if (blk_dev >= 0) {
             if (req.op == BLK_OP_READ_SECTORS) {
-                uint64_t bytes = req.arg1 * 512ULL;
-                if (bytes <= req.out_cap && bytes <= SVC_SLOT_STRIDE) {
-                    ret = blk_rw(0, req.arg0, (uint32_t)req.arg1, slot);
-                    if (ret == 0) out_len = (uint32_t)bytes;
+                if (req.arg1 > 0 && req.arg1 <= (SVC_SLOT_STRIDE / 512ULL) &&
+                    req.arg0 < blk_sectors && req.arg1 <= (blk_sectors - req.arg0)) {
+                    uint64_t bytes = req.arg1 * 512ULL;
+                    if (bytes <= req.out_cap) {
+                        ret = blk_rw(0, req.arg0, (uint32_t)req.arg1, slot);
+                        if (ret == 0) out_len = (uint32_t)bytes;
+                    }
                 }
             } else if (req.op == BLK_OP_WRITE_SECTORS) {
-                uint64_t bytes = req.arg1 * 512ULL;
-                if (bytes <= req.data_len && bytes <= SVC_SLOT_STRIDE)
-                    ret = blk_rw(1, req.arg0, (uint32_t)req.arg1, slot);
-            } else if (req.op == BLK_OP_INFO && req.out_cap >= sizeof(DrvBlkInfo)) {
+                if (req.arg1 > 0 && req.arg1 <= (SVC_SLOT_STRIDE / 512ULL) &&
+                    req.arg0 < blk_sectors && req.arg1 <= (blk_sectors - req.arg0)) {
+                    uint64_t bytes = req.arg1 * 512ULL;
+                    if (bytes <= req.data_len)
+                        ret = blk_rw(1, req.arg0, (uint32_t)req.arg1, slot);
+                }
+            } else if (req.op == BLK_OP_INFO && req.out_cap >= sizeof(DrvBlkInfo) && sizeof(DrvBlkInfo) <= SVC_SLOT_STRIDE) {
                 DrvBlkInfo info;
                 memzero(&info, sizeof(info));
                 info.total_sectors = blk_sectors;

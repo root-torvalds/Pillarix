@@ -173,8 +173,12 @@ QPillarixWindow::~QPillarixWindow() {
         msg.win_id = m_winId;
         m_integ->sendProtoMsg(msg);
     }
-    if (m_surface && !m_fallbackFb && m_mapLen > 0) {
-        ::munmap(m_surface, m_mapLen);
+    if (m_surface && !m_fallbackFb) {
+        if (m_mapLen > 0) {
+            ::munmap(m_surface, m_mapLen);
+        } else {
+            delete[] m_surface;
+        }
         m_surface = nullptr;
         m_mapLen = 0;
     }
@@ -221,22 +225,21 @@ void QPillarixWindow::setVisible(bool visible) {
 void QPillarixWindow::ensureSurface(int w, int h) {
     if (w <= 0) w = 100;
     if (h <= 0) h = 80;
+    if (w > 4096) w = 4096;
+    if (h > 4096) h = 4096;
     if (m_surface && m_surfW == w && m_surfH == h) return;
 
     if (!m_integ || m_integ->sockFd() < 0) {
-        m_surface = PillarixSys::mapFramebuffer();
-        if (m_surface) {
-            int sw = 1920, sh = 1080;
-            PillarixSys::screenInfo(sw, sh);
-            m_surfW = sw;
-            m_surfH = sh;
-            m_fallbackFb = true;
-        } else {
-            m_surfW = w;
-            m_surfH = h;
-            m_surface = new uint32_t[static_cast<size_t>(w) * static_cast<size_t>(h)]();
-            m_fallbackFb = false;
+        /* Never map physical framebuffer directly from unprivileged client */
+        if (m_surface && m_mapLen == 0 && !m_fallbackFb) {
+            delete[] m_surface;
+            m_surface = nullptr;
         }
+        m_surfW = w;
+        m_surfH = h;
+        m_surface = new uint32_t[static_cast<size_t>(w) * static_cast<size_t>(h)]();
+        m_fallbackFb = false;
+        m_mapLen = 0;
         return;
     }
 

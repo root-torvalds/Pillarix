@@ -1,6 +1,9 @@
 #include <stdint.h>
 #include "../kernel/kernel.h"
 extern void shrink_alloc(void* ptr, unsigned long new_size);
+extern int sched_current_tid(void);
+extern void posix_inherit_creds(int parent_tid, int child_tid);
+extern void posix_set_task_creds(int tid, uint32_t uid, uint32_t gid, int parent_tid);
 
 /* Динамический загрузчик (PLX0 + ELF64): ET_EXEC, ET_DYN (static-pie), PT_TLS, auxv */
 
@@ -86,6 +89,8 @@ static uint64_t slot_mem_size[USER_SLOTS];
 static uint8_t  user_slot_used[USER_SLOTS];
 static uint64_t slot_elf_va_base[USER_SLOTS];
 static uint64_t slot_elf_va_size[USER_SLOTS];
+static uint64_t slot_cr3[USER_SLOTS];
+static void*    slot_interp_raw[USER_SLOTS];
 static spinlock_t vm_lock = SPINLOCK_INIT;
 
 static void* alloc_aligned_4k(uint64_t size, void** out_raw) {
@@ -100,26 +105,14 @@ static void* alloc_aligned_4k(uint64_t size, void** out_raw) {
 }
 
 int user_ptr_ok(uint64_t ptr, uint64_t len) {
-    uint64_t base = 0, size = 0;
-    if (!sched_current_user_bounds(&base, &size)) return 0;
-    if (len <= size && ptr >= base && (ptr - base <= size - len)) return 1;
-
-    /* Проверяем виртуальный диапазон самого ELF-образа для ET_EXEC */
-    for (int i = 0; i < USER_SLOTS; i++) {
-        if (user_slot_used[i] && (uint64_t)slot_mem_base[i] == base && slot_elf_va_size[i] > 0) {
-            uint64_t eb = slot_elf_va_base[i];
-            uint64_t es = slot_elf_va_size[i];
-            if (len <= es && ptr >= eb && (ptr - eb <= es - len)) return 1;
-        }
-    }
-
-    /* Гарантируем, что страницы [ptr, ptr+len) отображены с флагом PTE_US */
     if (len == 0) return 1;
+    if (ptr == 0 || ptr >= 0x0000800000000000ULL || len > 0x0000800000000000ULL - ptr) return 0;
+
+    /* Проверяем, что каждая страница [ptr, ptr+len) отображена с флагом PTE_US */
     uint64_t cur_cr3 = 0;
     __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
     uint64_t va = ptr & ~0xFFFULL;
     uint64_t end = ptr + len;
-    if (end < ptr) return 0;
     for (; va < end; va += 4096) {
         uint64_t* t = (uint64_t*)(cur_cr3 & 0x000FFFFFFFFFF000ULL);
         int ok = 0;
@@ -128,6 +121,32 @@ int user_ptr_ok(uint64_t ptr, uint64_t len) {
             uint64_t e = t[idx];
             if (!(e & 1ULL)) break;
             if (!(e & 4ULL)) break; /* PTE_US */
+            if (lvl == 0 || (lvl <= 2 && (e & 0x80ULL))) { ok = 1; break; }
+            t = (uint64_t*)(e & 0x000FFFFFFFFFF000ULL);
+        }
+        if (!ok) return 0;
+    }
+    return 1;
+}
+
+int user_ptr_ok_write(uint64_t ptr, uint64_t len) {
+    if (len == 0) return 1;
+    if (ptr == 0 || ptr >= 0x0000800000000000ULL || len > 0x0000800000000000ULL - ptr) return 0;
+
+    /* Всегда проверяем PTE_US и PTE_RW в таблицах страниц (с учётом mprotect) */
+    uint64_t cur_cr3 = 0;
+    __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
+    uint64_t va = ptr & ~0xFFFULL;
+    uint64_t end = ptr + len;
+    for (; va < end; va += 4096) {
+        uint64_t* t = (uint64_t*)(cur_cr3 & 0x000FFFFFFFFFF000ULL);
+        int ok = 0;
+        for (int lvl = 3; lvl >= 0; lvl--) {
+            uint64_t idx = (va >> (12 + 9 * lvl)) & 0x1FF;
+            uint64_t e = t[idx];
+            if (!(e & 1ULL)) break;
+            if (!(e & 4ULL)) break; /* PTE_US */
+            if (!(e & 2ULL)) break; /* PTE_RW */
             if (lvl == 0 || (lvl <= 2 && (e & 0x80ULL))) { ok = 1; break; }
             t = (uint64_t*)(e & 0x000FFFFFFFFFF000ULL);
         }
@@ -240,6 +259,40 @@ static uint64_t vm_create_user_cr3(void) {
     return (uint64_t)u_pml4;
 }
 
+static void vm_destroy_level(uint64_t* u_tbl, uint64_t* k_tbl, int lvl) {
+    if (!u_tbl || u_tbl == k_tbl) return;
+    if (lvl > 0) {
+        for (int i = 0; i < 512; i++) {
+            uint64_t ue = u_tbl[i];
+            if (!(ue & PTE_P)) continue;
+            if (lvl <= 2 && (ue & PTE_PS)) continue;
+            uint64_t* u_child = (uint64_t*)(ue & PTE_ADDR);
+            uint64_t* k_child = 0;
+            if (k_tbl && (k_tbl[i] & PTE_P) && !(lvl <= 2 && (k_tbl[i] & PTE_PS))) {
+                k_child = (uint64_t*)(k_tbl[i] & PTE_ADDR);
+            }
+            if (u_child != k_child) {
+                vm_destroy_level(u_child, k_child, lvl - 1);
+            }
+        }
+    }
+    free_pt_page(u_tbl);
+}
+
+static void vm_destroy_user_cr3(uint64_t cr3) {
+    if (!cr3 || cr3 == g_kernel_cr3) return;
+    uint64_t irq_flags = spin_lock_irqsave(&vm_lock);
+    uint64_t cur_cr3 = 0;
+    __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
+    if (cur_cr3 == cr3 && g_kernel_cr3 != 0) {
+        __asm__ volatile("mov %0, %%cr3" : : "r"(g_kernel_cr3) : "memory");
+    }
+    uint64_t* u_pml4 = (uint64_t*)(cr3 & PTE_ADDR);
+    uint64_t* k_pml4 = g_kernel_cr3 ? (uint64_t*)(g_kernel_cr3 & PTE_ADDR) : 0;
+    vm_destroy_level(u_pml4, k_pml4, 3);
+    spin_unlock_irqrestore(&vm_lock, irq_flags);
+}
+
 static int vm_map_user_in_cr3(uint64_t target_cr3, void* addr, uint64_t len, int exec) {
     uint64_t irq_flags = spin_lock_irqsave(&vm_lock);
     uint64_t cr0, cur_cr3;
@@ -287,11 +340,74 @@ int vm_map_user(void* addr, uint64_t len, int exec) {
     return vm_map_user_in_cr3(0, addr, len, exec);
 }
 
+int vm_protect_user(uint64_t addr, uint64_t len, uint64_t prot) {
+    if ((addr & 0xFFFULL) != 0 || len == 0) return -1;
+    if (addr >= 0x0000800000000000ULL || len > 0x0000800000000000ULL - addr) return -1;
+    uint64_t aligned_len = (len + 0xFFFULL) & ~0xFFFULL;
+    if (aligned_len < len || addr + aligned_len > 0x0000800000000000ULL) return -1;
+
+    uint64_t irq_flags = spin_lock_irqsave(&vm_lock);
+    uint64_t cr0, cur_cr3;
+    __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
+    __asm__ volatile("mov %0, %%cr0" : : "r"(cr0 & ~(1ULL << 16)) : "memory");
+    __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
+
+    int allow_r = (prot & 1ULL) != 0; /* PROT_READ */
+    int allow_w = (prot & 2ULL) != 0; /* PROT_WRITE */
+    int allow_x = (prot & 4ULL) != 0; /* PROT_EXEC */
+    int err = 0;
+
+    uint64_t a = addr;
+    uint64_t end = addr + aligned_len;
+    for (; a < end; a += 4096) {
+        uint64_t* t = (uint64_t*)(cur_cr3 & PTE_ADDR);
+        for (int lvl = 3; lvl >= 0; lvl--) {
+            uint64_t idx = (a >> (12 + 9 * lvl)) & 0x1FF;
+            uint64_t e = t[idx];
+            if (!(e & PTE_P)) { err = -1; goto out; }
+            if (lvl >= 1 && lvl <= 2 && (e & PTE_PS)) {
+                if (!(e & PTE_US) && (allow_r || allow_w || allow_x)) {
+                    err = -1;
+                    goto out;
+                }
+                uint64_t* nt = split_large(e, lvl);
+                if (!nt) { err = -1; goto out; }
+                e = (uint64_t)nt | PTE_P | PTE_RW | (e & PTE_US);
+                t[idx] = e;
+            } else if (lvl == 0) {
+                if (!(e & PTE_US) && (allow_r || allow_w || allow_x)) {
+                    /* Не разрешаем поднимать права до user на ядерных страницах */
+                    err = -1;
+                    goto out;
+                }
+                if (!allow_r && !allow_w && !allow_x) {
+                    e &= ~PTE_US;
+                } else {
+                    e |= PTE_US;
+                }
+                if (allow_w) e |= PTE_RW; else e &= ~PTE_RW;
+                if (allow_x) e &= ~PTE_NX; else e |= PTE_NX;
+                t[idx] = e;
+                __asm__ volatile("invlpg (%0)" :: "r"(a) : "memory");
+                break;
+            }
+            t = (uint64_t*)(e & PTE_ADDR);
+        }
+    }
+
+out:
+    __asm__ volatile("mov %0, %%cr0" : : "r"(cr0) : "memory");
+    spin_unlock_irqrestore(&vm_lock, irq_flags);
+    return err;
+}
+
 #define PTE_PWT (1ULL << 3)
 #define PTE_PCD (1ULL << 4)
 
 int vm_map_mmio_user(uint64_t phys_addr, uint64_t len) {
-    if (len == 0) return -1;
+    if (len == 0 || len > (64ULL * 1024 * 1024)) return -1;
+    if (phys_addr < 0x80000000ULL) return -1;
+    if (phys_addr > 0x0001000000000000ULL - len - 4095ULL) return -1;
     uint64_t irq_flags = spin_lock_irqsave(&vm_lock);
     uint64_t cr0, cur_cr3;
     __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
@@ -319,7 +435,7 @@ int vm_map_mmio_user(uint64_t phys_addr, uint64_t len) {
                 e = (uint64_t)nt | PTE_P | PTE_RW | PTE_US;
                 t[idx] = e;
             } else {
-                t[idx] = (e | PTE_RW | PTE_US) & ~PTE_NX;
+                t[idx] = e | PTE_RW | PTE_US;
             }
             t = (uint64_t*)(t[idx] & PTE_ADDR);
         }
@@ -420,6 +536,8 @@ static int alloc_user_slot(uint64_t total_size) {
             slot_mem_size[i] = total_size;
             slot_elf_va_base[i] = 0;
             slot_elf_va_size[i] = 0;
+            slot_cr3[i] = 0;
+            slot_interp_raw[i] = 0;
             spin_unlock_irqrestore(&vm_lock, flags);
             return i;
         }
@@ -433,13 +551,19 @@ static void free_user_slot(int slot) {
     if (slot < 0 || slot >= USER_SLOTS) return;
     uint64_t flags = spin_lock_irqsave(&vm_lock);
     void* raw = slot_raw_ptr[slot];
+    void* iraw = slot_interp_raw[slot];
+    uint64_t cr3 = slot_cr3[slot];
     user_slot_used[slot] = 0;
     slot_raw_ptr[slot] = 0;
     slot_mem_base[slot] = 0;
     slot_mem_size[slot] = 0;
     slot_elf_va_base[slot] = 0;
     slot_elf_va_size[slot] = 0;
+    slot_cr3[slot] = 0;
+    slot_interp_raw[slot] = 0;
     spin_unlock_irqrestore(&vm_lock, flags);
+    if (cr3) vm_destroy_user_cr3(cr3);
+    if (iraw) free(iraw);
     if (raw) free(raw);
 }
 
@@ -579,13 +703,18 @@ static int elf64_calc_span(const uint8_t* raw, int raw_len, uint64_t* out_min_pa
     const Elf64_Ehdr* eh = (const Elf64_Ehdr*)raw;
     if (eh->e_magic != ELF_MAGIC || eh->e_class != 2 || eh->e_machine != EM_X86_64) return -2;
     if (eh->e_type != ET_DYN && eh->e_type != ET_EXEC) return -3;
-    if (eh->e_phoff + (uint64_t)eh->e_phnum * eh->e_phentsize > (uint64_t)raw_len) return -4;
+    if (eh->e_phentsize < sizeof(Elf64_Phdr) || eh->e_phnum > 128) return -4;
+    uint64_t ph_bytes = (uint64_t)eh->e_phnum * (uint64_t)eh->e_phentsize;
+    if (eh->e_phoff > (uint64_t)raw_len || ph_bytes > (uint64_t)raw_len - eh->e_phoff) return -4;
 
     const Elf64_Phdr* phs = (const Elf64_Phdr*)(raw + eh->e_phoff);
     uint64_t min_va = (uint64_t)-1;
     uint64_t max_va = 0;
     for (uint16_t i = 0; i < eh->e_phnum; i++) {
         if (phs[i].p_type != PT_LOAD) continue;
+        if (phs[i].p_filesz > phs[i].p_memsz) return -5;
+        if (phs[i].p_vaddr > 0x00007FFFFFFFFFFFULL || phs[i].p_memsz > 0x0000800000000000ULL - phs[i].p_vaddr) return -5;
+        if (eh->e_type == ET_EXEC && phs[i].p_vaddr < 0x1000ULL) return -5;
         if (phs[i].p_vaddr < min_va) min_va = phs[i].p_vaddr;
         if (phs[i].p_vaddr + phs[i].p_memsz > max_va) max_va = phs[i].p_vaddr + phs[i].p_memsz;
     }
@@ -593,6 +722,7 @@ static int elf64_calc_span(const uint8_t* raw, int raw_len, uint64_t* out_min_pa
 
     uint64_t min_page = min_va & ~0xFFFULL;
     uint64_t max_page = (max_va + 4095ULL) & ~0xFFFULL;
+    if (max_page <= min_page || (max_page - min_page) > (128ULL * 1024 * 1024)) return -5;
     *out_min_page = min_page;
     *out_span = max_page - min_page;
     return 0;
@@ -646,7 +776,8 @@ static int load_elf64_into_slot(int slot, uint64_t target_cr3, const uint8_t* ra
         }
 
         if (phs[i].p_type != PT_LOAD) continue;
-        if (phs[i].p_offset + phs[i].p_filesz > (uint64_t)raw_len) return -7;
+        if (phs[i].p_offset > (uint64_t)raw_len || phs[i].p_filesz > (uint64_t)raw_len - phs[i].p_offset) return -7;
+        if ((phs[i].p_vaddr - min_page) > mem_span || phs[i].p_filesz > mem_span - (phs[i].p_vaddr - min_page)) return -7;
 
         uint8_t* dst = (eh->e_type == ET_EXEC)
             ? (mem + (phs[i].p_vaddr - min_page))
@@ -722,7 +853,8 @@ static int read_exec_file_dynamic(const char* path, uint8_t** out_buf) {
 }
 
 static int spawn_from_raw(const char* name, const char* path, const char* args,
-                          const uint8_t* raw, int n, int* out_slot) {
+                          const uint8_t* raw, int n, int* out_slot, int parent_tid,
+                          int override_creds, uint32_t ov_uid, uint32_t ov_gid) {
     uint32_t magic = (n >= 4) ? *(const uint32_t*)raw : 0;
     uint64_t image_bytes = 0;
     int is_elf = (magic == ELF_MAGIC);
@@ -734,7 +866,7 @@ static int spawn_from_raw(const char* name, const char* path, const char* args,
     } else {
         if (n < (int)sizeof(PlxHeader)) return -3;
         const PlxHeader* h = (const PlxHeader*)raw;
-        if (h->magic != PLX_MAGIC || h->entry >= (uint32_t)n) return -4;
+        if (h->magic != PLX_MAGIC || h->entry >= (uint32_t)n || h->mem_size > (64U * 1024U * 1024U)) return -4;
         image_bytes = h->mem_size > (uint32_t)n ? (uint64_t)h->mem_size : (uint64_t)n;
     }
 
@@ -770,6 +902,7 @@ static int spawn_from_raw(const char* name, const char* path, const char* args,
         uint16_t phent = 0, phnum = 0;
         Elf64_TlsInfo tls_info;
         char interp_path[128];
+        slot_cr3[slot] = proc_cr3;
         if (load_elf64_into_slot(slot, proc_cr3, raw, n, mem, image_bytes, &entry_addr, &phdr_addr, &phent, &phnum, &tls_info, interp_path, sizeof(interp_path)) != 0) {
             free_user_slot(slot);
             return -4;
@@ -796,9 +929,12 @@ static int spawn_from_raw(const char* name, const char* path, const char* args,
                         uint16_t iphent = 0, iphnum = 0;
                         if (load_elf64_into_slot(slot, proc_cr3, iraw, in, imem, ispan, &ientry, &iphdr, &iphent, &iphnum, 0, 0, 0) == 0 &&
                             vm_map_user_in_cr3(proc_cr3, imem, ispan, 1) == 0) {
+                            slot_interp_raw[slot] = ialloc_raw;
+                            ialloc_raw = 0;
                             at_base = (uint64_t)imem;
                             entry_addr = ientry;
                         }
+                        if (ialloc_raw) free(ialloc_raw);
                     }
                 }
                 free(iraw);
@@ -813,8 +949,14 @@ static int spawn_from_raw(const char* name, const char* path, const char* args,
     } else {
         const PlxHeader* h = (const PlxHeader*)raw;
         memcpy(mem, raw, (unsigned long)n);
-        if (vm_map_user_in_cr3(g_kernel_cr3, mem, image_bytes + heap_res, 1) != 0 ||
-            vm_map_user_in_cr3(g_kernel_cr3, mem + image_bytes + heap_res, USER_STACK, 0) != 0) {
+        proc_cr3 = vm_create_user_cr3();
+        if (!proc_cr3) {
+            free_user_slot(slot);
+            return -5;
+        }
+        slot_cr3[slot] = proc_cr3;
+        if (vm_map_user_in_cr3(proc_cr3, mem, image_bytes + heap_res, 1) != 0 ||
+            vm_map_user_in_cr3(proc_cr3, mem + image_bytes + heap_res, USER_STACK, 0) != 0) {
             free_user_slot(slot);
             return -5;
         }
@@ -828,6 +970,12 @@ static int spawn_from_raw(const char* name, const char* path, const char* args,
         return -6;
     }
     sched_set_task_cr3(tid, proc_cr3);
+    int ptid = parent_tid >= 0 ? parent_tid : sched_current_tid();
+    if (override_creds) {
+        posix_set_task_creds(tid, ov_uid, ov_gid, ptid);
+    } else {
+        posix_inherit_creds(ptid, tid);
+    }
     sched_set_user_heap(tid, heap_start, heap_end);
     sched_set_task_exe_path(tid, path);
     if (initial_fs != 0) sched_set_task_fs_base(tid, initial_fs);
@@ -851,7 +999,7 @@ int px_run_mode(const char* name, int x, int y, int background) {
     if (!background) sys_out_begin(x, y);
 
     int slot = -1;
-    int tid = spawn_from_raw(name, path, 0, raw, n, &slot);
+    int tid = spawn_from_raw(name, path, 0, raw, n, &slot, sched_current_tid(), 0, 0, 0);
     free(raw);
     if (tid < 0) return px_err("./: failed to load executable (PLX0 or ELF64)", x, y);
 
@@ -878,8 +1026,24 @@ int px_run(const char* name, int x, int y) {
 
 static int tid_to_slot_plus1[MAX_TASKS];
 
-int px_spawn_args(const char* name, const char* args) {
+static void exec_dbg_str(const char* s) {
+    while (s && *s) { uint8_t b = (uint8_t)*s++; __asm__ volatile("outb %0, %1" :: "a"(b), "Nd"((uint16_t)0x3F8)); }
+}
+static void exec_dbg_int(int64_t v) {
+    char b[24]; int i = 0;
+    if (v < 0) { exec_dbg_str("-"); v = -v; }
+    if (v == 0) { exec_dbg_str("0"); return; }
+    while (v > 0 && i < 23) { b[i++] = (char)('0' + (v % 10)); v /= 10; }
+    while (i > 0) { char c[2] = { b[--i], 0 }; exec_dbg_str(c); }
+}
+
+static int px_spawn_args_parent(const char* name, const char* args, int parent_tid,
+                                int override_creds, uint32_t ov_uid, uint32_t ov_gid) {
     if (!name || name[0] == '\0') return -1;
+    exec_dbg_str("[exec] worker "); exec_dbg_str(name);
+    exec_dbg_str(" ov="); exec_dbg_int(override_creds);
+    exec_dbg_str(" uid="); exec_dbg_int((int64_t)ov_uid);
+    exec_dbg_str("\n");
 
     char path[300];
     int j = 0;
@@ -889,10 +1053,17 @@ int px_spawn_args(const char* name, const char* args) {
 
     uint8_t* raw = 0;
     int n = read_exec_file_dynamic(path, &raw);
-    if (n < 0) return n;
+    if (n < 0) {
+        const char* msg = "[exec] read failed: ";
+        while (*msg) { uint8_t b = (uint8_t)*msg++; __asm__ volatile("outb %0, %1" :: "a"(b), "Nd"((uint16_t)0x3F8)); }
+        const char* p = path;
+        while (*p) { uint8_t b = (uint8_t)*p++; __asm__ volatile("outb %0, %1" :: "a"(b), "Nd"((uint16_t)0x3F8)); }
+        __asm__ volatile("outb %0, %1" :: "a"((uint8_t)'\n'), "Nd"((uint16_t)0x3F8));
+        return n;
+    }
 
     int slot = -1;
-    int tid = spawn_from_raw(name, path, args, raw, n, &slot);
+    int tid = spawn_from_raw(name, path, args, raw, n, &slot, parent_tid, override_creds, ov_uid, ov_gid);
     free(raw);
     if (tid < 0) {
         const char* hex = "0123456789ABCDEF";
@@ -920,7 +1091,12 @@ int px_spawn_args(const char* name, const char* args) {
     }
 
     if (tid < MAX_TASKS) tid_to_slot_plus1[tid] = slot + 1;
+    exec_dbg_str("[exec] ok tid="); exec_dbg_int((int64_t)tid); exec_dbg_str("\n");
     return tid;
+}
+
+int px_spawn_args(const char* name, const char* args) {
+    return px_spawn_args_parent(name, args, sched_current_tid(), 0, 0, 0);
 }
 
 int px_spawn(const char* name) {
@@ -930,7 +1106,7 @@ int px_spawn(const char* name) {
 int px_spawn_from_memory(const char* name, const uint8_t* raw, int raw_len, const char* args) {
     if (!name || !raw || raw_len <= 0) return -1;
     int slot = -1;
-    int tid = spawn_from_raw(name, name, args, raw, raw_len, &slot);
+    int tid = spawn_from_raw(name, name, args, raw, raw_len, &slot, sched_current_tid(), 0, 0, 0);
     if (tid >= 0 && tid < MAX_TASKS) tid_to_slot_plus1[tid] = slot + 1;
     return tid;
 }
@@ -945,9 +1121,13 @@ uint64_t px_wait(int tid) {
 }
 
 typedef struct {
-    char path[300];
-    char args[512];
-    int  has_args;
+    char     path[300];
+    char     args[512];
+    int      has_args;
+    int      parent_tid;
+    int      override_creds;
+    uint32_t ov_uid;
+    uint32_t ov_gid;
 } SpawnAsyncReq;
 
 #define SPAWN_Q_CAP 16
@@ -970,7 +1150,7 @@ static void spawn_async_worker(uint64_t arg) {
         }
         spin_unlock_irqrestore(&spawn_q_lock, flags);
         if (has) {
-            px_spawn_args(req.path, req.has_args ? req.args : 0);
+            px_spawn_args_parent(req.path, req.has_args ? req.args : 0, req.parent_tid, req.override_creds, req.ov_uid, req.ov_gid);
         } else {
             sched_prepare_block_current();
             flags = spin_lock_irqsave(&spawn_q_lock);
@@ -983,7 +1163,8 @@ static void spawn_async_worker(uint64_t arg) {
     }
 }
 
-int px_spawn_async(const char* path, const char* args) {
+static int px_spawn_async_internal(const char* path, const char* args,
+                                   int override_creds, uint32_t ov_uid, uint32_t ov_gid) {
     if (!path || !path[0]) return -1;
     uint64_t flags = spin_lock_irqsave(&spawn_q_lock);
     if (spawn_worker_tid < 0) {
@@ -1000,6 +1181,10 @@ int px_spawn_async(const char* path, const char* args) {
         return -1;
     }
     SpawnAsyncReq* req = &spawn_q[spawn_q_head];
+    req->parent_tid = sched_current_tid();
+    req->override_creds = override_creds;
+    req->ov_uid = ov_uid;
+    req->ov_gid = ov_gid;
     int i = 0;
     while (path[i] && i < 299) { req->path[i] = path[i]; i++; }
     req->path[i] = '\0';
@@ -1016,6 +1201,14 @@ int px_spawn_async(const char* path, const char* args) {
     spin_unlock_irqrestore(&spawn_q_lock, flags);
     sched_wake_task(wtid);
     return 0;
+}
+
+int px_spawn_async(const char* path, const char* args) {
+    return px_spawn_async_internal(path, args, 0, 0, 0);
+}
+
+int px_spawn_async_as(const char* path, const char* args, uint32_t uid, uint32_t gid) {
+    return px_spawn_async_internal(path, args, 1, uid, gid);
 }
 
 int vm_demand_map_page(uint64_t target_cr3, uint64_t fault_va) {
@@ -1063,6 +1256,7 @@ int vm_fork_prepare(int parent_tid, uint64_t* out_cr3, uint64_t* out_mem_base, u
         free_user_slot(cslot);
         return -1;
     }
+    slot_cr3[cslot] = child_cr3;
 
     uint8_t* cmem = slot_mem_base[cslot];
     memcpy(cmem, (const void*)p_base, (unsigned long)p_size);

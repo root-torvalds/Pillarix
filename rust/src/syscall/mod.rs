@@ -9,10 +9,11 @@ mod proc;
 mod shm;
 mod svc;
 mod tty;
-mod uaccess;
+pub(crate) use tty::sys_write_inner;
+pub(crate) mod uaccess;
 
-pub(crate) use shm::shm_get_region;
-pub(crate) use tty::{sys_write, tty_capture_active, tty_in_read_byte};
+pub(crate) use shm::{shm_cleanup_tgid, shm_get_region_owned};
+pub(crate) use tty::{tty_capture_active, tty_in_read_byte};
 pub use tty::{sys_out_begin, sys_out_lines};
 
 pub(crate) mod errno {
@@ -84,24 +85,11 @@ pub mod num {
     pub const SYS_SVC_RECV: u64 = 59;
     pub const SYS_SVC_REPLY: u64 = 60;
     pub const SYS_SVC_EXISTS: u64 = 61;
+    pub const SYS_SPAWN_ASYNC_AS: u64 = 62;
 }
 
-const CR4_SMAP: u64 = 1 << 21;
-
-#[inline]
-fn disable_smap_if_enabled() {
-    unsafe {
-        let cr4: u64;
-        core::arch::asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack));
-        if (cr4 & CR4_SMAP) != 0 {
-            core::arch::asm!("mov cr4, {}", in(reg) (cr4 & !CR4_SMAP), options(nomem, nostack));
-        }
-    }
-}
-
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn syscall_dispatch(num_id: u64, a1: u64, a2: u64, a3: u64) -> i64 {
-    disable_smap_if_enabled();
 
     match num_id {
         num::SYS_WRITE => tty::sys_write(a1, a2),
@@ -151,7 +139,7 @@ pub extern "C" fn syscall_dispatch(num_id: u64, a1: u64, a2: u64, a3: u64) -> i6
         num::SYS_FS_REMOVE => fs::fs_remove(a1),
         num::SYS_MAP_FB => gfx::map_framebuffer(),
         num::SYS_FB_FLUSH => gfx::flush_fb(),
-        num::SYS_SHM_ALLOC => shm::shm_alloc(a1),
+        num::SYS_SHM_ALLOC => shm::shm_alloc(a1, a2),
         num::SYS_SHM_MAP => shm::shm_map(a1),
         num::SYS_OUT_BEGIN => {
             tty::sys_out_begin(a1 as i32, a2 as i32);
@@ -181,6 +169,7 @@ pub extern "C" fn syscall_dispatch(num_id: u64, a1: u64, a2: u64, a3: u64) -> i6
         num::SYS_SVC_RECV => svc::svc_recv(a1 as usize, a2),
         num::SYS_SVC_REPLY => svc::svc_reply(a1 as usize, a2 as usize, a3),
         num::SYS_SVC_EXISTS => svc::svc_exists(a1),
+        num::SYS_SPAWN_ASYNC_AS => proc::spawn_as(a1, a2, a3),
         _ => -1,
     }
 }

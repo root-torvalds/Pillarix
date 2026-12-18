@@ -5,14 +5,15 @@ use crate::ffi::{
     ahci_read_sector, ahci_write_sector, free, inb, inl, insw, inw, kbd_head, kbd_lock,
     kbd_ring_buffer, kbd_tail, mouse_buttons, mouse_click_event, mouse_left_clicks,
     mouse_pop_event, mouse_wheel, mouse_x, mouse_y, outb, outl, outsw, outw,
-    rs_spin_lock_irqsave, rs_spin_unlock_irqrestore, sched_current_tgid, user_ptr_ok,
+    rs_spin_lock_irqsave, rs_spin_unlock_irqrestore, sched_current_tgid, user_ptr_ok, user_ptr_ok_write,
     virtio_dma_register, virtio_hybrid_enum, virtio_hybrid_kick, virtio_hybrid_open,
     virtio_hybrid_read_cfg, virtio_hybrid_ready, virtio_hybrid_setup_queue, vm_map_mmio_user,
     vm_map_user, vm_virt_to_phys,
 };
 
 use super::errno::{EFAULT, EINVAL, EIO};
-use super::uaccess::{alloc_page_aligned_zeroed, copy_from_user, write_to_user};
+use crate::posix::current_is_root;
+use super::uaccess::{alloc_page_aligned_zeroed, copy_from_user, write_to_user, SmapGuard};
 
 const KBD_BUFFER_SIZE: i32 = 256;
 const MMIO_MAX_LEN: u64 = 64 * 1024 * 1024;
@@ -46,14 +47,14 @@ struct VirtioCfgReq {
 
 pub(crate) fn get_mouse(out_ptr: u64, mode: u64) -> i64 {
     if mode == 4 {
-        if out_ptr == 0 || unsafe { user_ptr_ok(out_ptr, 24) == 0 } {
+        if out_ptr == 0 || unsafe { user_ptr_ok_write(out_ptr, 24) == 0 } {
             return -1;
         }
         return unsafe { mouse_pop_event(out_ptr as *mut c_void) as i64 };
     }
 
     if mode == 3 {
-        if out_ptr == 0 || unsafe { user_ptr_ok(out_ptr, size_of::<PxMouseEx>() as u64) == 0 } {
+        if out_ptr == 0 || unsafe { user_ptr_ok_write(out_ptr, size_of::<PxMouseEx>() as u64) == 0 } {
             return -1;
         }
         unsafe {
@@ -75,7 +76,7 @@ pub(crate) fn get_mouse(out_ptr: u64, mode: u64) -> i64 {
         }
     }
 
-    if out_ptr == 0 || unsafe { user_ptr_ok(out_ptr, size_of::<PxMouse>() as u64) == 0 } {
+    if out_ptr == 0 || unsafe { user_ptr_ok_write(out_ptr, size_of::<PxMouse>() as u64) == 0 } {
         return -1;
     }
     unsafe {
@@ -122,6 +123,7 @@ pub(crate) fn get_scancode(blocking: u64) -> i64 {
 }
 
 pub(crate) fn io_in(port: u16, width: u64) -> i64 {
+    if !current_is_root() { return -1; }
     match width {
         1 => unsafe { inb(port) as i64 },
         2 => unsafe { inw(port) as i64 },
@@ -131,6 +133,7 @@ pub(crate) fn io_in(port: u16, width: u64) -> i64 {
 }
 
 pub(crate) fn io_out(port: u16, width: u64, val: u64) -> i64 {
+    if !current_is_root() { return -1; }
     match width {
         1 => unsafe { outb(port, val as u8) },
         2 => unsafe { outw(port, val as u16) },
@@ -141,13 +144,15 @@ pub(crate) fn io_out(port: u16, width: u64, val: u64) -> i64 {
 }
 
 pub(crate) fn io_rep_sw(port: u16, buf_ptr: u64, words: usize, is_in: bool) -> i64 {
+    if !current_is_root() { return -1; }
     let Some(bytes) = words.checked_mul(2) else {
         return EINVAL;
     };
-    if bytes > 0 && (buf_ptr == 0 || unsafe { user_ptr_ok(buf_ptr, bytes as u64) == 0 }) {
+    if bytes > 0 && (buf_ptr == 0 || unsafe { (if is_in { user_ptr_ok_write(buf_ptr, bytes as u64) } else { user_ptr_ok(buf_ptr, bytes as u64) }) == 0 }) {
         return EFAULT;
     }
     if words > 0 {
+        let _smap = SmapGuard::new();
         unsafe {
             if is_in {
                 insw(port, buf_ptr as *mut c_void, words);
@@ -160,6 +165,7 @@ pub(crate) fn io_rep_sw(port: u16, buf_ptr: u64, words: usize, is_in: bool) -> i
 }
 
 pub(crate) fn map_mmio(phys: u64, len: u64) -> i64 {
+    if !current_is_root() { return 0; }
     if phys == 0 || len == 0 || len > MMIO_MAX_LEN {
         return 0;
     }
@@ -170,6 +176,7 @@ pub(crate) fn map_mmio(phys: u64, len: u64) -> i64 {
 }
 
 pub(crate) fn dma_alloc(len: u64) -> i64 {
+    if !current_is_root() { return 0; }
     if len == 0 || len > DMA_MAX_LEN {
         return 0;
     }
@@ -186,6 +193,7 @@ pub(crate) fn dma_alloc(len: u64) -> i64 {
 }
 
 pub(crate) fn virt_to_phys(va: u64) -> i64 {
+    if !current_is_root() { return 0; }
     if va == 0 {
         return 0;
     }
@@ -193,9 +201,11 @@ pub(crate) fn virt_to_phys(va: u64) -> i64 {
 }
 
 pub(crate) fn blk_fallback(is_write: bool, lba: u64, buf_ptr: u64) -> i64 {
-    if buf_ptr == 0 || unsafe { user_ptr_ok(buf_ptr, 512) == 0 } {
+    if !current_is_root() { return -1; }
+    if buf_ptr == 0 || unsafe { (if !is_write { user_ptr_ok_write(buf_ptr, 512) } else { user_ptr_ok(buf_ptr, 512) }) == 0 } {
         return EFAULT;
     }
+    let _smap = SmapGuard::new();
     let ok = unsafe {
         if is_write {
             ahci_write_sector(lba, buf_ptr as *const u8)
@@ -207,45 +217,53 @@ pub(crate) fn blk_fallback(is_write: bool, lba: u64, buf_ptr: u64) -> i64 {
 }
 
 pub(crate) fn vio_enum(index: u32, out_ptr: u64) -> i64 {
-    if out_ptr == 0 || unsafe { user_ptr_ok(out_ptr, 32) == 0 } {
+    if !current_is_root() { return -1; }
+    if out_ptr == 0 || unsafe { user_ptr_ok_write(out_ptr, 32) == 0 } {
         return EFAULT;
     }
     unsafe { virtio_hybrid_enum(index, out_ptr as *mut c_void) as i64 }
 }
 
 pub(crate) fn vio_open(dev_id: u32, feat_lo: u32, feat_hi: u32) -> i64 {
+    if !current_is_root() { return -1; }
     let tgid = unsafe { sched_current_tgid() };
     unsafe { virtio_hybrid_open(dev_id, feat_lo, feat_hi, tgid) as i64 }
 }
 
 pub(crate) fn vio_setup_queue(dev_id: u32, qidx: u16, out_ptr: u64) -> i64 {
-    if out_ptr == 0 || unsafe { user_ptr_ok(out_ptr, 32) == 0 } {
+    if !current_is_root() { return -1; }
+    if out_ptr == 0 || unsafe { user_ptr_ok_write(out_ptr, 32) == 0 } {
         return EFAULT;
     }
     let tgid = unsafe { sched_current_tgid() };
+    let _smap = SmapGuard::new();
     unsafe { virtio_hybrid_setup_queue(dev_id, qidx, out_ptr as *mut c_void, tgid) as i64 }
 }
 
 pub(crate) fn vio_ready(dev_id: u32, ok: u32) -> i64 {
+    if !current_is_root() { return -1; }
     let tgid = unsafe { sched_current_tgid() };
     unsafe { virtio_hybrid_ready(dev_id, ok, tgid) as i64 }
 }
 
 pub(crate) fn vio_kick(dev_id: u32, qidx: u16, flags: u32) -> i64 {
+    if !current_is_root() { return -1; }
     let tgid = unsafe { sched_current_tgid() };
     unsafe { virtio_hybrid_kick(dev_id, qidx, flags, tgid) as i64 }
 }
 
 pub(crate) fn vio_dev_cfg(dev_id: u32, req_ptr: u64) -> i64 {
+    if !current_is_root() { return -1; }
     let Some(req) = copy_from_user::<VirtioCfgReq>(req_ptr) else {
         return EFAULT;
     };
     if req.len == 0
         || req.len > 256
         || req.buf_va == 0
-        || unsafe { user_ptr_ok(req.buf_va, req.len as u64) == 0 }
+        || unsafe { user_ptr_ok_write(req.buf_va, req.len as u64) == 0 }
     {
         return EFAULT;
     }
+    let _smap = SmapGuard::new();
     unsafe { virtio_hybrid_read_cfg(dev_id, req.offset, req.len, req.buf_va as *mut c_void) as i64 }
 }

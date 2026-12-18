@@ -1,6 +1,5 @@
 use core::mem::{size_of, zeroed};
 use core::ptr;
-use core::sync::atomic::{AtomicU64, Ordering};
 use crate::ffi::{free, malloc, realloc, sched_wake_task};
 use crate::sync::IrqSpinlock;
 
@@ -26,11 +25,6 @@ impl<T: Copy> DynVec<T> {
     #[inline]
     pub(in crate::posix) fn len(&self) -> usize {
         self.len
-    }
-
-    #[inline]
-    pub(in crate::posix) fn is_empty(&self) -> bool {
-        self.len == 0
     }
 
     pub(in crate::posix) fn ensure_len(&mut self, target_len: usize, fill: T) -> bool {
@@ -435,21 +429,159 @@ pub(in crate::posix) static EXT4_IO: IrqSpinlock<Ext4IoState> = IrqSpinlock::new
     }; 64],
 });
 
-/// Lock-free генератор xorshift64* для getrandom().
-static RNG_SEED: AtomicU64 = AtomicU64::new(0x9E37_79B9_7F4A_7C15);
+/// Криптографический ГПСЧ (ChaCha20) с аппаратным сбором энтропии (RDSEED / RDRAND / RDTSC).
+struct ChaChaRng {
+    inited: bool,
+    key: [u32; 8],
+    counter: u64,
+}
+
+static CSPRNG: IrqSpinlock<ChaChaRng> = IrqSpinlock::new(ChaChaRng {
+    inited: false,
+    key: [0; 8],
+    counter: 0,
+});
+
+#[inline]
+unsafe fn cpuid(leaf: u32, subleaf: u32) -> (u32, u32, u32, u32) {
+    let (eax, ebx, ecx, edx): (u32, u32, u32, u32);
+    unsafe {
+        core::arch::asm!(
+            "push rbx",
+            "cpuid",
+            "mov {ebx_out:e}, ebx",
+            "pop rbx",
+            inout("eax") leaf => eax,
+            inout("ecx") subleaf => ecx,
+            ebx_out = out(reg) ebx,
+            lateout("edx") edx,
+            options(nomem, preserves_flags)
+        );
+    }
+    (eax, ebx, ecx, edx)
+}
+
+#[inline]
+fn hw_entropy_u64() -> u64 {
+    unsafe {
+        let (_, _, ecx1, _) = cpuid(1, 0);
+        let has_rdrand = (ecx1 & (1 << 30)) != 0;
+        let (max_leaf, _, _, _) = cpuid(0, 0);
+        let has_rdseed = if max_leaf >= 7 {
+            let (_, ebx7, _, _) = cpuid(7, 0);
+            (ebx7 & (1 << 18)) != 0
+        } else {
+            false
+        };
+
+        if has_rdseed {
+            for _ in 0..16 {
+                let val: u64;
+                let ok: u8;
+                core::arch::asm!(
+                    "rdseed {val}",
+                    "setc {ok}",
+                    val = out(reg) val,
+                    ok = out(reg_byte) ok,
+                    options(nomem, nostack)
+                );
+                if ok != 0 {
+                    return val;
+                }
+            }
+        }
+        if has_rdrand {
+            for _ in 0..16 {
+                let val: u64;
+                let ok: u8;
+                core::arch::asm!(
+                    "rdrand {val}",
+                    "setc {ok}",
+                    val = out(reg) val,
+                    ok = out(reg_byte) ok,
+                    options(nomem, nostack)
+                );
+                if ok != 0 {
+                    return val;
+                }
+            }
+        }
+        let lo: u32;
+        let hi: u32;
+        core::arch::asm!("rdtsc", out("eax") lo, out("edx") hi, options(nomem, nostack));
+        let tsc = ((hi as u64) << 32) | (lo as u64);
+        let ticks = crate::ffi::sched_get_total_ticks();
+        tsc ^ ticks.rotate_left(29) ^ 0x9E37_79B9_7F4A_7C15
+    }
+}
+
+#[inline]
+fn qr(s: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize) {
+    s[a] = s[a].wrapping_add(s[b]); s[d] = (s[d] ^ s[a]).rotate_left(16);
+    s[c] = s[c].wrapping_add(s[d]); s[b] = (s[b] ^ s[c]).rotate_left(12);
+    s[a] = s[a].wrapping_add(s[b]); s[d] = (s[d] ^ s[a]).rotate_left(8);
+    s[c] = s[c].wrapping_add(s[d]); s[b] = (s[b] ^ s[c]).rotate_left(7);
+}
+
+fn chacha20_block(key: &[u32; 8], counter: u64) -> [u8; 64] {
+    let mut state = [
+        0x6170_7865u32, 0x3320_646eu32, 0x7962_2d32u32, 0x6b20_6574u32,
+        key[0], key[1], key[2], key[3],
+        key[4], key[5], key[6], key[7],
+        (counter & 0xFFFF_FFFF) as u32,
+        (counter >> 32) as u32,
+        0x2465_7861u32,
+        0x9182_7364u32,
+    ];
+    let init = state;
+    for _ in 0..10 {
+        qr(&mut state, 0, 4, 8, 12);
+        qr(&mut state, 1, 5, 9, 13);
+        qr(&mut state, 2, 6, 10, 14);
+        qr(&mut state, 3, 7, 11, 15);
+        qr(&mut state, 0, 5, 10, 15);
+        qr(&mut state, 1, 6, 11, 12);
+        qr(&mut state, 2, 7, 8, 13);
+        qr(&mut state, 3, 4, 9, 14);
+    }
+    let mut out = [0u8; 64];
+    for i in 0..16 {
+        let v = state[i].wrapping_add(init[i]);
+        out[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    out
+}
+
+pub(in crate::posix) fn fill_random_bytes(out: &mut [u8]) {
+    let mut rng = CSPRNG.lock();
+    if !rng.inited {
+        for i in 0..4 {
+            let e = hw_entropy_u64();
+            rng.key[i * 2] = e as u32;
+            rng.key[i * 2 + 1] = (e >> 32) as u32;
+        }
+        rng.counter = hw_entropy_u64();
+        rng.inited = true;
+    } else {
+        // Подмешиваем свежую аппаратную энтропию при каждом запросе
+        let e = hw_entropy_u64();
+        rng.key[0] ^= e as u32;
+        rng.key[1] ^= (e >> 32) as u32;
+    }
+    let mut pos = 0usize;
+    while pos < out.len() {
+        let blk = chacha20_block(&rng.key, rng.counter);
+        rng.counter = rng.counter.wrapping_add(1);
+        let take = (out.len() - pos).min(64);
+        out[pos..pos + take].copy_from_slice(&blk[..take]);
+        pos += take;
+    }
+}
 
 pub(in crate::posix) fn next_random_u64() -> u64 {
-    let mut cur = RNG_SEED.load(Ordering::Relaxed);
-    loop {
-        let mut x = cur;
-        x ^= x >> 12;
-        x ^= x << 25;
-        x ^= x >> 27;
-        match RNG_SEED.compare_exchange_weak(cur, x, Ordering::Relaxed, Ordering::Relaxed) {
-            Ok(_) => return x.wrapping_mul(0x2545_F491_4F6C_DD1D),
-            Err(actual) => cur = actual,
-        }
-    }
+    let mut buf = [0u8; 8];
+    fill_random_bytes(&mut buf);
+    u64::from_le_bytes(buf)
 }
 
 #[allow(dead_code)]
