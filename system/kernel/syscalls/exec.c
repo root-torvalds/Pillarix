@@ -157,8 +157,9 @@ int user_ptr_ok_write(uint64_t ptr, uint64_t len) {
 
 #define PTE_P     1ULL
 #define PTE_RW    2ULL
-#define PTE_US    4ULL
-#define PTE_PS    0x80ULL
+#define PTE_US        4ULL
+#define PTE_PS        0x80ULL
+#define PTE_PROT_NONE (1ULL << 9) /* AVL-бит: пользовательская страница с PROT_NONE */
 #define PTE_NX    (1ULL << 63)
 #define PTE_ADDR  0x000FFFFFFFFFF000ULL
 
@@ -318,6 +319,7 @@ static int vm_map_user_in_cr3(uint64_t target_cr3, void* addr, uint64_t len, int
                 e = (uint64_t)nt | PTE_P | PTE_RW | PTE_US;
             } else {
                 e |= PTE_RW | PTE_US;
+                e &= ~PTE_PROT_NONE;
                 if (exec) e &= ~PTE_NX;
             }
             t[idx] = e;
@@ -366,24 +368,26 @@ int vm_protect_user(uint64_t addr, uint64_t len, uint64_t prot) {
             uint64_t e = t[idx];
             if (!(e & PTE_P)) { err = -1; goto out; }
             if (lvl >= 1 && lvl <= 2 && (e & PTE_PS)) {
-                if (!(e & PTE_US) && (allow_r || allow_w || allow_x)) {
+                if (!(e & PTE_US) && !(e & PTE_PROT_NONE)) {
                     err = -1;
                     goto out;
                 }
                 uint64_t* nt = split_large(e, lvl);
                 if (!nt) { err = -1; goto out; }
-                e = (uint64_t)nt | PTE_P | PTE_RW | (e & PTE_US);
+                e = (uint64_t)nt | PTE_P | PTE_RW | PTE_US;
                 t[idx] = e;
             } else if (lvl == 0) {
-                if (!(e & PTE_US) && (allow_r || allow_w || allow_x)) {
-                    /* Не разрешаем поднимать права до user на ядерных страницах */
+                if (!(e & PTE_US) && !(e & PTE_PROT_NONE)) {
+                    /* Не разрешаем изменять права ядерных страниц */
                     err = -1;
                     goto out;
                 }
                 if (!allow_r && !allow_w && !allow_x) {
                     e &= ~PTE_US;
+                    e |= PTE_PROT_NONE;
                 } else {
                     e |= PTE_US;
+                    e &= ~PTE_PROT_NONE;
                 }
                 if (allow_w) e |= PTE_RW; else e &= ~PTE_RW;
                 if (allow_x) e &= ~PTE_NX; else e |= PTE_NX;

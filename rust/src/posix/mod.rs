@@ -20,7 +20,7 @@ use crate::ffi::{
 };
 use arena::{
     ARENA_MAX_SLOTS, EXT4_IO, futex_cleanup_tid, futex_register_waiter,
-    fill_random_bytes, futex_unregister_waiter, futex_wake_addr, set_poll_waiter,
+    fill_random_bytes, futex_requeue, futex_unregister_waiter, futex_wake_addr, set_poll_waiter,
 };
 use constants::*;
 use fs::*;
@@ -214,7 +214,7 @@ pub extern "C" fn posix_syscall_dispatch(
 ) -> i64 {
     let ret = posix_syscall_dispatch_inner(num, a1, a2, a3, a4, a5, a6);
     if (ret == -EFAULT || ret == -EPERM || ret == -EACCES || ret == -ENOSYS)
-        && !matches!(num, 204 | 274 | 332 | 334)
+        && !matches!(num, 204 | 274 | 324 | 332 | 334)
     {
         dbg_str("[posix] err sys=");
         dbg_hex(num);
@@ -1360,7 +1360,61 @@ fn posix_syscall_dispatch_inner(
                 }
             } else if op == FUTEX_WAKE || op == FUTEX_WAKE_BITSET {
                 futex_wake_addr(a1, a3 as usize)
+            } else if op == FUTEX_REQUEUE || op == FUTEX_CMP_REQUEUE {
+                if op == FUTEX_CMP_REQUEUE {
+                    let Some(cur) = read_user::<u32>(a1) else { return -EFAULT; };
+                    if cur != a6 as u32 {
+                        return -EAGAIN;
+                    }
+                }
+                futex_requeue(a1, a5, a3 as usize, a4 as usize)
+            } else if op == FUTEX_WAKE_OP {
+                if a5 == 0 || (a5 & 3) != 0 || unsafe { crate::ffi::user_ptr_ok_write(a5, 4) } == 0 {
+                    return -EFAULT;
+                }
+                let encoded = a6 as u32;
+                let fop = (encoded >> 28) & 0x7;
+                let fcmp = (encoded >> 24) & 0xF;
+                let mut oparg = ((encoded << 8) as i32) >> 20;
+                let cmparg = ((encoded << 20) as i32) >> 20;
+                if (encoded & (8u32 << 28)) != 0 {
+                    oparg = 1i32 << (oparg & 31);
+                }
+                let oparg_u = oparg as u32;
+                let oldval = {
+                    let _smap = SmapGuard::new();
+                    let atom = unsafe { &*(a5 as *const core::sync::atomic::AtomicU32) };
+                    let ord = core::sync::atomic::Ordering::SeqCst;
+                    match fop {
+                        0 => atom.swap(oparg_u, ord),
+                        1 => atom.fetch_add(oparg_u, ord),
+                        2 => atom.fetch_or(oparg_u, ord),
+                        3 => atom.fetch_and(!oparg_u, ord),
+                        4 => atom.fetch_xor(oparg_u, ord),
+                        _ => return -ENOSYS,
+                    }
+                };
+                let old_i = oldval as i32;
+                let woken1 = futex_wake_addr(a1, a3 as usize);
+                let do_wake2 = match fcmp {
+                    0 => old_i == cmparg,
+                    1 => old_i != cmparg,
+                    2 => old_i < cmparg,
+                    3 => old_i <= cmparg,
+                    4 => old_i > cmparg,
+                    5 => old_i >= cmparg,
+                    _ => return -ENOSYS,
+                };
+                let woken2 = if do_wake2 {
+                    futex_wake_addr(a5, a4 as usize)
+                } else {
+                    0
+                };
+                woken1 + woken2
             } else {
+                dbg_str("[posix] futex UNIMPL op=");
+                dbg_hex(a2);
+                dbg_putc(b'\n');
                 -ENOSYS
             }
         }
@@ -1587,7 +1641,7 @@ fn posix_syscall_dispatch_inner(
             0
         }
         273 => if a1 == 0 || unsafe { crate::ffi::user_ptr_ok(a1, a2.max(1)) } != 0 { 0 } else { -EFAULT }, // set_robust_list
-        204 | 274 | 332 | 334 => -ENOSYS,                                              // Заглушки sched_getaffinity, get_robust_list, statx, rseq
+        204 | 274 | 324 | 332 | 334 => -ENOSYS,                                              // Заглушки sched_getaffinity, get_robust_list, statx, rseq
         319 => sys_posix_memfd_create(a1, a2),                                         // memfd_create
         318 => {                                                                       // getrandom
             if a2 == 0 { return 0; }

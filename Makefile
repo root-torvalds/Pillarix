@@ -35,6 +35,12 @@ C_SRCS = boot/bootloader.c \
          system/drivers/idt/mouse.c \
          system/drivers/idt/hda.c \
          system/drivers/virtio/virtio_pci.c \
+         system/drivers/virtio/virtio_virgl.c \
+         system/drivers/amdgpu/amdgpu_pci.c \
+         system/drivers/amdgpu/amdgpu_ucode.c \
+         system/drivers/amdgpu/amdgpu_mm.c \
+         system/drivers/amdgpu/amdgpu_kmd.c \
+         system/drivers/amdgpu/amdgpu_dce.c \
          system/graphic/screen.c \
          system/graphic/print.c \
          system/graphic/display_manager.c \
@@ -48,7 +54,7 @@ CXX_OBJS = $(addprefix build/, $(notdir $(CXX_SRCS:.cpp=_cpp.o)))
 ASM_OBJS = $(addprefix build/, $(notdir $(ASM_SRCS:.asm=.o)))
 OBJS     = $(C_OBJS) $(CXX_OBJS) $(ASM_OBJS)
 
-vpath %.c boot system system/kernel/kernel system/kernel/alloc system/kernel/idt system/kernel/syscalls system/drivers/fs system/drivers/idt system/drivers/virtio system/graphic
+vpath %.c boot system system/kernel/kernel system/kernel/alloc system/kernel/idt system/kernel/syscalls system/drivers/fs system/drivers/idt system/drivers/virtio system/drivers/amdgpu system/graphic
 vpath %.cpp system/drivers/virtio
 vpath %.asm system/kernel/idt
 
@@ -91,10 +97,9 @@ run:
 		-enable-kvm \
 		-bios ./OVMF.fd \
 		-m 1024M \
-		-vga virtio \
-		-global virtio-gpu-pci.xres=1920 \
-		-global virtio-gpu-pci.yres=1080 \
-		-display sdl \
+		-vga none \
+		-device virtio-gpu-gl-pci,xres=1920,yres=1080 \
+		-display sdl,gl=on \
 		-net none \
 		-serial stdio \
 		-cdrom pillarix.iso \
@@ -106,6 +111,63 @@ run:
 		-device hda-output,audiodev=snd0 \
 		-d int,cpu_reset \
 		-D qemu.log
+
+# Безопасный запуск GPU-тестов в QEMU (без отвязки единственной карты хоста!)
+# По умолчанию: make run-gpu -> VirtIO GPU (virgl).
+# Софтварный рендер (без GL хоста): make run-gpu VIRTIO_GL=0
+# Отдельный рискованный режим VFIO (только с явным подтверждением):
+#   ALLOW_SINGLE_GPU_VFIO=1 make run-gpu-vfio
+GPU_PCI    ?= $(shell lspci -Dn 2>/dev/null | awk '$$2 ~ /^030[02]:/ && $$3 ~ /^1002:/ {print $$1; exit}')
+GPU_AUDIO  ?=
+GPU_ROM    ?=
+GPU_RAM    ?= 2048M
+GPU_TIMEOUT ?= 60
+VIRTIO_GL  ?= 1
+ALLOW_SINGLE_GPU_VFIO ?= 0
+
+run-gpu:
+ifeq ($(VIRTIO_GL),1)
+	@echo "[QEMU] Безопасный режим: VirtIO GPU (virgl, OpenGL). Хост GPU не отвязывается."
+	qemu-system-x86_64 \
+		-machine q35,accel=kvm \
+		-cpu host \
+		-smp 6 \
+		-bios ./OVMF.fd \
+		-m $(GPU_RAM) \
+		-vga none \
+		-device virtio-gpu-gl-pci,xres=1920,yres=1080 \
+		-display sdl,gl=on \
+		-net none \
+		-serial stdio \
+		-cdrom pillarix.iso \
+		-drive id=ahcidisk,file=disk.img,if=none,format=raw,cache=writethrough \
+		-device ahci,id=ahci \
+		-device ide-hd,drive=ahcidisk,bus=ahci.0 \
+		-d int,cpu_reset \
+		-D qemu.log
+else
+	@echo "[QEMU] Безопасный режим: VirtIO GPU (софтварный рендер, gl=off)."
+	qemu-system-x86_64 \
+		-machine q35,accel=kvm \
+		-cpu host \
+		-smp 6 \
+		-bios ./OVMF.fd \
+		-m $(GPU_RAM) \
+		-vga none \
+		-device virtio-gpu-pci,xres=1920,yres=1080 \
+		-display sdl,gl=off \
+		-net none \
+		-serial stdio \
+		-cdrom pillarix.iso \
+		-drive id=ahcidisk,file=disk.img,if=none,format=raw,cache=writethrough \
+		-device ahci,id=ahci \
+		-device ide-hd,drive=ahcidisk,bus=ahci.0 \
+		-d int,cpu_reset \
+		-D qemu.log
+endif
+
+run-gpu-vfio:
+	@sudo ALLOW_SINGLE_GPU_VFIO=$(ALLOW_SINGLE_GPU_VFIO) bash utils/single_gpu_passthrough.sh "$(GPU_PCI)" "$(GPU_AUDIO)" "$(GPU_ROM)" "$(GPU_RAM)" "pillarix.iso" "disk.img" "./OVMF.fd" "$(GPU_TIMEOUT)"
 
 # Пространство пользователя (freestanding PLX и AetherDE)
 
@@ -273,6 +335,19 @@ qt-widgets-test: | build_dir
 	cmake --build build/qt_widgets_test --parallel
 	./utils/put_plx disk.img build/qt_widgets_test/test_qt_widgets /test_qt_widgets
 
+px-compositor: | build_dir
+	$(QT6_PREFIX)/bin/qt-cmake -S user/px_compositor -B build/px_compositor -G Ninja -DCMAKE_BUILD_TYPE=Release $(QT_CMAKE_EXTRA)
+	cmake --build build/px_compositor --parallel
+	./utils/put_plx disk.img build/px_compositor/px_compositor /px_compositor
+
+px-shell: | build_dir
+	$(QT6_PREFIX)/bin/qt-cmake -S user/px_shell -B build/px_shell -G Ninja -DCMAKE_BUILD_TYPE=Release $(QT_CMAKE_EXTRA)
+	cmake --build build/px_shell --parallel
+	./utils/put_plx disk.img build/px_shell/pillarix_shell /pillarix_shell
+
+qt-de: install-libs px-compositor px-shell
+	./utils/put_plx disk.img config/autostart.sh /config/autostart.sh
+
 pillarix-shell: | build_dir
 	$(QT6_PREFIX)/bin/qt-cmake -S user/pillarix_shell -B build/pillarix_shell -G Ninja -DCMAKE_BUILD_TYPE=Release $(QT_CMAKE_EXTRA)
 	cmake --build build/pillarix_shell --parallel
@@ -298,5 +373,5 @@ qtest: | build_dir
 	cmake --build build/qtest --parallel
 	./utils/put_plx disk.img build/qtest/qtest /apps/GUI/qtest
 
-.PHONY: all build run clean build_dir drivers app de icons bar cpp-app cpp-test phase2-test \
-        install-libs qt-test qt-widgets-test pillarix-shell de-term de-files de-qt-apps qtest
+.PHONY: all build run run-gpu run-gpu-vfio clean build_dir drivers app de icons bar cpp-app cpp-test phase2-test \
+        install-libs qt-test qt-widgets-test pillarix-shell px-compositor px-shell qt-de de-term de-files de-qt-apps qtest

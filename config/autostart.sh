@@ -1,4 +1,4 @@
 # /config/autostart.sh — Pillarix OS Autostart Script
-# Запускается автоматически при старте msh (PID 0)
+# Запускается автоматически при старте init
 
-/de &
+/px_compositor &

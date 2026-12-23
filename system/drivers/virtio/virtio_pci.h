@@ -33,9 +33,12 @@
 
 #define VIRTIO_F_VERSION_1                     32
 #define VIRTIO_GPU_F_VIRGL                     0
+#define VIRTIO_GPU_F_EDID                      1
 
 #define VIRTQ_DESC_F_NEXT                      1
 #define VIRTQ_DESC_F_WRITE                     2
+
+#define VIRTIO_GPU_FLAG_FENCE                  (1U << 0)
 
 #define VIRTIO_GPU_CMD_GET_DISPLAY_INFO        0x0100
 #define VIRTIO_GPU_CMD_RESOURCE_CREATE_2D      0x0101
@@ -44,9 +47,13 @@
 #define VIRTIO_GPU_CMD_RESOURCE_FLUSH          0x0104
 #define VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D     0x0105
 #define VIRTIO_GPU_CMD_RESOURCE_ATTACH_BACKING 0x0106
+#define VIRTIO_GPU_CMD_RESOURCE_DETACH_BACKING 0x0107
+#define VIRTIO_GPU_CMD_UPDATE_CURSOR           0x0300
+#define VIRTIO_GPU_CMD_MOVE_CURSOR             0x0301
 #define VIRTIO_GPU_RESP_OK_NODATA              0x1100
 #define VIRTIO_GPU_RESP_OK_DISPLAY_INFO        0x1101
 #define VIRTIO_GPU_FORMAT_B8G8R8A8_UNORM       1
+#define VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM       2
 
 #pragma pack(push, 1)
 
@@ -150,6 +157,17 @@ struct __attribute__((packed, aligned(4))) virtio_gpu_set_scanout {
     uint32_t resource_id;
 };
 
+struct __attribute__((packed, aligned(4))) virtio_gpu_transfer_to_host_2d {
+    struct virtio_gpu_ctrl_hdr hdr;
+    uint32_t r_x;
+    uint32_t r_y;
+    uint32_t r_width;
+    uint32_t r_height;
+    uint64_t offset;
+    uint32_t resource_id;
+    uint32_t padding;
+};
+
 struct __attribute__((packed, aligned(4))) virtio_gpu_resource_flush {
     struct virtio_gpu_ctrl_hdr hdr;
     uint32_t r_x;
@@ -219,6 +237,7 @@ typedef struct {
     uint64_t notify_base_addr;
     uint32_t notify_multiplier;
     uint8_t  notify_bar;
+    uint8_t  virgl_enabled;
 
     virtio_queue_t queues[MAX_VIRTIO_QUEUES];
 } virtio_pci_device_t;
@@ -238,10 +257,16 @@ int  virtio_hybrid_ready(uint32_t dev_id, uint32_t ok, int tgid);
 int  virtio_hybrid_kick(uint32_t dev_id, uint16_t queue_idx, uint32_t flags, int tgid);
 int  virtio_hybrid_read_cfg(uint32_t dev_id, uint32_t offset, uint32_t len, void *out_buf);
 
+virtio_pci_device_t *virtio_gpu_get_device(void);
+int  virtio_gpu_is_ready(void);
+int  virtio_gpu_hw_scanout_active(void);
+void virtio_gpu_set_scanout_active(int active);
+
 int virtio_pci_init_device(virtio_pci_device_t *vdev, uint8_t bus, uint8_t slot, uint8_t func);
 int virtio_gpu_negotiate_features(virtio_pci_device_t *vdev);
 int virtio_queue_setup(virtio_pci_device_t *vdev, uint16_t queue_index);
 int virtio_dev_send_command(virtio_pci_device_t *vdev, uint16_t queue_index, void *cmd_buf, uint32_t cmd_len, void *resp_buf, uint32_t resp_len);
+int virtio_dev_send_cursor_command(void *cmd_buf, uint32_t cmd_len, void *resp_buf, uint32_t resp_len);
 
 #ifdef __cplusplus
 }

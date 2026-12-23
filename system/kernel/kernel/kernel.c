@@ -185,6 +185,14 @@ void __attribute__((ms_abi)) kernel_main(BootInfo *info) {
     printf("OK", 420, 510, 0, 255, 0, 255);
     swapBuffers(0);
 
+    printf("[KERNEL] Initializing AMDGPU KMD (Stage 0)...", 50, 540, 255, 255, 0, 255);
+    if (init_amdgpu() == 0) {
+        printf("OK", 450, 540, 0, 255, 0, 255);
+    } else {
+        printf("NONE", 450, 540, 180, 180, 180, 255);
+    }
+    swapBuffers(0);
+
     for (volatile int i = 0; i < 10000000; i++) {
         __asm__ volatile("nop");
     }

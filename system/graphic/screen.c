@@ -11,6 +11,12 @@ extern uint32_t *os_framebuffer;
 EFIAPI void draw_taskbar(UINT32 x, UINT32 y, UINT32 w, UINT32 h, UINT32 rad, UINT8 r, UINT8 g, UINT8 b, UINT8 a) {
     if (w == 0 || h == 0 || a == 0) return;
 
+    if (virgl_is_pipeline_ready()) {
+        if (virgl_draw_rounded_rect((int)x, (int)y, (int)w, (int)h, (int)rad, (int)rad, 0, r, g, b, a, 1) == 0) {
+            return;
+        }
+    }
+
     if (rad * 2 > w) rad = w / 2;
     if (rad * 2 > h) rad = h / 2;
 

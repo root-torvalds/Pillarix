@@ -113,6 +113,9 @@ pub(in crate::posix) const POLLNVAL: i16 = 0x0020;
 // Операции futex
 pub(in crate::posix) const FUTEX_WAIT: u64 = 0;
 pub(in crate::posix) const FUTEX_WAKE: u64 = 1;
+pub(in crate::posix) const FUTEX_REQUEUE: u64 = 3;
+pub(in crate::posix) const FUTEX_CMP_REQUEUE: u64 = 4;
+pub(in crate::posix) const FUTEX_WAKE_OP: u64 = 5;
 pub(in crate::posix) const FUTEX_WAIT_BITSET: u64 = 9;
 pub(in crate::posix) const FUTEX_WAKE_BITSET: u64 = 10;
 

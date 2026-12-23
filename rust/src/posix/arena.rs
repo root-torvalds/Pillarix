@@ -352,6 +352,79 @@ pub(in crate::posix) fn futex_wake_addr(uaddr: u64, max_wake: usize) -> i64 {
     woken as i64
 }
 
+pub(in crate::posix) fn futex_requeue(
+    uaddr: u64,
+    uaddr2: u64,
+    max_wake: usize,
+    max_requeue: usize,
+) -> i64 {
+    let b1 = futex_bucket_idx(uaddr);
+    let b2 = futex_bucket_idx(uaddr2);
+    let mut woken = 0usize;
+    let mut requeued = 0usize;
+
+    if b1 == b2 {
+        let mut bucket = FUTEX_QUEUES[b1].lock();
+        let mut len = bucket.waiters.len();
+        let mut i = 0;
+        while i < len {
+            let ent = bucket.waiters.as_slice()[i];
+            if ent.uaddr == uaddr {
+                if woken < max_wake {
+                    let last = bucket.waiters.as_slice()[len - 1];
+                    bucket.waiters.as_mut_slice()[i] = last;
+                    bucket.waiters.len = len - 1;
+                    len -= 1;
+                    if unsafe { sched_wake_task(ent.tid as i32) } != 0 {
+                        woken += 1;
+                    }
+                    continue;
+                } else if requeued < max_requeue {
+                    bucket.waiters.as_mut_slice()[i].uaddr = uaddr2;
+                    requeued += 1;
+                }
+            }
+            i += 1;
+        }
+        return (woken + requeued) as i64;
+    }
+
+    let (mut g1, mut g2) = if b1 < b2 {
+        (FUTEX_QUEUES[b1].lock(), FUTEX_QUEUES[b2].lock())
+    } else {
+        let g2 = FUTEX_QUEUES[b2].lock();
+        let g1 = FUTEX_QUEUES[b1].lock();
+        (g1, g2)
+    };
+    let mut len = g1.waiters.len();
+    let mut i = 0;
+    while i < len {
+        let ent = g1.waiters.as_slice()[i];
+        if ent.uaddr == uaddr {
+            if woken < max_wake {
+                let last = g1.waiters.as_slice()[len - 1];
+                g1.waiters.as_mut_slice()[i] = last;
+                g1.waiters.len = len - 1;
+                len -= 1;
+                if unsafe { sched_wake_task(ent.tid as i32) } != 0 {
+                    woken += 1;
+                }
+                continue;
+            } else if requeued < max_requeue {
+                let last = g1.waiters.as_slice()[len - 1];
+                g1.waiters.as_mut_slice()[i] = last;
+                g1.waiters.len = len - 1;
+                len -= 1;
+                let _ = g2.waiters.push(FutexEntry { tid: ent.tid, uaddr: uaddr2 });
+                requeued += 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    (woken + requeued) as i64
+}
+
 /// Poll waiter list (protected by its own tiny lock, independent of tasks/sockets/pipes).
 pub(in crate::posix) struct PollWaiterSet {
     tids: DynVec<usize>,

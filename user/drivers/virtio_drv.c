@@ -8,8 +8,15 @@
 #define VIRTQ_DESC_WRITE    2
 #define VIRTIO_BLK_IN       0
 #define VIRTIO_BLK_OUT      1
-#define VIRTIO_GPU_GET_INFO 0x0100
-#define SVC_SLOT_STRIDE     262144
+#define VIRTIO_GPU_GET_INFO      0x0100
+#define VIRTIO_GPU_CMD_FLUSH     0x0104
+#define VIRTIO_GPU_CMD_TRANSFER  0x0105
+#define VIRTIO_GPU_RESP_OK_INFO  0x1101
+#define VIRTIO_GPU_RESP_OK_NONE  0x1100
+#define VIRTIO_GPU_FLAG_FENCE    1U
+#define VIRTIO_GPU_MAX_SCANOUTS  16
+#define SVC_SLOT_STRIDE          262144
+
 
 typedef struct __attribute__((packed)) {
     uint64_t addr;
@@ -38,6 +45,46 @@ typedef struct __attribute__((packed)) {
     uint32_t padding;
 } VirtioGpuHdr;
 
+typedef struct __attribute__((packed)) {
+    uint32_t x;
+    uint32_t y;
+    uint32_t width;
+    uint32_t height;
+} VirtioGpuRect;
+
+typedef struct __attribute__((packed)) {
+    VirtioGpuRect r;
+    uint32_t enabled;
+    uint32_t flags;
+} VirtioGpuDisplayOne;
+
+typedef struct __attribute__((packed)) {
+    VirtioGpuHdr hdr;
+    VirtioGpuDisplayOne pmodes[VIRTIO_GPU_MAX_SCANOUTS];
+} VirtioGpuRespDisplayInfo;
+
+typedef struct __attribute__((packed)) {
+    VirtioGpuHdr hdr;
+    VirtioGpuRect r;
+    uint64_t offset;
+    uint32_t resource_id;
+    uint32_t padding;
+} VirtioGpuTransfer2d;
+
+typedef struct __attribute__((packed)) {
+    VirtioGpuHdr hdr;
+    VirtioGpuRect r;
+    uint32_t resource_id;
+    uint32_t padding;
+} VirtioGpuFlush;
+
+typedef struct __attribute__((packed)) {
+    uint32_t width;
+    uint32_t height;
+    uint32_t scanout_enabled;
+    uint32_t ready;
+} DrvGpuInfo;
+
 static int blk_dev = -1;
 static uint64_t blk_sectors = 0;
 static PxVirtioQueueInfo blk_q;
@@ -48,6 +95,10 @@ static int gpu_dev = -1;
 static PxVirtioQueueInfo gpu_q0, gpu_q1;
 static uint8_t* gpu_dma = 0;
 static uint64_t gpu_dma_phys = 0;
+static uint32_t gpu_width = 0;
+static uint32_t gpu_height = 0;
+static uint32_t gpu_scanout_enabled = 0;
+static uint64_t gpu_fence = 1;
 
 static void memzero(void* p, uint32_t n) {
     uint8_t* b = (uint8_t*)p;
@@ -55,7 +106,7 @@ static void memzero(void* p, uint32_t n) {
 }
 
 static int gpu_cmd(const void* cmd, uint32_t cmd_len, void* resp, uint32_t resp_len) {
-    if (gpu_dev < 0 || !gpu_dma || cmd_len > 2048 || resp_len > 2048) return -1;
+    if (gpu_dev < 0 || !gpu_dma || gpu_q0.queue_size < 2 || cmd_len > 2048 || resp_len > 2048) return -1;
 
     uint8_t* cb = gpu_dma;
     uint8_t* rb = gpu_dma + 2048;
@@ -163,7 +214,9 @@ static void probe_virtio(void) {
                 if (blk_dma) blk_dma_phys = sys_virt_to_phys(blk_dma);
             }
         } else if (info.device_type == VIRTIO_DEV_GPU && gpu_dev < 0) {
-            if (sys_vio_open(info.dev_id, 0, 0) == 0 &&
+            /* Запрашиваем VIRTIO_GPU_F_VIRGL (бит 0) для активации 3D-стека при поддержке хостом */
+            uint32_t gpu_req_feat = (info.features_low & 1U);
+            if (sys_vio_open(info.dev_id, gpu_req_feat, 0) == 0 &&
                 sys_vio_setup_queue(info.dev_id, 0, &gpu_q0) == 0 &&
                 sys_vio_setup_queue(info.dev_id, 1, &gpu_q1) == 0 &&
                 sys_vio_ready(info.dev_id, 1) == 0) {
@@ -172,10 +225,23 @@ static void probe_virtio(void) {
                 if (gpu_dma) gpu_dma_phys = sys_virt_to_phys(gpu_dma);
 
                 VirtioGpuHdr req;
-                uint8_t resp[128];
+                VirtioGpuRespDisplayInfo resp;
                 memzero(&req, sizeof(req));
+                memzero(&resp, sizeof(resp));
                 req.type = VIRTIO_GPU_GET_INFO;
-                gpu_cmd(&req, sizeof(req), resp, sizeof(resp));
+                if (gpu_cmd(&req, sizeof(req), &resp, sizeof(resp)) == 0 &&
+                    resp.hdr.type == VIRTIO_GPU_RESP_OK_INFO) {
+                    for (uint32_t m = 0; m < VIRTIO_GPU_MAX_SCANOUTS; m++) {
+                        if (resp.pmodes[m].enabled &&
+                            resp.pmodes[m].r.width > 0 &&
+                            resp.pmodes[m].r.height > 0) {
+                            gpu_width = resp.pmodes[m].r.width;
+                            gpu_height = resp.pmodes[m].r.height;
+                            gpu_scanout_enabled = 1;
+                            break;
+                        }
+                    }
+                }
             }
         }
     }
@@ -238,6 +304,54 @@ int main(int argc, char** argv) {
                 for (uint32_t i = 0; i < sizeof(info); i++) slot[i] = p[i];
                 out_len = sizeof(info);
                 ret = 0;
+            }
+        } else if (gpu_dev >= 0) {
+            if (req.op == GPU_OP_INFO && req.out_cap >= sizeof(DrvGpuInfo) && sizeof(DrvGpuInfo) <= SVC_SLOT_STRIDE) {
+                DrvGpuInfo gi;
+                memzero(&gi, sizeof(gi));
+                gi.width = gpu_width;
+                gi.height = gpu_height;
+                gi.scanout_enabled = gpu_scanout_enabled;
+                gi.ready = 1;
+                uint8_t* p = (uint8_t*)&gi;
+                for (uint32_t i = 0; i < sizeof(gi); i++) slot[i] = p[i];
+                out_len = sizeof(gi);
+                ret = 0;
+            } else if (req.op == GPU_OP_FLUSH && gpu_width > 0 && gpu_height > 0) {
+                uint32_t x = (uint32_t)(req.arg0 >> 32);
+                uint32_t y = (uint32_t)(req.arg0 & 0xFFFFFFFFULL);
+                uint32_t w = (uint32_t)(req.arg1 >> 32);
+                uint32_t h = (uint32_t)(req.arg1 & 0xFFFFFFFFULL);
+                if (w == 0 || h == 0) {
+                    x = 0; y = 0; w = gpu_width; h = gpu_height;
+                }
+                if (x < gpu_width && y < gpu_height) {
+                    if (x + w > gpu_width) w = gpu_width - x;
+                    if (y + h > gpu_height) h = gpu_height - y;
+                    VirtioGpuTransfer2d tr;
+                    VirtioGpuFlush fl;
+                    VirtioGpuHdr rsp;
+                    memzero(&tr, sizeof(tr));
+                    memzero(&rsp, sizeof(rsp));
+                    tr.hdr.type = VIRTIO_GPU_CMD_TRANSFER;
+                    tr.hdr.flags = VIRTIO_GPU_FLAG_FENCE;
+                    tr.hdr.fence_id = gpu_fence++;
+                    tr.r.x = x; tr.r.y = y; tr.r.width = w; tr.r.height = h;
+                    tr.offset = ((uint64_t)y * (uint64_t)gpu_width + (uint64_t)x) * 4ULL;
+                    tr.resource_id = 1;
+                    if (gpu_cmd(&tr, sizeof(tr), &rsp, sizeof(rsp)) == 0 &&
+                        rsp.type == VIRTIO_GPU_RESP_OK_NONE) {
+                        memzero(&fl, sizeof(fl));
+                        memzero(&rsp, sizeof(rsp));
+                        fl.hdr.type = VIRTIO_GPU_CMD_FLUSH;
+                        fl.r.x = x; fl.r.y = y; fl.r.width = w; fl.r.height = h;
+                        fl.resource_id = 1;
+                        if (gpu_cmd(&fl, sizeof(fl), &rsp, sizeof(rsp)) == 0 &&
+                            rsp.type == VIRTIO_GPU_RESP_OK_NONE) {
+                            ret = 0;
+                        }
+                    }
+                }
             }
         }
 

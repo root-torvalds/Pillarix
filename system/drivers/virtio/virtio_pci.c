@@ -3,6 +3,8 @@
 virtio_pci_device_t my_gpu;
 static virtio_pci_device_t virtio_devs[MAX_VIRTIO_DEVS];
 static int virtio_dev_count = 0;
+static int virtio_gpu_dev_index = -1;
+static volatile int virtio_gpu_scanout_ready = 0;
 static spinlock_t virtio_q_lock = SPINLOCK_INIT;
 
 #define MAX_DMA_REGIONS 128
@@ -18,6 +20,24 @@ static spinlock_t dma_lock = SPINLOCK_INIT;
 
 extern void* memset(void* ptr, int value, unsigned long num);
 extern void* malloc(unsigned long size);
+extern EFI_GRAPHICS_OUTPUT_BLT_PIXEL* virtual_framebuffer;
+extern uint32_t g_screen_w;
+extern uint32_t g_screen_h;
+
+
+static void vio_ser_ch(char c) {
+    __asm__ volatile("outb %0, %1" : : "a"((uint8_t)c), "Nd"((uint16_t)0x3F8));
+}
+void vio_ser_puts(const char *str) {
+    while (str && *str) vio_ser_ch(*str++);
+}
+void vio_ser_hex(uint64_t val) {
+    static const char h[] = "0123456789ABCDEF";
+    vio_ser_puts("0x");
+    for (int i = 60; i >= 0; i -= 4) {
+        vio_ser_ch(h[(val >> i) & 0xFU]);
+    }
+}
 
 static inline void outdword(uint16_t port, uint32_t value) {
     __asm__ volatile("outl %0, %1" : : "a"(value), "Nd"(port));
@@ -56,6 +76,41 @@ uint8_t pci_read_config_byte(uint8_t bus, uint8_t slot, uint8_t func, uint8_t of
 uint64_t kernel_virtual_to_physical(void *virtual_addr) {
     if (!virtual_addr) return 0;
     return vm_virt_to_phys((uint64_t)(uintptr_t)virtual_addr);
+}
+
+virtio_pci_device_t *virtio_gpu_get_device(void) {
+    if (virtio_gpu_dev_index >= 0 && virtio_gpu_dev_index < virtio_dev_count) {
+        virtio_pci_device_t *vdev = &virtio_devs[virtio_gpu_dev_index];
+        if (vdev->present && vdev->common_cfg) {
+            return vdev;
+        }
+    }
+    if (my_gpu.common_cfg) {
+        return &my_gpu;
+    }
+    return 0;
+}
+
+int virtio_gpu_is_ready(void) {
+    virtio_pci_device_t *vdev = virtio_gpu_get_device();
+    if (!vdev || !vdev->common_cfg) return 0;
+    if ((vdev->common_cfg->device_status & VIRTIO_STATUS_DRIVER_OK) == 0) return 0;
+    if (!vdev->queues[0].desc || !vdev->queues[0].avail || !vdev->queues[0].used) return 0;
+    return 1;
+}
+
+int virtio_gpu_hw_scanout_active(void) {
+    return virtio_gpu_scanout_ready && virtio_gpu_is_ready();
+}
+
+void virtio_gpu_set_scanout_active(int active) {
+    virtio_gpu_scanout_ready = active ? 1 : 0;
+}
+
+static void sync_gpu_mirror(const virtio_pci_device_t *vdev) {
+    if (vdev && vdev != &my_gpu && vdev->device_type == VIRTIO_DEV_TYPE_GPU) {
+        my_gpu = *vdev;
+    }
 }
 
 static void* alloc_dma_4k(uint32_t size, void** out_raw) {
@@ -193,6 +248,8 @@ static int virtio_pci_parse_caps(virtio_pci_device_t *vdev, uint8_t bus, uint8_t
 
 void virtio_core_init(void) {
     virtio_dev_count = 0;
+    virtio_gpu_dev_index = -1;
+    virtio_gpu_scanout_ready = 0;
     for (int i = 0; i < MAX_VIRTIO_DEVS; i++) {
         memset(&virtio_devs[i], 0, sizeof(virtio_pci_device_t));
         virtio_devs[i].owner_tgid = -1;
@@ -220,7 +277,8 @@ void virtio_core_init(void) {
                     vdev->device_id = device;
                     vdev->device_type = virtio_map_device_type(device);
                     vdev->owner_tgid = -1;
-                    if (vdev->device_type == VIRTIO_DEV_TYPE_GPU && !my_gpu.common_cfg) {
+                    if (vdev->device_type == VIRTIO_DEV_TYPE_GPU && virtio_gpu_dev_index < 0) {
+                        virtio_gpu_dev_index = virtio_dev_count;
                         my_gpu = *vdev;
                     }
                     virtio_dev_count++;
@@ -228,6 +286,11 @@ void virtio_core_init(void) {
             }
         }
     }
+    vio_ser_puts("[vio] core_init devs=");
+    vio_ser_hex((uint64_t)virtio_dev_count);
+    vio_ser_puts(" gpu_idx=");
+    vio_ser_hex((uint64_t)virtio_gpu_dev_index);
+    vio_ser_puts("\n");
 }
 
 int virtio_hybrid_enum(uint32_t index, VirtioDevInfo *out_info) {
@@ -257,6 +320,10 @@ int virtio_hybrid_open(uint32_t dev_id, uint32_t feat_low, uint32_t feat_high, i
     if (!vdev->present) return -1;
     if (vdev->owner_tgid >= 0 && vdev->owner_tgid != tgid) return -13; /* EACCES: доступ запрещен */
 
+    if (vdev->device_type == VIRTIO_DEV_TYPE_GPU) {
+        virtio_gpu_scanout_ready = 0;
+    }
+
     volatile struct virtio_pci_common_cfg *cfg = vdev->common_cfg;
     cfg->device_status = VIRTIO_STATUS_RESET;
     while (cfg->device_status != VIRTIO_STATUS_RESET) {
@@ -271,8 +338,17 @@ int virtio_hybrid_open(uint32_t dev_id, uint32_t feat_low, uint32_t feat_high, i
     cfg->device_feature_select = 1;
     uint32_t host_high = cfg->device_feature;
 
+    uint32_t drv_low = host_low & feat_low;
+    if (vdev->device_type == VIRTIO_DEV_TYPE_GPU) {
+        /* Всегда пытаемся согласовать VIRTIO_GPU_F_VIRGL, если хост его поддерживает */
+        drv_low |= (host_low & (1U << VIRTIO_GPU_F_VIRGL));
+        vdev->virgl_enabled = (drv_low & (1U << VIRTIO_GPU_F_VIRGL)) ? 1 : 0;
+    } else {
+        vdev->virgl_enabled = 0;
+    }
+
     cfg->driver_feature_select = 0;
-    cfg->driver_feature = host_low & feat_low;
+    cfg->driver_feature = drv_low;
     cfg->driver_feature_select = 1;
     cfg->driver_feature = (host_high & feat_high) | (host_high & 1U); /* Оставляем бит VIRTIO_F_VERSION_1 */
 
@@ -282,7 +358,20 @@ int virtio_hybrid_open(uint32_t dev_id, uint32_t feat_low, uint32_t feat_high, i
         return -4;
     }
 
+    if (vdev->device_type == VIRTIO_DEV_TYPE_GPU) {
+        vio_ser_puts("[vio] open gpu host_lo=");
+        vio_ser_hex(host_low);
+        vio_ser_puts(" drv_lo=");
+        vio_ser_hex(drv_low);
+        vio_ser_puts(" virgl=");
+        vio_ser_hex(vdev->virgl_enabled);
+        vio_ser_puts("\n");
+    }
     vdev->owner_tgid = tgid;
+    if (vdev->device_type == VIRTIO_DEV_TYPE_GPU) {
+        virtio_gpu_dev_index = (int)dev_id;
+        sync_gpu_mirror(vdev);
+    }
     return 0;
 }
 
@@ -324,16 +413,24 @@ int virtio_hybrid_setup_queue(uint32_t dev_id, uint16_t queue_idx, VirtioQueueUs
     q->avail_raw = avail_raw;
     q->used_raw = used_raw;
 
+    uint64_t desc_pa  = kernel_virtual_to_physical(desc_mem);
+    uint64_t avail_pa = kernel_virtual_to_physical(avail_mem);
+    uint64_t used_pa  = kernel_virtual_to_physical(used_mem);
+
     cfg->queue_size = q_size;
-    cfg->queue_desc = (uint64_t)desc_mem;
-    cfg->queue_driver = (uint64_t)avail_mem;
-    cfg->queue_device = (uint64_t)used_mem;
+    cfg->queue_desc = desc_pa ? desc_pa : (uint64_t)(uintptr_t)desc_mem;
+    cfg->queue_driver = avail_pa ? avail_pa : (uint64_t)(uintptr_t)avail_mem;
+    cfg->queue_device = used_pa ? used_pa : (uint64_t)(uintptr_t)used_mem;
     cfg->queue_enable = 1;
 
-    out_q->desc_va = (uint64_t)desc_mem;
-    out_q->avail_va = (uint64_t)avail_mem;
-    out_q->used_va = (uint64_t)used_mem;
+    out_q->desc_va = (uint64_t)(uintptr_t)desc_mem;
+    out_q->avail_va = (uint64_t)(uintptr_t)avail_mem;
+    out_q->used_va = (uint64_t)(uintptr_t)used_mem;
     out_q->queue_size = q_size;
+
+    if (vdev->device_type == VIRTIO_DEV_TYPE_GPU) {
+        sync_gpu_mirror(vdev);
+    }
     return 0;
 }
 
@@ -344,13 +441,48 @@ int virtio_hybrid_ready(uint32_t dev_id, uint32_t ok, int tgid) {
     if (ok) {
         vdev->common_cfg->device_status |= VIRTIO_STATUS_DRIVER_OK;
         if (vdev->device_type == VIRTIO_DEV_TYPE_GPU) {
-            extern int display_manager_init_hardware_cursor(void *cursor_rgba_buffer);
-            my_gpu = *vdev;
-            display_manager_init_hardware_cursor(0);
-            vdev->queues[0].last_seen_used = my_gpu.queues[0].last_seen_used;
-            vdev->queues[1].last_seen_used = my_gpu.queues[1].last_seen_used;
+            virtio_gpu_dev_index = (int)dev_id;
+            sync_gpu_mirror(vdev);
+
+            /* Привязываем основной фреймбуфер к VirtIO GPU 2D scanout 0 (zero-copy DMA) */
+            vio_ser_puts("[vio] ready gpu w=");
+            vio_ser_hex(g_screen_w);
+            vio_ser_puts(" h=");
+            vio_ser_hex(g_screen_h);
+            vio_ser_puts(" fb=");
+            vio_ser_hex((uint64_t)(uintptr_t)virtual_framebuffer);
+            vio_ser_puts("\n");
+
+            if (virtual_framebuffer && g_screen_w > 0 && g_screen_h > 0) {
+                int sc = display_manager_init_scanout((void *)virtual_framebuffer, g_screen_w, g_screen_h);
+                vio_ser_puts("[vio] init_scanout rc=");
+                vio_ser_hex((uint64_t)(int64_t)sc);
+                vio_ser_puts("\n");
+                if (sc == 0) {
+                    virtio_gpu_scanout_ready = 1;
+                }
+            }
+
+            /* Инициализируем аппаратный курсор в очереди cursorq (queue 1) */
+            int cur_rc = display_manager_init_hardware_cursor(0);
+            vio_ser_puts("[vio] init_cursor rc=");
+            vio_ser_hex((uint64_t)(int64_t)cur_rc);
+            vio_ser_puts("\n");
+
+            /* Если хост поддерживает VIRTIO_GPU_F_VIRGL — поднимаем 3D-стек VirGL */
+            if (vdev->virgl_enabled && g_screen_w > 0 && g_screen_h > 0) {
+                extern int virgl_init(uint32_t width, uint32_t height);
+                int vrc = virgl_init(g_screen_w, g_screen_h);
+                vio_ser_puts("[vio] virgl_init rc=");
+                vio_ser_hex((uint64_t)(int64_t)vrc);
+                vio_ser_puts("\n");
+            }
+            sync_gpu_mirror(vdev);
         }
     } else {
+        if (vdev->device_type == VIRTIO_DEV_TYPE_GPU) {
+            virtio_gpu_scanout_ready = 0;
+        }
         vdev->common_cfg->device_status = VIRTIO_STATUS_RESET;
     }
     return 0;
@@ -384,6 +516,7 @@ int virtio_hybrid_kick(uint32_t dev_id, uint16_t queue_idx, uint32_t flags, int 
     }
 
     uint64_t irq_flags = spin_lock_irqsave(&virtio_q_lock);
+    uint16_t prev_used = q->used->idx;
     vdev->common_cfg->queue_select = queue_idx;
     uint16_t notify_off = vdev->common_cfg->queue_notify_off;
     uint64_t notify_addr = vdev->notify_base_addr + ((uint64_t)notify_off * vdev->notify_multiplier);
@@ -393,7 +526,7 @@ int virtio_hybrid_kick(uint32_t dev_id, uint16_t queue_idx, uint32_t flags, int 
 
     if (flags & 1U) {
         uint32_t spin = 0;
-        while (q->used->idx == q->last_seen_used) {
+        while (q->used->idx == prev_used) {
             __asm__ volatile("pause");
             if (++spin > 50000000U) {
                 spin_unlock_irqrestore(&virtio_q_lock, irq_flags);
@@ -401,6 +534,9 @@ int virtio_hybrid_kick(uint32_t dev_id, uint16_t queue_idx, uint32_t flags, int 
             }
         }
         q->last_seen_used = q->used->idx;
+        if (vdev->device_type == VIRTIO_DEV_TYPE_GPU) {
+            my_gpu.queues[queue_idx].last_seen_used = q->last_seen_used;
+        }
     }
     spin_unlock_irqrestore(&virtio_q_lock, irq_flags);
     return 0;
@@ -441,6 +577,9 @@ int virtio_gpu_negotiate_features(virtio_pci_device_t *vdev) {
         cfg->device_status |= VIRTIO_STATUS_FAILED;
         return -3;
     }
+    if (vdev->device_type == VIRTIO_DEV_TYPE_GPU) {
+        vdev->virgl_enabled = (host_low & (1U << VIRTIO_GPU_F_VIRGL)) ? 1 : 0;
+    }
     cfg->driver_feature_select = 0;
     cfg->driver_feature = host_low;
     cfg->driver_feature_select = 1;
@@ -469,9 +608,13 @@ int virtio_queue_setup(virtio_pci_device_t *vdev, uint16_t queue_index) {
     q->queue_size = q_size;
     q->last_seen_used = 0;
     q->free_head = 0;
-    cfg->queue_desc   = (uint64_t)desc_mem;
-    cfg->queue_driver = (uint64_t)avail_mem;
-    cfg->queue_device = (uint64_t)used_mem;
+
+    uint64_t desc_pa  = kernel_virtual_to_physical(desc_mem);
+    uint64_t avail_pa = kernel_virtual_to_physical(avail_mem);
+    uint64_t used_pa  = kernel_virtual_to_physical(used_mem);
+    cfg->queue_desc   = desc_pa ? desc_pa : (uint64_t)(uintptr_t)desc_mem;
+    cfg->queue_driver = avail_pa ? avail_pa : (uint64_t)(uintptr_t)avail_mem;
+    cfg->queue_device = used_pa ? used_pa : (uint64_t)(uintptr_t)used_mem;
     cfg->queue_enable = 1;
     return 0;
 }
@@ -480,19 +623,32 @@ int virtio_dev_send_command(virtio_pci_device_t *vdev, uint16_t queue_index,
                             void *cmd_buf, uint32_t cmd_len,
                             void *resp_buf, uint32_t resp_len)
 {
-    if (!vdev || !vdev->common_cfg) return -1;
+    if (!vdev) {
+        vdev = virtio_gpu_get_device();
+    }
+    if (!vdev || !vdev->common_cfg || queue_index >= MAX_VIRTIO_QUEUES) return -1;
+    if (!cmd_buf || cmd_len == 0 || !resp_buf || resp_len == 0) return -22;
+
+    uint64_t cmd_pa  = kernel_virtual_to_physical(cmd_buf);
+    uint64_t resp_pa = kernel_virtual_to_physical(resp_buf);
+    if (!cmd_pa)  cmd_pa  = (uint64_t)(uintptr_t)cmd_buf;
+    if (!resp_pa) resp_pa = (uint64_t)(uintptr_t)resp_buf;
+
     uint64_t flags = spin_lock_irqsave(&virtio_q_lock);
     virtio_queue_t *q = vdev->queues + queue_index;
-    if (!q->desc || !q->avail || !q->used) {
+    if (!q->desc || !q->avail || !q->used || q->queue_size < 2) {
         spin_unlock_irqrestore(&virtio_q_lock, flags);
         return -2;
     }
-    q->desc[0].addr  = (uint64_t)cmd_buf;
+
+    uint16_t prev_used = q->used->idx;
+
+    q->desc[0].addr  = cmd_pa;
     q->desc[0].len   = cmd_len;
     q->desc[0].flags = VIRTQ_DESC_F_NEXT;
     q->desc[0].next  = 1;
 
-    q->desc[1].addr  = (uint64_t)resp_buf;
+    q->desc[1].addr  = resp_pa;
     q->desc[1].len   = resp_len;
     q->desc[1].flags = VIRTQ_DESC_F_WRITE;
     q->desc[1].next  = 0;
@@ -506,28 +662,42 @@ int virtio_dev_send_command(virtio_pci_device_t *vdev, uint16_t queue_index,
 
     vdev->common_cfg->queue_select = queue_index;
     uint16_t notify_off = vdev->common_cfg->queue_notify_off;
-    volatile uint16_t *doorbell = (volatile uint16_t *)(vdev->notify_base_addr + (notify_off * vdev->notify_multiplier));
+    volatile uint16_t *doorbell = (volatile uint16_t *)(vdev->notify_base_addr + ((uint64_t)notify_off * vdev->notify_multiplier));
     *doorbell = queue_index;
 
-    while (q->used->idx == q->last_seen_used) {
+    uint32_t spin = 0;
+    while (q->used->idx == prev_used) {
         __asm__ volatile("pause");
+        if (++spin > 50000000U) {
+            spin_unlock_irqrestore(&virtio_q_lock, flags);
+            return -110;
+        }
     }
-    q->last_seen_used++;
+    q->last_seen_used = q->used->idx;
+    if (vdev->device_type == VIRTIO_DEV_TYPE_GPU && vdev != &my_gpu) {
+        my_gpu.queues[queue_index].last_seen_used = q->last_seen_used;
+    }
     spin_unlock_irqrestore(&virtio_q_lock, flags);
     return 0;
 }
 
+static spinlock_t virtio_cursor_q_lock = {0};
+
 int virtio_dev_send_cursor_command(void *cmd_buf, uint32_t cmd_len, void *resp_buf, uint32_t resp_len) {
     (void)resp_buf;
     (void)resp_len;
-    if (!my_gpu.common_cfg) return -1001;
-    virtio_queue_t *q = my_gpu.queues + 1;
+    virtio_pci_device_t *vdev = virtio_gpu_get_device();
+    if (!vdev || !vdev->common_cfg || !cmd_buf || cmd_len == 0) return -1001;
+    virtio_queue_t *q = vdev->queues + 1;
     if (!q->desc || !q->avail || !q->used || q->queue_size == 0) {
         return -1001;
     }
 
-    uint64_t flags = spin_lock_irqsave(&virtio_q_lock);
-    q->desc[0].addr  = (uint64_t)cmd_buf;
+    uint64_t cmd_pa = kernel_virtual_to_physical(cmd_buf);
+    if (!cmd_pa) cmd_pa = (uint64_t)(uintptr_t)cmd_buf;
+
+    uint64_t flags = spin_lock_irqsave(&virtio_cursor_q_lock);
+    q->desc[0].addr  = cmd_pa;
     q->desc[0].len   = cmd_len;
     q->desc[0].flags = 0;
     q->desc[0].next  = 0;
@@ -538,12 +708,17 @@ int virtio_dev_send_cursor_command(void *cmd_buf, uint32_t cmd_len, void *resp_b
     q->avail->idx = avail_idx + 1;
     __asm__ volatile("mfence" : : : "memory");
 
-    my_gpu.common_cfg->queue_select = 1;
+    vdev->common_cfg->queue_select = 1;
     __asm__ volatile("mfence" : : : "memory");
-    uint16_t notify_off = my_gpu.common_cfg->queue_notify_off;
-    volatile uint16_t *doorbell = (volatile uint16_t *)(my_gpu.notify_base_addr + ((uint64_t)notify_off * my_gpu.notify_multiplier));
+    uint16_t notify_off = vdev->common_cfg->queue_notify_off;
+    volatile uint16_t *doorbell = (volatile uint16_t *)(vdev->notify_base_addr + ((uint64_t)notify_off * vdev->notify_multiplier));
     *doorbell = 1;
     __asm__ volatile("mfence" : : : "memory");
-    spin_unlock_irqrestore(&virtio_q_lock, flags);
+
+    q->last_seen_used = q->used->idx;
+    if (vdev != &my_gpu) {
+        my_gpu.queues[1].last_seen_used = q->last_seen_used;
+    }
+    spin_unlock_irqrestore(&virtio_cursor_q_lock, flags);
     return 0;
 }

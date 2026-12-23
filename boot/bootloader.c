@@ -7,6 +7,7 @@
 
 #define EFI_PIXEL_RGBX_8BIT    0
 #define EFI_PIXEL_BGRX_8BIT    1
+#define EFI_PIXEL_BLT_ONLY     2
 
 #define TARGET_RES_X           1920U
 #define TARGET_RES_Y           1080U
@@ -24,6 +25,13 @@ static const EFI_GUID gop_guid = {
     0x9042a9de, 0x23dc, 0x4a38,
     { 0x96, 0xfb, 0x7a, 0xde, 0xd0, 0x80, 0x51, 0x6a }
 };
+
+
+static void boot_ser_puts(const char *str) {
+    while (str && *str) {
+        __asm__ volatile("outb %0, %1" : : "a"((uint8_t)*str++), "Nd"((uint16_t)0x3F8));
+    }
+}
 
 static inline void halt_forever(void) {
     for (;;) {
@@ -45,11 +53,14 @@ static EFI_GRAPHICS_OUTPUT_PROTOCOL *init_gop(EFI_SYSTEM_TABLE *sys_table) {
 
     if (bs->LocateProtocol((EFI_GUID *)&gop_guid, 0, (void **)&gop) != 0 ||
         !gop || !gop->Mode) {
+        boot_ser_puts("[efi] gop: LocateProtocol failed (headless/virtio-gpu-gl fallback)\n");
         return 0;
     }
 
     UINT32 best_mode = 0xFFFFFFFFU;
     UINT32 fallback_mode = 0xFFFFFFFFU;
+    UINT32 blt_best_mode = 0xFFFFFFFFU;
+    UINT32 blt_fallback_mode = 0xFFFFFFFFU;
 
     for (UINT32 i = 0; i < gop->Mode->MaxMode; i++) {
         UINTN info_size = 0;
@@ -57,26 +68,39 @@ static EFI_GRAPHICS_OUTPUT_PROTOCOL *init_gop(EFI_SYSTEM_TABLE *sys_table) {
         if (gop->QueryMode(gop, i, &info_size, &mode_info) != 0 || !mode_info) {
             continue;
         }
-        if (!is_supported_pixel_format(mode_info->PixelFormat)) {
-            continue;
-        }
-        if (fallback_mode == 0xFFFFFFFFU) {
-            fallback_mode = i;
-        }
-        if (mode_info->HorizontalResolution == TARGET_RES_X &&
-            mode_info->VerticalResolution == TARGET_RES_Y) {
-            best_mode = i;
-            break;
+        if (is_supported_pixel_format(mode_info->PixelFormat)) {
+            if (fallback_mode == 0xFFFFFFFFU) {
+                fallback_mode = i;
+            }
+            if (mode_info->HorizontalResolution == TARGET_RES_X &&
+                mode_info->VerticalResolution == TARGET_RES_Y) {
+                best_mode = i;
+                break;
+            }
+        } else if (mode_info->PixelFormat == EFI_PIXEL_BLT_ONLY) {
+            if (blt_fallback_mode == 0xFFFFFFFFU) {
+                blt_fallback_mode = i;
+            }
+            if (mode_info->HorizontalResolution == TARGET_RES_X &&
+                mode_info->VerticalResolution == TARGET_RES_Y) {
+                blt_best_mode = i;
+            }
         }
     }
 
-    UINT32 chosen = (best_mode != 0xFFFFFFFFU) ? best_mode : fallback_mode;
+    UINT32 chosen = (best_mode != 0xFFFFFFFFU) ? best_mode :
+                    (fallback_mode != 0xFFFFFFFFU) ? fallback_mode :
+                    (blt_best_mode != 0xFFFFFFFFU) ? blt_best_mode : blt_fallback_mode;
     if (chosen == 0xFFFFFFFFU) {
+        boot_ser_puts("[efi] gop: no matching mode\n");
         return 0;
     }
-    if (gop->SetMode(gop, chosen) != 0 || gop->Mode->FrameBufferBase == 0) {
+    if (gop->SetMode(gop, chosen) != 0) {
+        boot_ser_puts("[efi] gop: SetMode failed\n");
         return 0;
     }
+    /* Для virtio-gpu-gl-pci (VirGL) OVMF может вернуть FrameBufferBase == 0 (BLT-only);
+       это не фатальная ошибка, т.к. ядро выводит кадры напрямую через VirtIO GPU scanout. */
     return gop;
 }
 
@@ -85,15 +109,25 @@ EFIAPI long long efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *sys_table) 
         halt_forever();
     }
 
+    boot_ser_puts("[efi] start\n");
     EFI_BOOT_SERVICES *bs = sys_table->BootServices;
     EFI_GRAPHICS_OUTPUT_PROTOCOL *gop = init_gop(sys_table);
-    if (!gop) {
-        halt_forever();
-    }
+    UINT32 res_x = TARGET_RES_X;
+    UINT32 res_y = TARGET_RES_Y;
+    UINT32 stride = TARGET_RES_X;
+    void *fb_base = 0;
+    UINTN fb_size = 0;
 
-    UINT32 res_x = gop->Mode->Info ? gop->Mode->Info->HorizontalResolution : TARGET_RES_X;
-    UINT32 res_y = gop->Mode->Info ? gop->Mode->Info->VerticalResolution : TARGET_RES_Y;
-    UINT32 stride = gop->Mode->Info ? gop->Mode->Info->PixelsPerScanLine : res_x;
+    if (gop && gop->Mode) {
+        boot_ser_puts("[efi] init_gop OK\n");
+        res_x = gop->Mode->Info ? gop->Mode->Info->HorizontalResolution : TARGET_RES_X;
+        res_y = gop->Mode->Info ? gop->Mode->Info->VerticalResolution : TARGET_RES_Y;
+        stride = gop->Mode->Info ? gop->Mode->Info->PixelsPerScanLine : res_x;
+        fb_base = (void *)gop->Mode->FrameBufferBase;
+        fb_size = gop->Mode->FrameBufferSize;
+    } else {
+        boot_ser_puts("[efi] no GOP -> booting in VirtIO GPU 1920x1080 mode\n");
+    }
 
     UINTN vbuf_bytes = (UINTN)res_x * (UINTN)res_y * 4ULL;
     UINTN vbuf_pages = (vbuf_bytes + EFI_PAGE_SIZE - 1ULL) / EFI_PAGE_SIZE;
@@ -101,8 +135,10 @@ EFIAPI long long efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *sys_table) 
 
     if (bs->AllocatePages(EFI_ALLOCATE_ANY_PAGES, EFI_BOOT_SERVICES_DATA,
                           vbuf_pages, &vbuf_addr) != 0 || vbuf_addr == 0) {
+        boot_ser_puts("[efi] FAIL alloc vbuf\n");
         halt_forever();
     }
+    boot_ser_puts("[efi] vbuf OK\n");
 
     /* Ищем сверху вниз наибольший непрерывный блок памяти, который может выдать UEFI. */
     unsigned long long heap_addr = 0;
@@ -116,8 +152,8 @@ EFIAPI long long efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *sys_table) 
     }
 
     BootInfo info = {
-        .FrameBufferBase = (void *)gop->Mode->FrameBufferBase,
-        .FrameBufferSize = gop->Mode->FrameBufferSize,
+        .FrameBufferBase = fb_base,
+        .FrameBufferSize = fb_size,
         .HorizontalResolution = res_x,
         .VerticalResolution = res_y,
         .PixelsPerScanLine = stride,
@@ -149,14 +185,17 @@ EFIAPI long long efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *sys_table) 
         map_size = map_pages * EFI_PAGE_SIZE;
         if (bs->GetMemoryMap(&map_size, (void *)map_buffer, &map_key, &desc_size, &desc_ver) != 0 ||
             bs->ExitBootServices(image_handle, map_key) != 0) {
+            boot_ser_puts("[efi] FAIL ExitBootServices\n");
             halt_forever();
         }
     }
+    boot_ser_puts("[efi] ExitBootServices OK\n");
 
     if (heap_addr != 0) {
         init_heap((void *)heap_addr, heap_pages * (unsigned long)EFI_PAGE_SIZE);
     }
 
+    boot_ser_puts("[efi] enter kernel_main\n");
     kernel_entry_t start_kernel = (kernel_entry_t)kernel_main;
     start_kernel(&info);
 

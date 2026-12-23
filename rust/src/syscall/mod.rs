@@ -86,6 +86,10 @@ pub mod num {
     pub const SYS_SVC_REPLY: u64 = 60;
     pub const SYS_SVC_EXISTS: u64 = 61;
     pub const SYS_SPAWN_ASYNC_AS: u64 = 62;
+    pub const SYS_VIRGL_STATUS: u64 = 63;
+    pub const SYS_VIRGL_UPLOAD: u64 = 64;
+    pub const SYS_VIRGL_BLIT: u64 = 65;
+    pub const SYS_VIRGL_FLUSH: u64 = 66;
 }
 
 #[unsafe(no_mangle)]
@@ -170,6 +174,10 @@ pub extern "C" fn syscall_dispatch(num_id: u64, a1: u64, a2: u64, a3: u64) -> i6
         num::SYS_SVC_REPLY => svc::svc_reply(a1 as usize, a2 as usize, a3),
         num::SYS_SVC_EXISTS => svc::svc_exists(a1),
         num::SYS_SPAWN_ASYNC_AS => proc::spawn_as(a1, a2, a3),
+        num::SYS_VIRGL_STATUS => gfx::virgl_status(),
+        num::SYS_VIRGL_UPLOAD => gfx::virgl_upload(a1),
+        num::SYS_VIRGL_BLIT => gfx::virgl_blit(a1),
+        num::SYS_VIRGL_FLUSH => gfx::virgl_flush(a1, a2),
         _ => -1,
     }
 }

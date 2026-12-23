@@ -98,11 +98,13 @@ static inline int poll_mouse_event(PxMouseEv* ev) { return (int)syscall3(7, (uin
 static inline uint32_t wait_click(PxMouse* m) { return (uint32_t)syscall3(7, (uint64_t)m, 1, 0); }
 static inline uint32_t wait_mouse(PxMouse* m) { return (uint32_t)syscall3(7, (uint64_t)m, 2, 0); }
 
+#ifndef PX_NO_LIBC_CONFLICTS
 static inline void printf(const char* s) {
     uint64_t n = 0;
     while (s[n]) n++;
     sys_write(s, n);
 }
+#endif
 
 static inline void sys_yield(void) { syscall3(17, 0, 0, 0); }
 typedef struct {

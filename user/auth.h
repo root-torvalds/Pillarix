@@ -504,7 +504,10 @@ static inline void auth_db_load(AuthDB* db) {
     char buf[4096];
     int n = fs_read(AUTH_DB_PATH, buf, sizeof(buf) - 1);
     if (n < 0) {
-        /* Fail-closed: не сбрасываем базу к дефолтным паролям при ошибке чтения */
+        /* -1 (EXT4_E_NOENT): файл /etc/users.db ещё не создан — инициализируем дефолтных пользователей */
+        if (n == -1) {
+            auth_db_init_defaults(db);
+        }
         return;
     }
     if (n == 0) {

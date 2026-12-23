@@ -1,7 +1,8 @@
 use crate::ffi::{
     drawArc, drawChord, drawEllipse, drawLine, drawPie, drawRect, drawRoundedRect, fillEllipse,
     fillRoundedRect, g_screen_h, g_screen_w, measure_text, printf, swapBuffers, swapBuffersRect,
-    virtual_framebuffer, vm_map_user,
+    user_ptr_ok, virgl_is_pipeline_ready, virgl_present, virgl_surface_blit,
+    virgl_surface_destroy, virgl_surface_upload, virtual_framebuffer, vm_map_user,
 };
 
 use super::uaccess::{copy_from_user, copy_user_cstr_truncate, write_to_user};
@@ -69,6 +70,34 @@ struct PxScreenInfo {
     height: u32,
     pitch: u32,
     bpp: u32,
+}
+
+#[repr(C, packed)]
+#[derive(Copy, Clone)]
+struct PxVirglUploadArgs {
+    surface_id: u32,
+    tex_w: u32,
+    tex_h: u32,
+    dx: u32,
+    dy: u32,
+    dw: u32,
+    dh: u32,
+    stride_px: u32,
+    pixels: u64,
+}
+
+#[repr(C, packed)]
+#[derive(Copy, Clone)]
+struct PxVirglBlitArgs {
+    surface_id: u32,
+    sx: i32,
+    sy: i32,
+    sw: i32,
+    sh: i32,
+    dx: i32,
+    dy: i32,
+    dw: i32,
+    dh: i32,
 }
 
 pub(crate) fn draw_rect(arg: u64) -> i64 {
@@ -198,4 +227,69 @@ pub(crate) fn flush_fb_rect(packed_xy: u64, packed_wh: u64) -> i64 {
     let h = (packed_wh & 0xFFFF_FFFF) as u32;
     unsafe { swapBuffersRect(x, y, w, h) };
     0
+}
+
+pub(crate) fn virgl_status() -> i64 {
+    unsafe { virgl_is_pipeline_ready() as i64 }
+}
+
+pub(crate) fn virgl_upload(arg: u64) -> i64 {
+    let Some(p) = copy_from_user::<PxVirglUploadArgs>(arg) else { return -1 };
+    if p.tex_w == 0 || p.tex_h == 0 || p.pixels == 0 {
+        return unsafe { virgl_surface_destroy(p.surface_id) as i64 };
+    }
+    if p.dw == 0 || p.dh == 0 || p.stride_px == 0 || p.dx >= p.tex_w || p.dy >= p.tex_h {
+        return -1;
+    }
+    let eff_dh = p.dh.min(p.tex_h - p.dy);
+    let last_row = (p.dy as u64).saturating_add(eff_dh as u64);
+    let byte_len = last_row
+        .saturating_mul(p.stride_px as u64)
+        .saturating_mul(4);
+    if byte_len == 0 || unsafe { user_ptr_ok(p.pixels, byte_len) } == 0 {
+        return -14;
+    }
+    unsafe {
+        virgl_surface_upload(
+            p.surface_id,
+            p.tex_w,
+            p.tex_h,
+            p.dx,
+            p.dy,
+            p.dw,
+            p.dh,
+            p.pixels as *const u32,
+            p.stride_px,
+        ) as i64
+    }
+}
+
+pub(crate) fn virgl_blit(arg: u64) -> i64 {
+    let Some(p) = copy_from_user::<PxVirglBlitArgs>(arg) else { return -1 };
+    unsafe {
+        virgl_surface_blit(
+            p.surface_id,
+            p.sx,
+            p.sy,
+            p.sw,
+            p.sh,
+            p.dx,
+            p.dy,
+            p.dw,
+            p.dh,
+        ) as i64
+    }
+}
+
+pub(crate) fn virgl_flush(packed_xy: u64, packed_wh: u64) -> i64 {
+    let x = (packed_xy >> 32) as u32;
+    let y = (packed_xy & 0xFFFF_FFFF) as u32;
+    let w = (packed_wh >> 32) as u32;
+    let h = (packed_wh & 0xFFFF_FFFF) as u32;
+    unsafe {
+        if virgl_is_pipeline_ready() == 0 {
+            return -1;
+        }
+        virgl_present(x, y, w, h) as i64
+    }
 }

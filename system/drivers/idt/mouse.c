@@ -221,6 +221,14 @@ void mouse_handler_c() {
         has_mouse_event = 1;
         mouse_last_x = mouse_x;
         mouse_last_y = mouse_y;
+        uint32_t cur_x = (uint32_t)mouse_x;
+        uint32_t cur_y = (uint32_t)mouse_y;
+        spin_unlock_irqrestore(&mouse_lock, flags);
+        display_manager_move_cursor(cur_x, cur_y);
+        outb(0xA0, 0x20);
+        outb(0x20, 0x20);
+        send_apic_eoi();
+        return;
     }
 
     spin_unlock_irqrestore(&mouse_lock, flags);

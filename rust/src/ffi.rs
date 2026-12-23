@@ -10,7 +10,7 @@ unsafe extern "C" {
     pub fn ahci_read_sector(lba: u64, target_buffer: *mut u8) -> bool;
     pub fn ahci_write_sector(lba: u64, source_buffer: *const u8) -> bool;
 
-    // Дисплей и графика (screen.c / print.c / qt.c)
+    // Дисплей и графика (screen.c / print.c / qt.c / virtio_virgl.c)
     pub fn printf(s: *const u8, x: i32, y: i32, r: u8, g: u8, b: u8, a: u8);
     pub fn measure_text(s: *const u8) -> u64;
     pub fn swapBuffers(arg: i32);
@@ -35,6 +35,34 @@ unsafe extern "C" {
     pub fn drawChord(
         x: i32, y: i32, w: i32, h: i32, start: i32, span: i32, r: u8, g: u8, b: u8, a: u8,
     );
+
+    // VirtIO GPU VirGL 2D/compositor acceleration
+    pub fn virgl_is_pipeline_ready() -> i32;
+    pub fn virgl_surface_upload(
+        surface_id: u32,
+        tex_w: u32,
+        tex_h: u32,
+        dx: u32,
+        dy: u32,
+        dw: u32,
+        dh: u32,
+        pixels: *const u32,
+        stride_px: u32,
+    ) -> i32;
+    pub fn virgl_surface_blit(
+        surface_id: u32,
+        sx: i32,
+        sy: i32,
+        sw: i32,
+        sh: i32,
+        dx: i32,
+        dy: i32,
+        dw: i32,
+        dh: i32,
+    ) -> i32;
+    pub fn virgl_surface_destroy(surface_id: u32) -> i32;
+    pub fn virgl_present(x: u32, y: u32, w: u32, h: u32) -> i32;
+    pub fn virgl_consume_gpu_dirty() -> i32;
 
     // Память, планировщик, процессы, питание
     pub fn malloc(size: usize) -> *mut u8;

@@ -32,6 +32,8 @@ extern volatile uint8_t last_scancode;
 #include "../../drivers/idt/keyboard.h"
 #include "../../drivers/virtio/virtio_pci.h"
 #include "../../drivers/virtio/virtio_gpu.h"
+#include "../../drivers/virtio/virtio_virgl.h"
+#include "../../drivers/amdgpu/amdgpu.h"
 
 // Подключения из system/graphic/
 #include "../../graphic/print.h"

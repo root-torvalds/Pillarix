@@ -1,13 +1,16 @@
 #include "qpillarixintegration.h"
 #include "pillarix_sys.h"
 
+#include <QColor>
 #include <QCoreApplication>
+#include <QCursor>
+#include <QGuiApplication>
+#include <QVariant>
 #include <QWindow>
 #include <qpa/qwindowsysteminterface.h>
 #include <QtGui/private/qfreetypefontdatabase_p.h>
 #include <QtGui/private/qgenericunixeventdispatcher_p.h>
 
-#include <cctype>
 #include <cstddef>
 #include <cerrno>
 #include <cstdio>
@@ -25,6 +28,8 @@
 #define SYS_memfd_create 319
 #endif
 
+static QPillarixIntegration* g_instance = nullptr;
+
 __attribute__((constructor))
 static void pillarix_force_qpa_env() {
     if (!std::getenv("QT_QPA_PLATFORM")) {
@@ -34,7 +39,6 @@ static void pillarix_force_qpa_env() {
         qputenv("QT_QPA_FONTDIR", "/system");
     }
 }
-
 
 static void qpa_serial(const char* s) {
     while (s && *s) {
@@ -51,16 +55,17 @@ static int connectToCompositor() {
     std::memcpy(addr.sun_path, PX_SOCK_ABSTRACT, PX_SOCK_ABSTRACT_LEN);
     socklen_t alen = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + PX_SOCK_ABSTRACT_LEN);
 
-    for (int attempt = 0; attempt < 40; ++attempt) {
+    for (int attempt = 0; attempt < 80; ++attempt) {
         if (::connect(fd, reinterpret_cast<sockaddr*>(&addr), alen) == 0) {
             int fl = ::fcntl(fd, F_GETFL, 0);
             if (fl >= 0) ::fcntl(fd, F_SETFL, fl | O_NONBLOCK);
-            qpa_serial("[qpillarix] AF_UNIX connected\n");
             return fd;
         }
-        ::usleep(10000);
+        ::usleep(15000);
     }
-    { char buf[64]; std::snprintf(buf, sizeof(buf), "[qpillarix] connect FAILED errno=%d\n", errno); qpa_serial(buf); }
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "[qpillarix] connect FAILED errno=%d\n", errno);
+    qpa_serial(buf);
     ::close(fd);
     return -1;
 }
@@ -73,6 +78,74 @@ static int createMemfd(const char* name, uint64_t size) {
         return -1;
     }
     return fd;
+}
+
+/* QPillarixCursor */
+
+QPillarixCursor::QPillarixCursor(QPillarixIntegration* integ) : m_integ(integ) {}
+
+void QPillarixCursor::changeCursor(QCursor* windowCursor, QWindow* window) {
+    int shape = windowCursor ? static_cast<int>(windowCursor->shape()) : static_cast<int>(Qt::ArrowCursor);
+    if (shape == m_lastShape || !m_integ || m_integ->sockFd() < 0) return;
+    m_lastShape = shape;
+
+    PxProtoMsg msg{};
+    msg.magic = PX_PROTO_MAGIC;
+    msg.type = PX_C2S_SET_CURSOR;
+    msg.win_id = window ? static_cast<uint32_t>(window->winId()) : 0;
+    msg.param = shape;
+    m_integ->sendProtoMsg(msg);
+}
+
+/* QPillarixTheme */
+
+QPillarixTheme::QPillarixTheme() {
+    const QColor windowBg(0x1e, 0x22, 0x28);
+    const QColor baseBg(0x17, 0x1a, 0x20);
+    const QColor surfaceBg(0x26, 0x2b, 0x33);
+    const QColor textFg(0xef, 0xf0, 0xf1);
+    const QColor textDim(0x9a, 0xa3, 0xaf);
+    const QColor accent(0x3d, 0xae, 0xe9);
+
+    m_palette.setColor(QPalette::Window, windowBg);
+    m_palette.setColor(QPalette::WindowText, textFg);
+    m_palette.setColor(QPalette::Base, baseBg);
+    m_palette.setColor(QPalette::AlternateBase, surfaceBg);
+    m_palette.setColor(QPalette::ToolTipBase, surfaceBg);
+    m_palette.setColor(QPalette::ToolTipText, textFg);
+    m_palette.setColor(QPalette::Text, textFg);
+    m_palette.setColor(QPalette::Button, surfaceBg);
+    m_palette.setColor(QPalette::ButtonText, textFg);
+    m_palette.setColor(QPalette::BrightText, Qt::white);
+    m_palette.setColor(QPalette::Link, accent);
+    m_palette.setColor(QPalette::Highlight, accent);
+    m_palette.setColor(QPalette::HighlightedText, Qt::white);
+    m_palette.setColor(QPalette::PlaceholderText, textDim);
+    m_palette.setColor(QPalette::Disabled, QPalette::Text, textDim);
+    m_palette.setColor(QPalette::Disabled, QPalette::ButtonText, textDim);
+}
+
+const QPalette* QPillarixTheme::palette(Palette) const {
+    return &m_palette;
+}
+
+QVariant QPillarixTheme::themeHint(ThemeHint hint) const {
+    switch (hint) {
+    case StyleNames:
+        return QStringList{QStringLiteral("Fusion")};
+    case MouseDoubleClickInterval:
+        return 400;
+    case CursorFlashTime:
+        return 1000;
+    case ShowShortcutsInContextMenus:
+        return true;
+    case UseFullScreenForPopupMenu:
+        return false;
+    case UiEffects:
+        return 0;
+    default:
+        return QPlatformTheme::themeHint(hint);
+    }
 }
 
 /* QPillarixScreen */
@@ -122,22 +195,34 @@ void QPillarixClipboard::setMimeData(QMimeData* data, QClipboard::Mode mode) {
 /* QPillarixWindow */
 
 QPillarixWindow::QPillarixWindow(QWindow* window, uint32_t winId, QPillarixIntegration* integ)
-    : QPlatformWindow(window), m_integ(integ), m_winId(winId), m_isPrimary(winId == 1) {
+    : QPlatformWindow(window), m_integ(integ), m_winId(winId) {
     int x = window->x();
     int y = window->y();
     int w = window->width() > 0 ? window->width() : 640;
     int h = window->height() > 0 ? window->height() : 420;
 
+    QVariant roleProp = window->property("px_flags");
+    uint32_t rflags = roleProp.isValid() ? roleProp.toUInt() : 0u;
+    if (m_integ) {
+        rflags |= m_integ->consumeNextWindowFlags();
+    }
+    Qt::WindowType wt = window->type();
+    Qt::WindowFlags wf = window->flags();
+    if (wt == Qt::Popup || wt == Qt::ToolTip || (wf & Qt::FramelessWindowHint)) {
+        rflags |= PX_WIN_FLAG_FRAMELESS;
+    }
+    if (rflags & (PX_WIN_FLAG_DESKTOP | PX_WIN_FLAG_PANEL | PX_WIN_FLAG_OVERLAY)) {
+        rflags |= PX_WIN_FLAG_FRAMELESS;
+    }
+    m_roleFlags = rflags;
+    m_hasAlpha = (rflags & (PX_WIN_FLAG_OVERLAY | PX_WIN_FLAG_FRAMELESS)) != 0 ||
+                 window->requestedFormat().alphaBufferSize() > 0;
+
     if (m_integ && m_integ->sockFd() >= 0) {
-        Qt::WindowType wt = window->type();
-        Qt::WindowFlags wf = window->flags();
-        uint16_t rflags = (wt == Qt::Popup || wt == Qt::ToolTip || (wf & Qt::FramelessWindowHint))
-                              ? PX_WIN_FLAG_FRAMELESS
-                              : 0u;
         PxProtoMsg msg{};
         msg.magic = PX_PROTO_MAGIC;
         msg.type = PX_C2S_CREATE_WINDOW;
-        msg.flags = rflags;
+        msg.flags = static_cast<uint16_t>(rflags);
         msg.win_id = m_winId;
         msg.x = (rflags & PX_WIN_FLAG_FRAMELESS) ? x : -1;
         msg.y = (rflags & PX_WIN_FLAG_FRAMELESS) ? y : -1;
@@ -152,7 +237,6 @@ QPillarixWindow::QPillarixWindow(QWindow* window, uint32_t winId, QPillarixInteg
 
         QRect createdRect(x, y, w, h);
         m_integ->waitForCreated(m_winId, createdRect);
-        { char buf[96]; std::snprintf(buf, sizeof(buf), "[qpillarix] win=%u rect=(%d,%d %dx%d)\n", m_winId, createdRect.x(), createdRect.y(), createdRect.width(), createdRect.height()); qpa_serial(buf); }
         x = createdRect.x();
         y = createdRect.y();
         w = createdRect.width();
@@ -173,7 +257,7 @@ QPillarixWindow::~QPillarixWindow() {
         msg.win_id = m_winId;
         m_integ->sendProtoMsg(msg);
     }
-    if (m_surface && !m_fallbackFb) {
+    if (m_surface) {
         if (m_mapLen > 0) {
             ::munmap(m_surface, m_mapLen);
         } else {
@@ -208,38 +292,85 @@ void QPillarixWindow::setGeometry(const QRect& rect) {
         msg.win_id = m_winId;
         msg.x = rect.x();
         msg.y = rect.y();
-        msg.w = rect.width() > 0 ? rect.width() : 120;
-        msg.h = rect.height() > 0 ? rect.height() : 80;
+        msg.w = rect.width() > 0 ? rect.width() : 64;
+        msg.h = rect.height() > 0 ? rect.height() : 40;
         m_integ->sendProtoMsg(msg);
     }
 }
 
 void QPillarixWindow::setVisible(bool visible) {
     QPlatformWindow::setVisible(visible);
+    if (m_integ && m_integ->sockFd() >= 0) {
+        PxProtoMsg msg{};
+        msg.magic = PX_PROTO_MAGIC;
+        msg.type = PX_C2S_SHOW_LAYER;
+        msg.win_id = m_winId;
+        msg.param = visible ? 1 : 0;
+        m_integ->sendProtoMsg(msg);
+    }
     if (visible) {
-        QWindowSystemInterface::handleFocusWindowChanged(window(), Qt::ActiveWindowFocusReason);
+        if ((m_roleFlags & (PX_WIN_FLAG_DESKTOP | PX_WIN_FLAG_PANEL)) == 0) {
+            QWindowSystemInterface::handleFocusWindowChanged(window(), Qt::ActiveWindowFocusReason);
+        }
         QWindowSystemInterface::handleExposeEvent(window(), QRect(0, 0, geometry().width(), geometry().height()));
     }
 }
 
+void QPillarixWindow::setWindowTitle(const QString& title) {
+    QPlatformWindow::setWindowTitle(title);
+    if (m_integ && m_integ->sockFd() >= 0) {
+        PxProtoMsg msg{};
+        msg.magic = PX_PROTO_MAGIC;
+        msg.type = PX_C2S_SET_TITLE;
+        msg.win_id = m_winId;
+        QByteArray utf8 = title.toUtf8();
+        std::snprintf(msg.text, sizeof(msg.text), "%s", utf8.constData());
+        m_integ->sendProtoMsg(msg);
+    }
+}
+
+void QPillarixWindow::setWindowState(Qt::WindowStates state) {
+    QPlatformWindow::setWindowState(state);
+    if (m_integ && m_integ->sockFd() >= 0 && !m_syncingFromWm) {
+        PxProtoMsg msg{};
+        msg.magic = PX_PROTO_MAGIC;
+        msg.type = PX_C2S_WINDOW_STATE;
+        msg.win_id = m_winId;
+        if (state & Qt::WindowMinimized) msg.param = 1;
+        else if (state & Qt::WindowMaximized) msg.param = 2;
+        else msg.param = 0;
+        m_integ->sendProtoMsg(msg);
+    }
+}
+
+void QPillarixWindow::raise() {
+    if (m_integ && m_integ->sockFd() >= 0 && (m_roleFlags & PX_WIN_FLAG_DESKTOP) == 0) {
+        PxProtoMsg msg{};
+        msg.magic = PX_PROTO_MAGIC;
+        msg.type = PX_C2S_WIN_ACTION;
+        msg.win_id = m_winId;
+        msg.param = PX_WIN_ACT_FOCUS;
+        m_integ->sendProtoMsg(msg);
+    }
+}
+
+void QPillarixWindow::lower() {}
+
 void QPillarixWindow::ensureSurface(int w, int h) {
-    if (w <= 0) w = 100;
-    if (h <= 0) h = 80;
+    if (w <= 0) w = 64;
+    if (h <= 0) h = 40;
     if (w > 4096) w = 4096;
     if (h > 4096) h = 4096;
     if (m_surface && m_surfW == w && m_surfH == h) return;
 
     if (!m_integ || m_integ->sockFd() < 0) {
-        /* Never map physical framebuffer directly from unprivileged client */
-        if (m_surface && m_mapLen == 0 && !m_fallbackFb) {
+        if (m_surface && m_mapLen == 0) {
             delete[] m_surface;
-            m_surface = nullptr;
         }
         m_surfW = w;
         m_surfH = h;
-        m_surface = new uint32_t[static_cast<size_t>(w) * static_cast<size_t>(h)]();
-        m_fallbackFb = false;
         m_mapLen = 0;
+        m_surface = new uint32_t[static_cast<size_t>(w) * static_cast<size_t>(h)]();
         return;
     }
 
@@ -275,6 +406,7 @@ void QPillarixWindow::ensureSurface(int w, int h) {
         PxProtoMsg msg{};
         msg.magic = PX_PROTO_MAGIC;
         msg.type = PX_C2S_ATTACH_BUFFER;
+        msg.flags = m_hasAlpha ? 1u : 0u;
         msg.win_id = m_winId;
         msg.w = w;
         msg.h = h;
@@ -284,10 +416,7 @@ void QPillarixWindow::ensureSurface(int w, int h) {
 }
 
 void QPillarixWindow::commitSurface(const QRect& dirty) {
-    if (m_fallbackFb) {
-        PillarixSys::fbFlushRect(static_cast<uint32_t>(dirty.x()), static_cast<uint32_t>(dirty.y()),
-                                 static_cast<uint32_t>(dirty.width()), static_cast<uint32_t>(dirty.height()));
-    } else if (m_integ && m_integ->sockFd() >= 0) {
+    if (m_integ && m_integ->sockFd() >= 0) {
         PxProtoMsg msg{};
         msg.magic = PX_PROTO_MAGIC;
         msg.type = PX_C2S_COMMIT;
@@ -318,9 +447,10 @@ void QPillarixBackingStore::resize(const QSize& size, const QRegion&) {
     int h = size.height() > 0 ? size.height() : 420;
     pw->ensureSurface(w, h);
     if (pw->surfacePtr()) {
+        QImage::Format fmt = pw->hasAlpha() ? QImage::Format_ARGB32_Premultiplied : QImage::Format_RGB32;
         m_image = QImage(reinterpret_cast<uchar*>(pw->surfacePtr()),
                          pw->surfaceWidth(), pw->surfaceHeight(),
-                         pw->surfaceWidth() * 4, QImage::Format_RGB32);
+                         pw->surfaceWidth() * 4, fmt);
     }
 }
 
@@ -336,15 +466,19 @@ void QPillarixBackingStore::flush(QWindow* window, const QRegion& region, const 
 /* QPillarixIntegration */
 
 QPillarixIntegration::QPillarixIntegration() {
+    g_instance = this;
     m_sockFd = connectToCompositor();
     int sw = 1920, sh = 1080;
     PillarixSys::screenInfo(sw, sh);
     m_screen = new QPillarixScreen(sw, sh);
+    m_cursor = new QPillarixCursor(this);
+    m_screen->setCursor(m_cursor);
     m_fontDb = new QFreeTypeFontDatabase();
     m_clipboard = new QPillarixClipboard(this);
 }
 
 QPillarixIntegration::~QPillarixIntegration() {
+    if (g_instance == this) g_instance = nullptr;
     delete m_notifier;
     if (m_sockFd >= 0) {
         ::close(m_sockFd);
@@ -352,6 +486,15 @@ QPillarixIntegration::~QPillarixIntegration() {
     }
     delete m_clipboard;
     delete m_fontDb;
+    delete m_cursor;
+}
+
+QPillarixIntegration* QPillarixIntegration::instance() {
+    return g_instance;
+}
+
+void QPillarixIntegration::setShellEventHandler(ShellEventHandler handler) {
+    m_shellHandler = std::move(handler);
 }
 
 void QPillarixIntegration::initialize() {
@@ -373,6 +516,17 @@ bool QPillarixIntegration::hasCapability(QPlatformIntegration::Capability cap) c
     default:
         return false;
     }
+}
+
+QStringList QPillarixIntegration::themeNames() const {
+    return QStringList{QStringLiteral("pillarix")};
+}
+
+QPlatformTheme* QPillarixIntegration::createPlatformTheme(const QString& name) const {
+    if (name.compare(QLatin1String("pillarix"), Qt::CaseInsensitive) == 0) {
+        return new QPillarixTheme();
+    }
+    return QPlatformIntegration::createPlatformTheme(name);
 }
 
 bool QPillarixIntegration::sendProtoMsg(const PxProtoMsg& msg, int passFd) const {
@@ -409,16 +563,57 @@ bool QPillarixIntegration::sendProtoMsg(const PxProtoMsg& msg, int passFd) const
     return false;
 }
 
+bool QPillarixIntegration::readNextMsg(PxProtoMsg& outMsg) const {
+    if (m_sockFd < 0) return false;
+    while (m_rxLen < sizeof(PxProtoMsg)) {
+        ssize_t r = ::recv(m_sockFd, m_rxBuf + m_rxLen, sizeof(PxProtoMsg) - m_rxLen, MSG_DONTWAIT);
+        if (r > 0) {
+            m_rxLen += static_cast<size_t>(r);
+            continue;
+        }
+        if (r == 0) {
+            QCoreApplication::quit();
+            return false;
+        }
+        return false;
+    }
+    std::memcpy(&outMsg, m_rxBuf, sizeof(PxProtoMsg));
+    m_rxLen = 0;
+    return outMsg.magic == PX_PROTO_MAGIC;
+}
+
+bool QPillarixIntegration::waitForShellAck(const QString& token, bool& outAuthenticated) {
+    outAuthenticated = false;
+    if (m_sockFd < 0) return false;
+
+    PxProtoMsg hello{};
+    hello.magic = PX_PROTO_MAGIC;
+    hello.type = PX_C2S_SHELL_HELLO;
+    QByteArray utf8 = token.toUtf8();
+    std::snprintf(hello.text, sizeof(hello.text), "%s", utf8.constData());
+    if (!sendProtoMsg(hello)) return false;
+
+    for (int tries = 0; tries < 200; ++tries) {
+        PxProtoMsg msg{};
+        if (readNextMsg(msg)) {
+            if (msg.type == PX_S2C_SHELL_ACK) {
+                outAuthenticated = (msg.flags != 0);
+                return msg.param == 1;
+            }
+            dispatchServerMsg(msg);
+            continue;
+        }
+        pollfd pfd{ m_sockFd, POLLIN, 0 };
+        ::poll(&pfd, 1, 5);
+    }
+    return false;
+}
+
 void QPillarixIntegration::waitForCreated(uint32_t winId, QRect& outRect) const {
     if (m_sockFd < 0) return;
     for (int tries = 0; tries < 200; ++tries) {
         PxProtoMsg msg{};
-        iovec iov{ &msg, sizeof(msg) };
-        msghdr hdr{};
-        hdr.msg_iov = &iov;
-        hdr.msg_iovlen = 1;
-        ssize_t r = ::recvmsg(m_sockFd, &hdr, MSG_DONTWAIT);
-        if (r == static_cast<ssize_t>(sizeof(msg)) && msg.magic == PX_PROTO_MAGIC) {
+        if (readNextMsg(msg)) {
             if (msg.type == PX_S2C_CREATED && msg.win_id == winId) {
                 outRect = QRect(msg.x, msg.y, msg.w, msg.h);
                 m_themeId = static_cast<uint32_t>(msg.param);
@@ -427,7 +622,6 @@ void QPillarixIntegration::waitForCreated(uint32_t winId, QRect& outRect) const 
             dispatchServerMsg(msg);
             continue;
         }
-        if (r < 0 && errno != EAGAIN) { char b[64]; std::snprintf(b, sizeof(b), "[qpillarix] waitForCreated err=%d\n", errno); qpa_serial(b); return; }
         pollfd pfd{ m_sockFd, POLLIN, 0 };
         ::poll(&pfd, 1, 5);
     }
@@ -442,6 +636,9 @@ QPlatformWindow* QPillarixIntegration::createPlatformWindow(QWindow* window) con
 }
 
 void QPillarixIntegration::unregisterWindow(QPillarixWindow* win) const {
+    if (win && m_hoveredWindow == win->window()) {
+        m_hoveredWindow = nullptr;
+    }
     m_windows.removeAll(win);
 }
 
@@ -492,6 +689,12 @@ void QPillarixIntegration::dispatchServerMsg(const PxProtoMsg& msg) const {
         if (m_clipboard) m_clipboard->updateFromServer(QString::fromUtf8(msg.text));
         return;
     }
+    if (msg.type == PX_S2C_WIN_EVENT || msg.type == PX_S2C_AUTH_RESULT || msg.type == PX_S2C_OVERLAY_DISMISS) {
+        if (m_shellHandler) {
+            m_shellHandler(msg);
+        }
+        return;
+    }
 
     QPillarixWindow* pw = findWindowById(msg.win_id);
     if (!pw || !pw->window()) return;
@@ -499,10 +702,6 @@ void QPillarixIntegration::dispatchServerMsg(const PxProtoMsg& msg) const {
 
     if (msg.type == PX_S2C_CLOSE) {
         QWindowSystemInterface::handleCloseEvent(qwin);
-        if (pw->isPrimary()) {
-            QCoreApplication::quit();
-            _exit(0);
-        }
     } else if (msg.type == PX_S2C_CONFIGURE) {
         if (msg.w > 0 && msg.h > 0) {
             QRect ng(msg.x, msg.y, msg.w, msg.h);
@@ -516,11 +715,28 @@ void QPillarixIntegration::dispatchServerMsg(const PxProtoMsg& msg) const {
     } else if (msg.type == PX_S2C_FOCUS) {
         if (msg.param != 0) {
             QWindowSystemInterface::handleFocusWindowChanged(qwin, Qt::ActiveWindowFocusReason);
+        } else {
+            m_keymap.resetModifiers();
+            if (QGuiApplication::focusWindow() == qwin) {
+                QWindowSystemInterface::handleFocusWindowChanged(nullptr, Qt::ActiveWindowFocusReason);
+            }
+        }
+    } else if (msg.type == PX_S2C_LEAVE) {
+        if (m_hoveredWindow == qwin) {
+            QWindowSystemInterface::handleLeaveEvent(qwin);
+            m_hoveredWindow = nullptr;
         }
     } else if (msg.type == PX_S2C_MOUSE) {
         uint8_t evType = static_cast<uint8_t>(msg.flags);
         QPointF pos(msg.x, msg.y);
         QPointF gpos(pw->geometry().x() + msg.x, pw->geometry().y() + msg.y);
+        if (m_hoveredWindow != qwin) {
+            if (m_hoveredWindow) {
+                QWindowSystemInterface::handleLeaveEvent(m_hoveredWindow);
+            }
+            QWindowSystemInterface::handleEnterEvent(qwin, pos, gpos);
+            m_hoveredWindow = qwin;
+        }
         if (evType == 5) {
             QWindowSystemInterface::handleWheelEvent(qwin, pos, gpos, QPoint(),
                                                      QPoint(0, -msg.param * 120));
@@ -531,7 +747,7 @@ void QPillarixIntegration::dispatchServerMsg(const PxProtoMsg& msg) const {
             QEvent::Type et = (evType == 1) ? QEvent::MouseButtonPress
                              : (evType == 2) ? QEvent::MouseButtonRelease
                              : QEvent::MouseMove;
-            if (evType == 1) {
+            if (evType == 1 && (pw->roleFlags() & (PX_WIN_FLAG_DESKTOP | PX_WIN_FLAG_PANEL)) == 0) {
                 QWindowSystemInterface::handleFocusWindowChanged(qwin, Qt::ActiveWindowFocusReason);
             }
             QWindowSystemInterface::handleMouseEvent(qwin, pos, gpos, btns, changed, et);
@@ -543,22 +759,9 @@ void QPillarixIntegration::dispatchServerMsg(const PxProtoMsg& msg) const {
 
 void QPillarixIntegration::onSocketReadable() {
     if (m_sockFd < 0) return;
-    for (;;) {
-        PxProtoMsg msg{};
-        iovec iov{ &msg, sizeof(msg) };
-        msghdr hdr{};
-        hdr.msg_iov = &iov;
-        hdr.msg_iovlen = 1;
-        ssize_t r = ::recvmsg(m_sockFd, &hdr, MSG_DONTWAIT);
-        if (r == static_cast<ssize_t>(sizeof(msg)) && msg.magic == PX_PROTO_MAGIC) {
-            dispatchServerMsg(msg);
-            continue;
-        }
-        if (r == 0) {
-            QCoreApplication::quit();
-            return;
-        }
-        break;
+    PxProtoMsg msg{};
+    while (readNextMsg(msg)) {
+        dispatchServerMsg(msg);
     }
     QWindowSystemInterface::flushWindowSystemEvents();
     QCoreApplication::sendPostedEvents();
@@ -566,71 +769,14 @@ void QPillarixIntegration::onSocketReadable() {
 
 void QPillarixIntegration::handleScancode(QWindow* qwin, int sc) const {
     if (!qwin) return;
-
-    if (sc == 0xE0) { m_e0 = true; return; }
-    bool was_e0 = m_e0;
-    m_e0 = false;
-
-    if (sc == 0x2A || sc == 0x36) { m_shift = true; return; }
-    if (sc == 0xAA || sc == 0xB6) { m_shift = false; return; }
-    if (sc == 0x1D) { m_ctrl = true; return; }
-    if (sc == 0x9D) { m_ctrl = false; return; }
-    if (sc == 0x38) { m_alt = true; return; }
-    if (sc == 0xB8) { m_alt = false; return; }
-    if (sc == 0x3A) { m_caps = !m_caps; return; }
-
-    bool release = (sc & 0x80) != 0;
-    int code = sc & 0x7F;
-    Qt::KeyboardModifiers mods = Qt::NoModifier;
-    if (m_shift) mods |= Qt::ShiftModifier;
-    if (m_ctrl)  mods |= Qt::ControlModifier;
-    if (m_alt)   mods |= Qt::AltModifier;
-
-    int key = 0;
-    QString text;
-    static const char norm[128] = {
-        0, 0, '1','2','3','4','5','6','7','8','9','0','-','=', 0, '\t',
-        'q','w','e','r','t','y','u','i','o','p','[',']', 0, 0,
-        'a','s','d','f','g','h','j','k','l',';','\'','`', 0, '\\',
-        'z','x','c','v','b','n','m',',','.','/', 0, '*', 0, ' '
-    };
-    static const char shft[128] = {
-        0, 0, '!','@','#','$','%','^','&','*','(',')','_','+', 0, '\t',
-        'Q','W','E','R','T','Y','U','I','O','P','{','}', 0, 0,
-        'A','S','D','F','G','H','J','K','L',':','"','~', 0, '|',
-        'Z','X','C','V','B','N','M','<','>','?', 0, '*', 0, ' '
-    };
-
-    if (was_e0) {
-        if (code == 0x4B) key = Qt::Key_Left;
-        else if (code == 0x4D) key = Qt::Key_Right;
-        else if (code == 0x48) key = Qt::Key_Up;
-        else if (code == 0x50) key = Qt::Key_Down;
-        else if (code == 0x47) key = Qt::Key_Home;
-        else if (code == 0x4F) key = Qt::Key_End;
-        else if (code == 0x49) key = Qt::Key_PageUp;
-        else if (code == 0x51) key = Qt::Key_PageDown;
-        else if (code == 0x52) key = Qt::Key_Insert;
-        else if (code == 0x53) key = Qt::Key_Delete;
-        else if (code == 0x1C) { key = Qt::Key_Enter; text = "\r"; }
-    } else if (code == 0x0E) key = Qt::Key_Backspace;
-    else if (code == 0x1C) { key = Qt::Key_Return; text = "\r"; }
-    else if (code == 0x01) key = Qt::Key_Escape;
-    else if (code == 0x0F) { key = Qt::Key_Tab; text = "\t"; }
-    else if (code >= 0x3B && code <= 0x44) key = Qt::Key_F1 + (code - 0x3B);
-    else if (code == 0x57) key = Qt::Key_F11;
-    else if (code == 0x58) key = Qt::Key_F12;
-    else if (code < 128 && norm[code]) {
-        bool upper = m_shift;
-        if (m_caps && norm[code] >= 'a' && norm[code] <= 'z') upper = !upper;
-        char ch = upper ? shft[code] : norm[code];
-        key = static_cast<unsigned char>(std::toupper(static_cast<unsigned char>(norm[code])));
-        text = QChar(ch);
-    }
-    if (key != 0) {
-        QWindowSystemInterface::handleKeyEvent(qwin, release ? QEvent::KeyRelease : QEvent::KeyPress,
-                                               key, mods, release ? QString() : text);
-    }
+    PxKeyEventDecoded ev = m_keymap.decode(sc);
+    if (!ev.emitEvent) return;
+    QWindowSystemInterface::handleKeyEvent(
+        qwin,
+        ev.release ? QEvent::KeyRelease : QEvent::KeyPress,
+        ev.key,
+        ev.mods,
+        ev.text);
 }
 
 /* Фабрика плагинов */
