@@ -102,6 +102,11 @@ void lapic_send_ipi(uint8_t apic_id, uint32_t icr_low) {
     }
 }
 
+void lapic_send_fixed_ipi(uint8_t apic_id, uint8_t vector) {
+    // Режим доставки Fixed (0b000 << 8), Edge-triggered, Assert (1 << 14)
+    lapic_send_ipi(apic_id, 0x00004000U | (uint32_t)vector);
+}
+
 void lapic_send_init(uint8_t apic_id) {
     // Режим доставки INIT (0b101 << 8 = 0x500), Level = Assert (1 << 14 = 0x4000)
     lapic_send_ipi(apic_id, 0x00004500);

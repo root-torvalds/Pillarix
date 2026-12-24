@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include "spinlock.h"
 
 #define MAX_TASKS 128
 
@@ -7,7 +8,8 @@ typedef enum {
     TASK_FREE = 0,
     TASK_RUNNABLE,
     TASK_ZOMBIE,
-    TASK_BLOCKED
+    TASK_BLOCKED,
+    TASK_DYING
 } task_state_t;
 
 typedef enum {
@@ -30,6 +32,27 @@ typedef struct {
     char name[32];
 } task_info_t;
 
+#if defined(__cplusplus)
+static_assert(sizeof(task_info_t) == 96, "task_info_t ABI size must be 96 bytes");
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(sizeof(task_info_t) == 96, "task_info_t ABI size must be 96 bytes");
+#endif
+
+/* Очередь ожидания (wait-queue) для блокирующих примитивов ядра без busy-yield. */
+typedef struct {
+    ticket_lock_t lock;
+    int count;
+    int tids[MAX_TASKS];
+} wait_queue_t;
+
+#define WAIT_QUEUE_INIT { TICKET_LOCK_INIT, 0, { 0 } }
+
+void wq_init(wait_queue_t* wq);
+void wq_add(wait_queue_t* wq, int tid);
+void wq_remove(wait_queue_t* wq, int tid);
+int wq_wake_one(wait_queue_t* wq);
+int wq_wake_all(wait_queue_t* wq);
+
 void init_scheduler(void);
 uint64_t sched_tick(uint64_t current_rsp);
 uint64_t sched_yield_c(uint64_t current_rsp);
@@ -43,6 +66,7 @@ int sched_fork_user_process(void);
 uint64_t sched_wait(int task_id);
 void sched_exit_current(uint64_t code);
 void sched_exit_group(uint64_t code);
+int sched_reap_dead_tasks(void);
 
 int sched_current_tid(void);
 int sched_current_tgid(void);
@@ -65,3 +89,4 @@ uint64_t sched_get_total_ticks(void);
 int sched_get_cpu_task_count(int cpu_id);
 uint64_t sched_get_cpu_ticks(int cpu_id);
 int sched_snapshot_tasks(task_info_t* out, int max_items);
+int sched_snapshot_tasks_user(uint64_t user_out, int max_items);

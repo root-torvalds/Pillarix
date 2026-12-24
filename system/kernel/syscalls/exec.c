@@ -104,64 +104,156 @@ static void* alloc_aligned_4k(uint64_t size, void** out_raw) {
     return (void*)aligned;
 }
 
-int user_ptr_ok(uint64_t ptr, uint64_t len) {
-    if (len == 0) return 1;
-    if (ptr == 0 || ptr >= 0x0000800000000000ULL || len > 0x0000800000000000ULL - ptr) return 0;
+#define PTE_P         1ULL
+#define PTE_RW        2ULL
+#define PTE_US        4ULL
+#define PTE_PS        0x80ULL
+#define PTE_PROT_NONE (1ULL << 9) /* AVL-бит: пользовательская страница с PROT_NONE */
+#define PTE_NX        (1ULL << 63)
+#define PTE_ADDR      0x000FFFFFFFFFF000ULL
+#define USER_VA_LIMIT 0x0000800000000000ULL
+#define CR4_SMAP_BIT  (1ULL << 21)
+#define PX_EFAULT     (-14)
 
-    /* Проверяем, что каждая страница [ptr, ptr+len) отображена с флагом PTE_US */
-    uint64_t cur_cr3 = 0;
-    __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
+static inline int uaccess_smap_enabled(void) {
+    uint64_t cr4 = 0;
+    __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
+    return (cr4 & CR4_SMAP_BIT) != 0;
+}
+
+static inline void uaccess_stac(int smap) {
+    if (smap) __asm__ volatile("stac" ::: "memory");
+}
+
+static inline void uaccess_clac(int smap) {
+    if (smap) __asm__ volatile("clac" ::: "memory");
+}
+
+static int user_range_ok_locked(uint64_t cr3, uint64_t ptr, uint64_t len, int write) {
+    if (len == 0) return 1;
+    if (ptr == 0 || ptr >= USER_VA_LIMIT || len > USER_VA_LIMIT - ptr) return 0;
+    if (cr3 == 0) return 0;
+
     uint64_t va = ptr & ~0xFFFULL;
     uint64_t end = ptr + len;
     for (; va < end; va += 4096) {
-        uint64_t* t = (uint64_t*)(cur_cr3 & 0x000FFFFFFFFFF000ULL);
+        uint64_t* t = (uint64_t*)(cr3 & PTE_ADDR);
         int ok = 0;
         for (int lvl = 3; lvl >= 0; lvl--) {
             uint64_t idx = (va >> (12 + 9 * lvl)) & 0x1FF;
             uint64_t e = t[idx];
-            if (!(e & 1ULL)) break;
-            if (!(e & 4ULL)) break; /* PTE_US */
-            if (lvl == 0 || (lvl <= 2 && (e & 0x80ULL))) { ok = 1; break; }
-            t = (uint64_t*)(e & 0x000FFFFFFFFFF000ULL);
+            if (!(e & PTE_P)) break;
+            if (!(e & PTE_US)) break;
+            if (write && !(e & PTE_RW)) break;
+            if (lvl == 0 || (lvl <= 2 && (e & PTE_PS))) {
+                if (e & PTE_PROT_NONE) break;
+                ok = 1;
+                break;
+            }
+            t = (uint64_t*)(e & PTE_ADDR);
         }
         if (!ok) return 0;
     }
     return 1;
+}
+
+int user_ptr_ok(uint64_t ptr, uint64_t len) {
+    if (len == 0) return 1;
+    if (ptr == 0 || ptr >= USER_VA_LIMIT || len > USER_VA_LIMIT - ptr) return 0;
+    uint64_t irq_flags = spin_lock_irqsave(&vm_lock);
+    uint64_t cur_cr3 = 0;
+    __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
+    int ok = user_range_ok_locked(cur_cr3, ptr, len, 0);
+    spin_unlock_irqrestore(&vm_lock, irq_flags);
+    return ok;
 }
 
 int user_ptr_ok_write(uint64_t ptr, uint64_t len) {
     if (len == 0) return 1;
-    if (ptr == 0 || ptr >= 0x0000800000000000ULL || len > 0x0000800000000000ULL - ptr) return 0;
-
-    /* Всегда проверяем PTE_US и PTE_RW в таблицах страниц (с учётом mprotect) */
+    if (ptr == 0 || ptr >= USER_VA_LIMIT || len > USER_VA_LIMIT - ptr) return 0;
+    uint64_t irq_flags = spin_lock_irqsave(&vm_lock);
     uint64_t cur_cr3 = 0;
     __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
-    uint64_t va = ptr & ~0xFFFULL;
-    uint64_t end = ptr + len;
-    for (; va < end; va += 4096) {
-        uint64_t* t = (uint64_t*)(cur_cr3 & 0x000FFFFFFFFFF000ULL);
-        int ok = 0;
-        for (int lvl = 3; lvl >= 0; lvl--) {
-            uint64_t idx = (va >> (12 + 9 * lvl)) & 0x1FF;
-            uint64_t e = t[idx];
-            if (!(e & 1ULL)) break;
-            if (!(e & 4ULL)) break; /* PTE_US */
-            if (!(e & 2ULL)) break; /* PTE_RW */
-            if (lvl == 0 || (lvl <= 2 && (e & 0x80ULL))) { ok = 1; break; }
-            t = (uint64_t*)(e & 0x000FFFFFFFFFF000ULL);
-        }
-        if (!ok) return 0;
-    }
-    return 1;
+    int ok = user_range_ok_locked(cur_cr3, ptr, len, 1);
+    spin_unlock_irqrestore(&vm_lock, irq_flags);
+    return ok;
 }
 
-#define PTE_P     1ULL
-#define PTE_RW    2ULL
-#define PTE_US        4ULL
-#define PTE_PS        0x80ULL
-#define PTE_PROT_NONE (1ULL << 9) /* AVL-бит: пользовательская страница с PROT_NONE */
-#define PTE_NX    (1ULL << 63)
-#define PTE_ADDR  0x000FFFFFFFFFF000ULL
+int copy_from_user_cr3_safe(uint64_t expected_cr3, void* kdst, uint64_t uptr, uint64_t len) {
+    if (len == 0) return 0;
+    if (!kdst || uptr == 0 || uptr >= USER_VA_LIMIT || len > USER_VA_LIMIT - uptr) {
+        return PX_EFAULT;
+    }
+    uint8_t* dst = (uint8_t*)kdst;
+    int smap = uaccess_smap_enabled();
+    uint64_t done = 0;
+
+    while (done < len) {
+        uint64_t va = uptr + done;
+        uint64_t page_rem = 4096ULL - (va & 0xFFFULL);
+        uint64_t chunk = len - done;
+        if (chunk > page_rem) chunk = page_rem;
+
+        uint64_t irq_flags = spin_lock_irqsave(&vm_lock);
+        uint64_t cur_cr3 = 0;
+        __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
+        if (expected_cr3 != 0 && (cur_cr3 & PTE_ADDR) != (expected_cr3 & PTE_ADDR)) {
+            spin_unlock_irqrestore(&vm_lock, irq_flags);
+            return PX_EFAULT;
+        }
+        if (!user_range_ok_locked(cur_cr3, va, chunk, 0)) {
+            spin_unlock_irqrestore(&vm_lock, irq_flags);
+            return PX_EFAULT;
+        }
+        uaccess_stac(smap);
+        const uint8_t* src = (const uint8_t*)va;
+        for (uint64_t i = 0; i < chunk; i++) {
+            dst[done + i] = src[i];
+        }
+        uaccess_clac(smap);
+        spin_unlock_irqrestore(&vm_lock, irq_flags);
+        done += chunk;
+    }
+    return 0;
+}
+
+int copy_from_user_safe(void* kdst, uint64_t uptr, uint64_t len) {
+    return copy_from_user_cr3_safe(0, kdst, uptr, len);
+}
+
+int copy_to_user_safe(uint64_t uptr, const void* ksrc, uint64_t len) {
+    if (len == 0) return 0;
+    if (!ksrc || uptr == 0 || uptr >= USER_VA_LIMIT || len > USER_VA_LIMIT - uptr) {
+        return PX_EFAULT;
+    }
+    const uint8_t* src = (const uint8_t*)ksrc;
+    int smap = uaccess_smap_enabled();
+    uint64_t done = 0;
+
+    while (done < len) {
+        uint64_t va = uptr + done;
+        uint64_t page_rem = 4096ULL - (va & 0xFFFULL);
+        uint64_t chunk = len - done;
+        if (chunk > page_rem) chunk = page_rem;
+
+        uint64_t irq_flags = spin_lock_irqsave(&vm_lock);
+        uint64_t cur_cr3 = 0;
+        __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
+        if (!user_range_ok_locked(cur_cr3, va, chunk, 1)) {
+            spin_unlock_irqrestore(&vm_lock, irq_flags);
+            return PX_EFAULT;
+        }
+        uaccess_stac(smap);
+        uint8_t* dst = (uint8_t*)va;
+        for (uint64_t i = 0; i < chunk; i++) {
+            dst[i] = src[done + i];
+        }
+        uaccess_clac(smap);
+        spin_unlock_irqrestore(&vm_lock, irq_flags);
+        done += chunk;
+    }
+    return 0;
+}
 
 #define PT_BOOTSTRAP_PAGES 512
 #define PT_SLAB_PAGES      64
@@ -292,15 +384,64 @@ static void vm_destroy_user_cr3(uint64_t cr3) {
     uint64_t* k_pml4 = g_kernel_cr3 ? (uint64_t*)(g_kernel_cr3 & PTE_ADDR) : 0;
     vm_destroy_level(u_pml4, k_pml4, 3);
     spin_unlock_irqrestore(&vm_lock, irq_flags);
+    smp_tlb_shootdown(cr3, 0, 0);
 }
 
-static int vm_map_user_in_cr3(uint64_t target_cr3, void* addr, uint64_t len, int exec) {
+static int is_addr_in_cr3_slot_locked(uint64_t cr3, uint64_t va) {
+    uint64_t masked = cr3 & PTE_ADDR;
+    if (!masked) return 0;
+    for (int i = 0; i < USER_SLOTS; i++) {
+        if (user_slot_used[i] && (slot_cr3[i] & PTE_ADDR) == masked) {
+            uint64_t base = (uint64_t)slot_mem_base[i];
+            uint64_t size = slot_mem_size[i];
+            return (va >= base && va < base + size) ? 1 : 0;
+        }
+    }
+    return 0;
+}
+
+static int ensure_private_pt_entry(uint64_t* u_tbl, uint64_t* k_tbl, uint64_t idx, int lvl, int clear_nx) {
+    uint64_t ue = u_tbl[idx];
+    if (!(ue & PTE_P)) return -1;
+
+    if (lvl >= 1 && lvl <= 2 && (ue & PTE_PS)) {
+        uint64_t* nt = split_large(ue, lvl);
+        if (!nt) return -1;
+        uint64_t flags = ((ue & 0xFFFULL) | (ue & PTE_NX)) & ~PTE_PS;
+        if (clear_nx) flags &= ~PTE_NX;
+        u_tbl[idx] = ((uint64_t)nt & PTE_ADDR) | flags;
+        return 0;
+    }
+
+    if (lvl >= 1 && k_tbl && (k_tbl[idx] & PTE_P) && !(lvl <= 2 && (k_tbl[idx] & PTE_PS))) {
+        uint64_t* u_child = (uint64_t*)(ue & PTE_ADDR);
+        uint64_t* k_child = (uint64_t*)(k_tbl[idx] & PTE_ADDR);
+        if (u_child == k_child) {
+            uint64_t* nt = alloc_pt_page();
+            if (!nt) return -1;
+            for (int i = 0; i < 512; i++) nt[i] = u_child[i];
+            uint64_t flags = (ue & 0xFFFULL) | (ue & PTE_NX);
+            if (clear_nx) flags &= ~PTE_NX;
+            u_tbl[idx] = ((uint64_t)nt & PTE_ADDR) | flags;
+            return 0;
+        }
+    }
+
+    if (lvl >= 1 && clear_nx && (ue & PTE_NX)) {
+        u_tbl[idx] = ue & ~PTE_NX;
+    }
+    return 0;
+}
+
+static int vm_map_user_in_cr3_ex(uint64_t target_cr3, void* addr, uint64_t len, int exec, int allow_restore_slot) {
+    if (len == 0) return 0;
     uint64_t irq_flags = spin_lock_irqsave(&vm_lock);
     uint64_t cr0, cur_cr3;
     __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
     __asm__ volatile("mov %0, %%cr0" : : "r"(cr0 & ~(1ULL << 16)) : "memory");
     __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
     uint64_t cr3 = target_cr3 ? target_cr3 : cur_cr3;
+    int is_user_cr3 = (g_kernel_cr3 != 0 && (cr3 & PTE_ADDR) != (g_kernel_cr3 & PTE_ADDR));
 
     uint64_t a   = (uint64_t)addr & ~0xFFFULL;
     uint64_t end = (uint64_t)addr + len;
@@ -308,27 +449,48 @@ static int vm_map_user_in_cr3(uint64_t target_cr3, void* addr, uint64_t len, int
 
     for (; a < end; a += 4096) {
         uint64_t* t = (uint64_t*)(cr3 & PTE_ADDR);
+        uint64_t* kt = (is_user_cr3 && g_kernel_cr3) ? (uint64_t*)(g_kernel_cr3 & PTE_ADDR) : 0;
         for (int lvl = 3; lvl >= 0; lvl--) {
             uint64_t idx = (a >> (12 + 9 * lvl)) & 0x1FF;
             uint64_t e = t[idx];
-            if (!(e & PTE_P)) { err = -1; goto out; }
 
-            if (lvl >= 1 && lvl <= 2 && (e & PTE_PS)) {
-                uint64_t* nt = split_large(e, lvl);
-                if (!nt) { err = -1; goto out; }
-                e = (uint64_t)nt | PTE_P | PTE_RW | PTE_US;
-            } else {
+            if (lvl == 0) {
+                if (!(e & PTE_P)) {
+                    if (allow_restore_slot && is_user_cr3 && is_addr_in_cr3_slot_locked(cr3, a)) {
+                        t[idx] = (a & PTE_ADDR) | PTE_P | PTE_RW | PTE_US | (exec ? 0ULL : PTE_NX);
+                        break;
+                    }
+                    err = -1;
+                    goto out;
+                }
                 e |= PTE_RW | PTE_US;
                 e &= ~PTE_PROT_NONE;
                 if (exec) e &= ~PTE_NX;
+                else      e |= PTE_NX;
+                t[idx] = e;
+                break;
             }
+
+            if (!(e & PTE_P)) { err = -1; goto out; }
+
+            uint64_t* next_kt = 0;
+            if (kt && (kt[idx] & PTE_P) && !(lvl <= 2 && (kt[idx] & PTE_PS))) {
+                next_kt = (uint64_t*)(kt[idx] & PTE_ADDR);
+            }
+            if (ensure_private_pt_entry(t, kt, idx, lvl, exec) != 0) {
+                err = -1;
+                goto out;
+            }
+            e = t[idx] | PTE_RW | PTE_US;
+            e &= ~PTE_PROT_NONE;
+            if (exec) e &= ~PTE_NX;
             t[idx] = e;
 
-            if (lvl == 0) break;
             t = (uint64_t*)(e & PTE_ADDR);
+            kt = (lvl <= 2 && (e & PTE_PS)) ? 0 : next_kt;
         }
     }
-    if (cr3 == cur_cr3) {
+    if ((cr3 & PTE_ADDR) == (cur_cr3 & PTE_ADDR)) {
         __asm__ volatile("mov %%cr3, %%rax\n\tmov %%rax, %%cr3" ::: "rax", "memory");
     }
 
@@ -338,8 +500,87 @@ out:
     return err;
 }
 
+static int vm_map_user_in_cr3(uint64_t target_cr3, void* addr, uint64_t len, int exec) {
+    return vm_map_user_in_cr3_ex(target_cr3, addr, len, exec, 0);
+}
+
 int vm_map_user(void* addr, uint64_t len, int exec) {
-    return vm_map_user_in_cr3(0, addr, len, exec);
+    return vm_map_user_in_cr3_ex(0, addr, len, exec, 1);
+}
+
+int vm_unmap_range(uint64_t addr, uint64_t len) {
+    if ((addr & 0xFFFULL) != 0 || len == 0) return -1;
+    if (addr < 0x1000ULL || addr >= 0x0000800000000000ULL || len > 0x0000800000000000ULL - addr) return -1;
+    uint64_t aligned_len = (len + 0xFFFULL) & ~0xFFFULL;
+    if (aligned_len < len || addr + aligned_len > 0x0000800000000000ULL) return -1;
+
+    uint64_t irq_flags = spin_lock_irqsave(&vm_lock);
+    uint64_t cr0, cur_cr3;
+    __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
+    __asm__ volatile("mov %0, %%cr0" : : "r"(cr0 & ~(1ULL << 16)) : "memory");
+    __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
+
+    if (g_kernel_cr3 == 0 || (cur_cr3 & PTE_ADDR) == (g_kernel_cr3 & PTE_ADDR)) {
+        __asm__ volatile("mov %0, %%cr0" : : "r"(cr0) : "memory");
+        spin_unlock_irqrestore(&vm_lock, irq_flags);
+        return -1;
+    }
+
+    uint64_t a = addr;
+    uint64_t end = addr + aligned_len;
+    int err = 0;
+
+    for (; a < end; a += 4096) {
+        uint64_t* u_tbl = (uint64_t*)(cur_cr3 & PTE_ADDR);
+        uint64_t* k_tbl = (uint64_t*)(g_kernel_cr3 & PTE_ADDR);
+
+        for (int lvl = 3; lvl >= 0; lvl--) {
+            uint64_t idx = (a >> (12 + 9 * lvl)) & 0x1FF;
+            uint64_t ue = u_tbl[idx];
+            if (!(ue & PTE_P)) break;
+
+            if (lvl == 0) {
+                if ((ue & PTE_US) || (ue & PTE_PROT_NONE)) {
+                    u_tbl[idx] = 0;
+                    __asm__ volatile("invlpg (%0)" :: "r"(a) : "memory");
+                }
+                break;
+            }
+
+            if (lvl <= 2 && (ue & PTE_PS)) {
+                if (!(ue & PTE_US) && !(ue & PTE_PROT_NONE)) {
+                    break;
+                }
+                if (ensure_private_pt_entry(u_tbl, k_tbl, idx, lvl, 0) != 0) {
+                    err = -1;
+                    goto out;
+                }
+                ue = u_tbl[idx];
+                u_tbl = (uint64_t*)(ue & PTE_ADDR);
+                k_tbl = 0;
+            } else {
+                uint64_t* next_k = 0;
+                if (k_tbl && (k_tbl[idx] & PTE_P) && !(lvl <= 2 && (k_tbl[idx] & PTE_PS))) {
+                    next_k = (uint64_t*)(k_tbl[idx] & PTE_ADDR);
+                }
+                if (ensure_private_pt_entry(u_tbl, k_tbl, idx, lvl, 0) != 0) {
+                    err = -1;
+                    goto out;
+                }
+                ue = u_tbl[idx];
+                u_tbl = (uint64_t*)(ue & PTE_ADDR);
+                k_tbl = next_k;
+            }
+        }
+    }
+
+out:
+    __asm__ volatile("mov %0, %%cr0" : : "r"(cr0) : "memory");
+    spin_unlock_irqrestore(&vm_lock, irq_flags);
+    if (err == 0) {
+        smp_tlb_shootdown(cur_cr3, addr, aligned_len);
+    }
+    return err;
 }
 
 int vm_protect_user(uint64_t addr, uint64_t len, uint64_t prot) {
@@ -361,8 +602,10 @@ int vm_protect_user(uint64_t addr, uint64_t len, uint64_t prot) {
 
     uint64_t a = addr;
     uint64_t end = addr + aligned_len;
+    int is_user_cr3 = (g_kernel_cr3 != 0 && (cur_cr3 & PTE_ADDR) != (g_kernel_cr3 & PTE_ADDR));
     for (; a < end; a += 4096) {
         uint64_t* t = (uint64_t*)(cur_cr3 & PTE_ADDR);
+        uint64_t* kt = (is_user_cr3 && g_kernel_cr3) ? (uint64_t*)(g_kernel_cr3 & PTE_ADDR) : 0;
         for (int lvl = 3; lvl >= 0; lvl--) {
             uint64_t idx = (a >> (12 + 9 * lvl)) & 0x1FF;
             uint64_t e = t[idx];
@@ -372,10 +615,12 @@ int vm_protect_user(uint64_t addr, uint64_t len, uint64_t prot) {
                     err = -1;
                     goto out;
                 }
-                uint64_t* nt = split_large(e, lvl);
-                if (!nt) { err = -1; goto out; }
-                e = (uint64_t)nt | PTE_P | PTE_RW | PTE_US;
-                t[idx] = e;
+                if (ensure_private_pt_entry(t, kt, idx, lvl, allow_x) != 0) {
+                    err = -1;
+                    goto out;
+                }
+                e = t[idx];
+                kt = 0;
             } else if (lvl == 0) {
                 if (!(e & PTE_US) && !(e & PTE_PROT_NONE)) {
                     /* Не разрешаем изменять права ядерных страниц */
@@ -394,6 +639,22 @@ int vm_protect_user(uint64_t addr, uint64_t len, uint64_t prot) {
                 t[idx] = e;
                 __asm__ volatile("invlpg (%0)" :: "r"(a) : "memory");
                 break;
+            } else {
+                uint64_t* next_kt = 0;
+                if (kt && (kt[idx] & PTE_P) && !(lvl <= 2 && (kt[idx] & PTE_PS))) {
+                    next_kt = (uint64_t*)(kt[idx] & PTE_ADDR);
+                }
+                if (is_user_cr3) {
+                    if (ensure_private_pt_entry(t, kt, idx, lvl, allow_x) != 0) {
+                        err = -1;
+                        goto out;
+                    }
+                    e = t[idx];
+                } else if (allow_x && (e & PTE_NX)) {
+                    e &= ~PTE_NX;
+                    t[idx] = e;
+                }
+                kt = next_kt;
             }
             t = (uint64_t*)(e & PTE_ADDR);
         }
@@ -402,6 +663,9 @@ int vm_protect_user(uint64_t addr, uint64_t len, uint64_t prot) {
 out:
     __asm__ volatile("mov %0, %%cr0" : : "r"(cr0) : "memory");
     spin_unlock_irqrestore(&vm_lock, irq_flags);
+    if (err == 0) {
+        smp_tlb_shootdown(cur_cr3, addr, aligned_len);
+    }
     return err;
 }
 
@@ -508,7 +772,9 @@ static int vm_map_va_to_pa_in_cr3(uint64_t target_cr3, uint64_t va_start, uint64
                 e = (uint64_t)nt | PTE_P | PTE_RW | PTE_US;
                 t[idx] = e;
             } else {
-                t[idx] = (e | PTE_RW | PTE_US) & ~PTE_NX;
+                e |= PTE_RW | PTE_US;
+                if (exec) e &= ~PTE_NX;
+                t[idx] = e;
             }
             t = (uint64_t*)(t[idx] & PTE_ADDR);
         }
@@ -912,7 +1178,8 @@ static int spawn_from_raw(const char* name, const char* path, const char* args,
             return -4;
         }
         uint64_t init_heap_map = (heap_res > 16384) ? 16384 : heap_res;
-        if (vm_map_user_in_cr3(proc_cr3, mem, image_bytes + init_heap_map, 1) != 0 ||
+        if (vm_map_user_in_cr3(proc_cr3, mem, image_bytes, 1) != 0 ||
+            vm_map_user_in_cr3(proc_cr3, mem + image_bytes, init_heap_map, 0) != 0 ||
             vm_map_user_in_cr3(proc_cr3, mem + image_bytes + heap_res, USER_STACK, 0) != 0) {
             free_user_slot(slot);
             return -5;
@@ -959,7 +1226,8 @@ static int spawn_from_raw(const char* name, const char* path, const char* args,
             return -5;
         }
         slot_cr3[slot] = proc_cr3;
-        if (vm_map_user_in_cr3(proc_cr3, mem, image_bytes + heap_res, 1) != 0 ||
+        if (vm_map_user_in_cr3(proc_cr3, mem, image_bytes, 1) != 0 ||
+            vm_map_user_in_cr3(proc_cr3, mem + image_bytes, heap_res, 0) != 0 ||
             vm_map_user_in_cr3(proc_cr3, mem + image_bytes + heap_res, USER_STACK, 0) != 0) {
             free_user_slot(slot);
             return -5;
@@ -987,6 +1255,9 @@ static int spawn_from_raw(const char* name, const char* path, const char* args,
     return tid;
 }
 
+void exec_register_task_slot(int tid, int slot);
+void exec_release_task_slot(int tid);
+
 int px_run_mode(const char* name, int x, int y, int background) {
     if (name[0] == '\0') return px_err("Usage: ./<program>", x, y);
 
@@ -1012,8 +1283,9 @@ int px_run_mode(const char* name, int x, int y, int background) {
         return 1;
     }
 
+    exec_register_task_slot(tid, slot);
     uint64_t code = sched_wait(tid);
-    free_user_slot(slot);
+    exec_release_task_slot(tid);
 
     int lines = sys_out_lines();
     if ((uint32_t)code != 0) {
@@ -1094,7 +1366,7 @@ static int px_spawn_args_parent(const char* name, const char* args, int parent_t
         return tid;
     }
 
-    if (tid < MAX_TASKS) tid_to_slot_plus1[tid] = slot + 1;
+    exec_register_task_slot(tid, slot);
     exec_dbg_str("[exec] ok tid="); exec_dbg_int((int64_t)tid); exec_dbg_str("\n");
     return tid;
 }
@@ -1111,16 +1383,13 @@ int px_spawn_from_memory(const char* name, const uint8_t* raw, int raw_len, cons
     if (!name || !raw || raw_len <= 0) return -1;
     int slot = -1;
     int tid = spawn_from_raw(name, name, args, raw, raw_len, &slot, sched_current_tid(), 0, 0, 0);
-    if (tid >= 0 && tid < MAX_TASKS) tid_to_slot_plus1[tid] = slot + 1;
+    exec_register_task_slot(tid, slot);
     return tid;
 }
 
 uint64_t px_wait(int tid) {
     uint64_t code = sched_wait(tid);
-    if (tid >= 0 && tid < MAX_TASKS && tid_to_slot_plus1[tid] > 0) {
-        free_user_slot(tid_to_slot_plus1[tid] - 1);
-        tid_to_slot_plus1[tid] = 0;
-    }
+    exec_release_task_slot(tid);
     return code;
 }
 
@@ -1238,7 +1507,7 @@ int vm_demand_map_page(uint64_t target_cr3, uint64_t fault_va) {
     spin_unlock_irqrestore(&vm_lock, irq_flags);
     if (already_user) return 0;
 
-    if (vm_map_user_in_cr3(cr3, (void*)page_va, 4096, 1) != 0) return 0;
+    if (vm_map_user_in_cr3_ex(cr3, (void*)page_va, 4096, 0, 0) != 0) return 0;
     return 1;
 }
 
@@ -1295,6 +1564,19 @@ int vm_fork_prepare(int parent_tid, uint64_t* out_cr3, uint64_t* out_mem_base, u
 
 void exec_register_task_slot(int tid, int slot) {
     if (tid >= 0 && tid < MAX_TASKS) {
+        uint64_t flags = spin_lock_irqsave(&vm_lock);
         tid_to_slot_plus1[tid] = slot + 1;
+        spin_unlock_irqrestore(&vm_lock, flags);
+    }
+}
+
+void exec_release_task_slot(int tid) {
+    if (tid < 0 || tid >= MAX_TASKS) return;
+    uint64_t flags = spin_lock_irqsave(&vm_lock);
+    int slot_p1 = tid_to_slot_plus1[tid];
+    tid_to_slot_plus1[tid] = 0;
+    spin_unlock_irqrestore(&vm_lock, flags);
+    if (slot_p1 > 0) {
+        free_user_slot(slot_p1 - 1);
     }
 }

@@ -14,6 +14,7 @@ extern volatile uint8_t last_scancode;
 
 // Подключения из system/kernel/
 #include "spinlock.h"
+#include "pt_regs.h"
 #include "smp.h"
 #include "sched.h"
 #include "../idt/acpi.h"

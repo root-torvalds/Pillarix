@@ -163,39 +163,101 @@ pub(crate) fn copy_bytes_from_user(uptr: u64, dst: &mut [u8]) -> bool {
     true
 }
 
-/// Безопасный scoped-доступ на чтение к буферу пользователя под `SmapGuard`.
-/// Срез не покидает замыкание, а при `len == 0` передаётся пустой срез без разыменования `uptr`.
+pub(crate) const USER_BOUNCE_STACK_LEN: usize = 4096;
+
 #[inline]
-pub(crate) fn with_user_bytes<R>(uptr: u64, len: u64, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
+pub(crate) fn user_range_readable(uptr: u64, len: u64) -> bool {
+    if len == 0 {
+        return true;
+    }
+    is_user_range(uptr, len) && unsafe { user_ptr_ok(uptr, len) } != 0
+}
+
+#[inline]
+pub(crate) fn user_range_writable(uptr: u64, len: u64) -> bool {
+    if len == 0 {
+        return true;
+    }
+    is_user_range(uptr, len) && unsafe { user_ptr_ok_write(uptr, len) } != 0
+}
+
+/// RAII bounce-буфер в памяти ядра для безопасного копирования из/в user-space.
+pub(crate) struct KernelBuf {
+    ptr: *mut u8,
+    len: usize,
+}
+
+impl KernelBuf {
+    pub(crate) fn new_zeroed(len: usize) -> Option<Self> {
+        if len == 0 {
+            return Some(Self {
+                ptr: core::ptr::NonNull::dangling().as_ptr(),
+                len: 0,
+            });
+        }
+        let ptr = unsafe { malloc(len) };
+        if ptr.is_null() {
+            return None;
+        }
+        unsafe { core::ptr::write_bytes(ptr, 0, len) };
+        Some(Self { ptr, len })
+    }
+
+    #[inline]
+    pub(crate) fn as_slice(&self) -> &[u8] {
+        if self.len == 0 {
+            &[]
+        } else {
+            unsafe { core::slice::from_raw_parts(self.ptr, self.len) }
+        }
+    }
+
+    #[inline]
+    pub(crate) fn as_mut_slice(&mut self) -> &mut [u8] {
+        if self.len == 0 {
+            &mut []
+        } else {
+            unsafe { core::slice::from_raw_parts_mut(self.ptr, self.len) }
+        }
+    }
+}
+
+impl Drop for KernelBuf {
+    fn drop(&mut self) {
+        if self.len != 0 {
+            unsafe { free(self.ptr) };
+        }
+    }
+}
+
+/// Копирует `len` байт из user-space в bounce-буфер ядра и передаёт замыканию
+/// исключительно срез памяти ядра (без живых ссылок на память user-space).
+pub(crate) fn copy_user_bytes_in<R>(
+    uptr: u64,
+    len: u64,
+    f: impl FnOnce(&[u8]) -> R,
+) -> Option<R> {
     if len == 0 {
         return Some(f(&[]));
     }
-    if !is_user_range(uptr, len) || unsafe { user_ptr_ok(uptr, len) } == 0 {
+    let len_usize = usize::try_from(len).ok()?;
+    if !user_range_readable(uptr, len) {
         return None;
     }
-    let len_usize = usize::try_from(len).ok()?;
-    let _smap = SmapGuard::new();
-    let slice = unsafe { core::slice::from_raw_parts(uptr as *const u8, len_usize) };
-    Some(f(slice))
-}
-
-/// Безопасный scoped-доступ на запись к буферу пользователя под `SmapGuard`.
-#[inline]
-pub(crate) fn with_user_bytes_mut<R>(
-    uptr: u64,
-    len: u64,
-    f: impl FnOnce(&mut [u8]) -> R,
-) -> Option<R> {
-    if len == 0 {
-        return Some(f(&mut []));
+    if len_usize <= USER_BOUNCE_STACK_LEN {
+        let mut sbuf = [0u8; USER_BOUNCE_STACK_LEN];
+        let dst = &mut sbuf[..len_usize];
+        if !copy_bytes_from_user(uptr, dst) {
+            return None;
+        }
+        Some(f(dst))
+    } else {
+        let mut kbuf = KernelBuf::new_zeroed(len_usize)?;
+        if !copy_bytes_from_user(uptr, kbuf.as_mut_slice()) {
+            return None;
+        }
+        Some(f(kbuf.as_slice()))
     }
-    if !is_user_range(uptr, len) || unsafe { user_ptr_ok_write(uptr, len) } == 0 {
-        return None;
-    }
-    let len_usize = usize::try_from(len).ok()?;
-    let _smap = SmapGuard::new();
-    let slice = unsafe { core::slice::from_raw_parts_mut(uptr as *mut u8, len_usize) };
-    Some(f(slice))
 }
 
 pub(crate) fn copy_user_cstr<'a>(uptr: u64, dst: &'a mut [u8]) -> Option<&'a str> {

@@ -68,6 +68,8 @@ int init_amdgpu(void) {
     /* 4. Этап 1a: строго read-only диагностика DCE 11.2 / GMC 8.1 */
     if (g_amdgpu_dev.initialized && g_amdgpu_dev.family == AMDGPU_FAMILY_VI) {
         amdgpu_dce_probe_readonly(&g_amdgpu_dev);
+        amdgpu_dce_i2c_probe_edid(&g_amdgpu_dev);
+        amdgpu_dce_test_gop_display(&g_amdgpu_dev);
     }
 
     amdgpu_log_str("[AMDGPU] === Stage 0 finished (ready=");

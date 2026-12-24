@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include "display_manager.h"
+#include "../drivers/amdgpu/amdgpu_dce.h"
 #include "../drivers/virtio/virtio_pci.h"
 
 #define DM_SCREEN_RESOURCE_ID                  1
@@ -246,6 +247,9 @@ int display_manager_init_hardware_cursor(void *cursor_rgba_buffer) {
 }
 
 int display_manager_move_cursor(uint32_t x, uint32_t y) {
+    if (amdgpu_dce_is_active()) {
+        return amdgpu_dce_move_cursor_active(x, y);
+    }
     if (!virtio_gpu_is_ready()) return -1;
 
     global_dma_cursor_cmd.type = DM_CMD_MOVE_CURSOR;

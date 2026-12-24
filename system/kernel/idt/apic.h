@@ -10,5 +10,6 @@ void init_ioapic(void);
 
 uint8_t lapic_get_id(void);
 void lapic_send_ipi(uint8_t apic_id, uint32_t icr_low);
+void lapic_send_fixed_ipi(uint8_t apic_id, uint8_t vector);
 void lapic_send_init(uint8_t apic_id);
 void lapic_send_sipi(uint8_t apic_id, uint8_t vector);

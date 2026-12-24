@@ -1,6 +1,6 @@
 use core::mem::{size_of, zeroed};
 use core::ptr;
-use crate::ffi::{free, malloc, realloc, sched_wake_task};
+use crate::ffi::{free, malloc, realloc, sched_wake_task, user_ptr_ok, vm_virt_to_phys};
 use crate::sync::IrqSpinlock;
 
 /// Расширяемый вектор в куче для `#[no_std]` без `extern crate alloc`.
@@ -242,14 +242,23 @@ impl<T: Send + 'static> SlotArena<T> {
     }
 }
 
-/// Striped futex queues (64 buckets hashed by uaddr) so futex wait/wake on different addresses
+/// Striped futex queues (64 buckets hashed by FutexKey) so futex wait/wake on different keys
 /// never contend across CPU cores.
 pub(in crate::posix) const FUTEX_BUCKETS: usize = 64;
+
+/// Ключ futex:
+/// - `Private`: привязан к (tgid, uaddr) для FUTEX_PRIVATE_FLAG.
+/// - `Shared`: привязан к физическому адресу страницы + смещению для разделяемой памяти.
+#[derive(Copy, Clone, Eq, PartialEq)]
+pub(in crate::posix) enum FutexKey {
+    Private { tgid: usize, uaddr: u64 },
+    Shared { phys: u64 },
+}
 
 #[derive(Copy, Clone)]
 pub(in crate::posix) struct FutexEntry {
     pub(in crate::posix) tid: usize,
-    pub(in crate::posix) uaddr: u64,
+    pub(in crate::posix) key: FutexKey,
 }
 
 pub(in crate::posix) struct FutexBucket {
@@ -268,24 +277,54 @@ pub(in crate::posix) static FUTEX_QUEUES: [IrqSpinlock<FutexBucket>; FUTEX_BUCKE
     [const { IrqSpinlock::new(FutexBucket::new()) }; FUTEX_BUCKETS];
 
 #[inline]
-pub(in crate::posix) fn futex_bucket_idx(uaddr: u64) -> usize {
-    ((uaddr >> 2) as usize) % FUTEX_BUCKETS
+pub(in crate::posix) fn futex_resolve_key(
+    uaddr: u64,
+    tgid: usize,
+    is_private: bool,
+) -> Option<FutexKey> {
+    if uaddr == 0 || (uaddr & 3) != 0 {
+        return None;
+    }
+    if is_private {
+        Some(FutexKey::Private { tgid, uaddr })
+    } else {
+        if unsafe { user_ptr_ok(uaddr, 4) } == 0 {
+            return None;
+        }
+        let phys = unsafe { vm_virt_to_phys(uaddr) };
+        if phys == 0 {
+            None
+        } else {
+            Some(FutexKey::Shared { phys })
+        }
+    }
 }
 
-pub(in crate::posix) fn futex_register_waiter(tid: usize, uaddr: u64) {
-    let b = futex_bucket_idx(uaddr);
+#[inline]
+pub(in crate::posix) fn futex_bucket_idx(key: FutexKey) -> usize {
+    let h = match key {
+        FutexKey::Private { tgid, uaddr } => {
+            ((uaddr >> 2) as usize) ^ tgid.wrapping_mul(0x9e37_79b1)
+        }
+        FutexKey::Shared { phys } => ((phys >> 2) as usize) ^ 0x517c_c1b7,
+    };
+    h % FUTEX_BUCKETS
+}
+
+pub(in crate::posix) fn futex_register_waiter(tid: usize, key: FutexKey) {
+    let b = futex_bucket_idx(key);
     let mut bucket = FUTEX_QUEUES[b].lock();
     for e in bucket.waiters.as_mut_slice().iter_mut() {
         if e.tid == tid {
-            e.uaddr = uaddr;
+            e.key = key;
             return;
         }
     }
-    let _ = bucket.waiters.push(FutexEntry { tid, uaddr });
+    let _ = bucket.waiters.push(FutexEntry { tid, key });
 }
 
-pub(in crate::posix) fn futex_unregister_waiter(tid: usize, uaddr: u64) {
-    let b = futex_bucket_idx(uaddr);
+pub(in crate::posix) fn futex_unregister_waiter(tid: usize, key: FutexKey) {
+    let b = futex_bucket_idx(key);
     let mut bucket = FUTEX_QUEUES[b].lock();
     let len = bucket.waiters.len();
     let slice = bucket.waiters.as_mut_slice();
@@ -300,11 +339,11 @@ pub(in crate::posix) fn futex_unregister_waiter(tid: usize, uaddr: u64) {
     }
 }
 
-pub(in crate::posix) fn futex_is_waiting(tid: usize, uaddr: u64) -> bool {
-    let b = futex_bucket_idx(uaddr);
+pub(in crate::posix) fn futex_is_waiting(tid: usize, key: FutexKey) -> bool {
+    let b = futex_bucket_idx(key);
     let bucket = FUTEX_QUEUES[b].lock();
     for e in bucket.waiters.as_slice().iter() {
-        if e.tid == tid && e.uaddr == uaddr {
+        if e.tid == tid && e.key == key {
             return true;
         }
     }
@@ -329,99 +368,149 @@ pub(in crate::posix) fn futex_cleanup_tid(tid: usize) {
     }
 }
 
-pub(in crate::posix) fn futex_wake_addr(uaddr: u64, max_wake: usize) -> i64 {
-    let b = futex_bucket_idx(uaddr);
+const FUTEX_WAKE_BATCH: usize = 64;
+
+pub(in crate::posix) fn futex_wake_key(key: FutexKey, max_wake: usize) -> i64 {
+    let b = futex_bucket_idx(key);
     let mut woken = 0usize;
-    let mut bucket = FUTEX_QUEUES[b].lock();
-    let mut len = bucket.waiters.len();
-    let mut i = 0;
-    while i < len && woken < max_wake {
-        let ent = bucket.waiters.as_slice()[i];
-        if ent.uaddr == uaddr {
-            let last = bucket.waiters.as_slice()[len - 1];
-            bucket.waiters.as_mut_slice()[i] = last;
-            bucket.waiters.len = len - 1;
-            len -= 1;
-            if unsafe { sched_wake_task(ent.tid as i32) } != 0 {
+    let mut remaining = max_wake;
+
+    // Снимаем ожидающих батчами и вызываем sched_wake_task уже после отпускания
+    // FUTEX_QUEUES[b].lock(), чтобы соблюдать строгий порядок блокировок (sched_lock > futex_bucket_lock).
+    while remaining > 0 {
+        let mut batch = [0i32; FUTEX_WAKE_BATCH];
+        let mut batch_len = 0usize;
+        let limit = remaining.min(FUTEX_WAKE_BATCH);
+        {
+            let mut bucket = FUTEX_QUEUES[b].lock();
+            let mut len = bucket.waiters.len();
+            let mut i = 0;
+            while i < len && batch_len < limit {
+                let ent = bucket.waiters.as_slice()[i];
+                if ent.key == key {
+                    let last = bucket.waiters.as_slice()[len - 1];
+                    bucket.waiters.as_mut_slice()[i] = last;
+                    bucket.waiters.len = len - 1;
+                    len -= 1;
+                    batch[batch_len] = ent.tid as i32;
+                    batch_len += 1;
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        if batch_len == 0 {
+            break;
+        }
+        remaining -= batch_len;
+        for &tid in &batch[..batch_len] {
+            if unsafe { sched_wake_task(tid) } != 0 {
                 woken += 1;
             }
-        } else {
-            i += 1;
+        }
+        if batch_len < limit {
+            break;
         }
     }
     woken as i64
 }
 
-pub(in crate::posix) fn futex_requeue(
-    uaddr: u64,
-    uaddr2: u64,
+pub(in crate::posix) fn futex_requeue_key(
+    key: FutexKey,
+    key2: FutexKey,
     max_wake: usize,
     max_requeue: usize,
 ) -> i64 {
-    let b1 = futex_bucket_idx(uaddr);
-    let b2 = futex_bucket_idx(uaddr2);
+    let b1 = futex_bucket_idx(key);
+    let b2 = futex_bucket_idx(key2);
     let mut woken = 0usize;
     let mut requeued = 0usize;
+    let mut remaining_wake = max_wake;
+    let mut remaining_requeue = max_requeue;
 
-    if b1 == b2 {
-        let mut bucket = FUTEX_QUEUES[b1].lock();
-        let mut len = bucket.waiters.len();
-        let mut i = 0;
-        while i < len {
-            let ent = bucket.waiters.as_slice()[i];
-            if ent.uaddr == uaddr {
-                if woken < max_wake {
-                    let last = bucket.waiters.as_slice()[len - 1];
-                    bucket.waiters.as_mut_slice()[i] = last;
-                    bucket.waiters.len = len - 1;
-                    len -= 1;
-                    if unsafe { sched_wake_task(ent.tid as i32) } != 0 {
-                        woken += 1;
+    loop {
+        let mut batch = [0i32; FUTEX_WAKE_BATCH];
+        let mut batch_len = 0usize;
+        let wake_limit = remaining_wake.min(FUTEX_WAKE_BATCH);
+        let mut need_more_wake_pass = false;
+
+        if b1 == b2 {
+            let mut bucket = FUTEX_QUEUES[b1].lock();
+            let mut len = bucket.waiters.len();
+            let mut i = 0;
+            while i < len {
+                let ent = bucket.waiters.as_slice()[i];
+                if ent.key == key {
+                    if batch_len < wake_limit {
+                        let last = bucket.waiters.as_slice()[len - 1];
+                        bucket.waiters.as_mut_slice()[i] = last;
+                        bucket.waiters.len = len - 1;
+                        len -= 1;
+                        batch[batch_len] = ent.tid as i32;
+                        batch_len += 1;
+                        continue;
+                    } else if remaining_wake > wake_limit {
+                        need_more_wake_pass = true;
+                        break;
+                    } else if remaining_requeue > 0 {
+                        bucket.waiters.as_mut_slice()[i].key = key2;
+                        requeued += 1;
+                        remaining_requeue -= 1;
                     }
-                    continue;
-                } else if requeued < max_requeue {
-                    bucket.waiters.as_mut_slice()[i].uaddr = uaddr2;
-                    requeued += 1;
                 }
+                i += 1;
             }
-            i += 1;
+        } else {
+            let (mut g1, mut g2) = if b1 < b2 {
+                (FUTEX_QUEUES[b1].lock(), FUTEX_QUEUES[b2].lock())
+            } else {
+                let g2 = FUTEX_QUEUES[b2].lock();
+                let g1 = FUTEX_QUEUES[b1].lock();
+                (g1, g2)
+            };
+            let mut len = g1.waiters.len();
+            let mut i = 0;
+            while i < len {
+                let ent = g1.waiters.as_slice()[i];
+                if ent.key == key {
+                    if batch_len < wake_limit {
+                        let last = g1.waiters.as_slice()[len - 1];
+                        g1.waiters.as_mut_slice()[i] = last;
+                        g1.waiters.len = len - 1;
+                        len -= 1;
+                        batch[batch_len] = ent.tid as i32;
+                        batch_len += 1;
+                        continue;
+                    } else if remaining_wake > wake_limit {
+                        need_more_wake_pass = true;
+                        break;
+                    } else if remaining_requeue > 0 {
+                        let last = g1.waiters.as_slice()[len - 1];
+                        g1.waiters.as_mut_slice()[i] = last;
+                        g1.waiters.len = len - 1;
+                        len -= 1;
+                        let _ = g2.waiters.push(FutexEntry { tid: ent.tid, key: key2 });
+                        requeued += 1;
+                        remaining_requeue -= 1;
+                        continue;
+                    }
+                }
+                i += 1;
+            }
         }
-        return (woken + requeued) as i64;
+
+        remaining_wake -= batch_len;
+        for &tid in &batch[..batch_len] {
+            if unsafe { sched_wake_task(tid) } != 0 {
+                woken += 1;
+            }
+        }
+
+        if !need_more_wake_pass {
+            break;
+        }
     }
 
-    let (mut g1, mut g2) = if b1 < b2 {
-        (FUTEX_QUEUES[b1].lock(), FUTEX_QUEUES[b2].lock())
-    } else {
-        let g2 = FUTEX_QUEUES[b2].lock();
-        let g1 = FUTEX_QUEUES[b1].lock();
-        (g1, g2)
-    };
-    let mut len = g1.waiters.len();
-    let mut i = 0;
-    while i < len {
-        let ent = g1.waiters.as_slice()[i];
-        if ent.uaddr == uaddr {
-            if woken < max_wake {
-                let last = g1.waiters.as_slice()[len - 1];
-                g1.waiters.as_mut_slice()[i] = last;
-                g1.waiters.len = len - 1;
-                len -= 1;
-                if unsafe { sched_wake_task(ent.tid as i32) } != 0 {
-                    woken += 1;
-                }
-                continue;
-            } else if requeued < max_requeue {
-                let last = g1.waiters.as_slice()[len - 1];
-                g1.waiters.as_mut_slice()[i] = last;
-                g1.waiters.len = len - 1;
-                len -= 1;
-                let _ = g2.waiters.push(FutexEntry { tid: ent.tid, uaddr: uaddr2 });
-                requeued += 1;
-                continue;
-            }
-        }
-        i += 1;
-    }
     (woken + requeued) as i64
 }
 
@@ -455,14 +544,102 @@ pub(in crate::posix) fn set_poll_waiter(tid: usize, waiting: bool) {
     }
 }
 
-pub(in crate::posix) fn wake_poll_waiters() {
-    let mut pw = POLL_WAITERS.lock();
-    let n = pw.tids.len();
-    for i in 0..n {
-        let tid = pw.tids.as_slice()[i];
-        let _ = unsafe { sched_wake_task(tid as i32) };
+pub(in crate::posix) const WAITQ_INLINE_CAP: usize = 16;
+
+/// Фиксированная очередь ожидания для PipeChan / UnixSock (zero-alloc, Copy).
+/// При переполнении свыше 16 ожидающих выставляет флаг `overflow` и при пробуждении
+/// дополнительно будит глобальный список POLL_WAITERS.
+#[derive(Copy, Clone)]
+pub(in crate::posix) struct WaitQueue {
+    tids: [i32; WAITQ_INLINE_CAP],
+    len: u8,
+    overflow: bool,
+}
+
+impl WaitQueue {
+    pub(in crate::posix) const fn new() -> Self {
+        Self {
+            tids: [0; WAITQ_INLINE_CAP],
+            len: 0,
+            overflow: false,
+        }
     }
-    pw.tids.clear();
+
+    pub(in crate::posix) fn add(&mut self, tid: usize) {
+        let t = tid as i32;
+        let n = self.len as usize;
+        for i in 0..n {
+            if self.tids[i] == t {
+                return;
+            }
+        }
+        if n < WAITQ_INLINE_CAP {
+            self.tids[n] = t;
+            self.len = (n + 1) as u8;
+        } else {
+            self.overflow = true;
+        }
+    }
+
+    pub(in crate::posix) fn remove(&mut self, tid: usize) {
+        let t = tid as i32;
+        let n = self.len as usize;
+        for i in 0..n {
+            if self.tids[i] == t {
+                self.tids[i] = self.tids[n - 1];
+                self.len = (n - 1) as u8;
+                return;
+            }
+        }
+    }
+
+    /// Извлекает ожидающих в буфер на стеке, чтобы вызвать `sched_wake_task` вне блокировки объекта.
+    pub(in crate::posix) fn drain(&mut self, out: &mut [i32; WAITQ_INLINE_CAP]) -> (usize, bool) {
+        let n = self.len as usize;
+        for i in 0..n {
+            out[i] = self.tids[i];
+        }
+        let ov = self.overflow;
+        self.len = 0;
+        self.overflow = false;
+        (n, ov)
+    }
+}
+
+pub(in crate::posix) fn wake_waitqueue_batch(batch: &[i32], overflow: bool) {
+    for &tid in batch {
+        let _ = unsafe { sched_wake_task(tid) };
+    }
+    if overflow {
+        wake_poll_waiters();
+    }
+}
+
+pub(in crate::posix) fn wake_poll_waiters() {
+    const BATCH: usize = 64;
+    loop {
+        let mut batch = [0i32; BATCH];
+        let mut batch_len = 0usize;
+        {
+            let mut pw = POLL_WAITERS.lock();
+            while batch_len < BATCH && pw.tids.len() > 0 {
+                let last_idx = pw.tids.len() - 1;
+                batch[batch_len] = pw.tids.as_slice()[last_idx] as i32;
+                pw.tids.len = last_idx;
+                batch_len += 1;
+            }
+        }
+        if batch_len == 0 {
+            break;
+        }
+        // Будим строго вне POLL_WAITERS.lock() для соблюдения порядка блокировок.
+        for &tid in &batch[..batch_len] {
+            let _ = unsafe { sched_wake_task(tid) };
+        }
+        if batch_len < BATCH {
+            break;
+        }
+    }
 }
 
 /// Dedicated Ext4 I/O scratch state so disk reads/writes don't block other POSIX syscalls.

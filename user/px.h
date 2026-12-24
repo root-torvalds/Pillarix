@@ -1,5 +1,10 @@
 #pragma once
-#include <stdint.h>
+#include "../include/uapi/types.h"
+#include "../include/uapi/syscall.h"
+#include "../include/uapi/proc.h"
+#include "../include/uapi/mm.h"
+#include "../include/uapi/ipc.h"
+#include "../include/uapi/gfx.h"
 
 #define MOUSE_LEFT   1
 #define MOUSE_RIGHT  2
@@ -11,10 +16,7 @@
     __attribute__((section(".plx_icon"), used, aligned(1))) \
     static const struct { char magic[4]; char name[28]; } _px_icon_meta = { {'I','C','O','N'}, icon_name }
 
-typedef struct __attribute__((packed)) {
-    uint32_t a, b, c, d;
-    uint8_t  r, g, bl, al;
-} PxGfxArgs;
+typedef px_gfx_args_t PxGfxArgs;
 
 typedef struct __attribute__((packed)) {
     uint32_t x;
@@ -39,34 +41,18 @@ typedef struct __attribute__((packed)) {
     uint32_t tick;
 } PxMouseEv;
 
-typedef struct __attribute__((packed)) {
-    uint64_t text;
-    uint32_t x, y;
-    uint8_t  r, g, b, a;
-} PxTextArgs;
+typedef px_text_args_t PxTextArgs;
 
-typedef struct __attribute__((packed)) {
-    uint32_t x, y, w, h;
-    uint32_t xRadius, yRadius, mode;
-    uint8_t  r, g, b, a;
-} PxRoundRectArgs;
+typedef px_round_rect_args_t PxRoundRectArgs;
 
-typedef struct __attribute__((packed)) {
-    uint32_t x, y, w, h;
-    int32_t  startAngle, spanAngle;
-    uint8_t  r, g, b, a;
-} PxArcArgs;
+typedef px_arc_args_t PxArcArgs;
 
 typedef struct __attribute__((packed)) {
     char    name[256];
     uint8_t file_type;
 } PxDirEntry;
 
-typedef struct __attribute__((packed)) {
-    uint32_t cpu_id;
-    uint32_t task_count;
-    uint64_t ticks;
-} PxCpuInfo;
+typedef px_cpu_info_t PxCpuInfo;
 
 typedef struct {
     int id;
@@ -78,13 +64,7 @@ typedef struct {
 } PxTaskInfo;
 
 static inline int64_t syscall3(uint64_t n, uint64_t a1, uint64_t a2, uint64_t a3) {
-    int64_t ret;
-    uint64_t d1, d2, d3;
-    __asm__ volatile("int $0x80"
-    : "=a"(ret), "=D"(d1), "=S"(d2), "=d"(d3)
-    : "a"(n), "1"(a1), "2"(a2), "3"(a3)
-    : "rcx", "r8", "r9", "r10", "r11", "memory");
-    return ret;
+    return px_syscall3(n, a1, a2, a3);
 }
 
 static inline void sys_exit(int code) { syscall3(0, (uint64_t)code, 0, 0); }
@@ -107,12 +87,7 @@ static inline void printf(const char* s) {
 #endif
 
 static inline void sys_yield(void) { syscall3(17, 0, 0, 0); }
-typedef struct {
-    uint32_t width;
-    uint32_t height;
-    uint32_t pitch;
-    uint32_t bpp;
-} PxScreenInfo;
+typedef px_screen_info_t PxScreenInfo;
 static inline void sys_sleep_ms(uint64_t ms) { syscall3(40, ms, 0, 0); }
 static inline int sys_screen_info(PxScreenInfo* out) { return (int)syscall3(41, (uint64_t)out, 0, 0); }
 static inline int sys_spawn_async(const char* p, const char* args) { return (int)syscall3(42, (uint64_t)p, (uint64_t)args, 0); }
@@ -163,7 +138,7 @@ static inline void fillScreen(uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
 }
 static inline void drawText(const char* text, uint32_t x, uint32_t y,
                             uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
-    PxTextArgs args = { (uint64_t)text, x, y, r, g, b, a };
+    PxTextArgs args = { (uint64_t)text, x, y, r, g, b, a, 0 };
     syscall3(8, (uint64_t)&args, 0, 0);
 }
 static inline void drawEllipse(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
@@ -241,39 +216,11 @@ typedef struct {
     uint64_t buf_va;
 } __attribute__((packed)) PxVirtioCfgReq;
 
-typedef struct {
-    uint32_t op;
-    uint32_t flags;
-    uint64_t arg0;
-    uint64_t arg1;
-    uint64_t arg2;
-    uint64_t arg3;
-    uint64_t data_ptr;
-    uint32_t data_len;
-    uint32_t out_cap;
-    uint64_t out_ptr;
-    uint32_t out_len;
-    uint32_t reserved;
-} PxSvcMsg;
+typedef px_svc_msg_t PxSvcMsg;
 
-typedef struct {
-    uint32_t req_id;
-    uint32_t op;
-    uint64_t arg0;
-    uint64_t arg1;
-    uint64_t arg2;
-    uint64_t arg3;
-    uint32_t shm_off;
-    uint32_t data_len;
-    uint32_t out_cap;
-    int32_t  caller_tid;
-} PxSvcReq;
+typedef px_svc_req_t PxSvcReq;
 
-typedef struct {
-    int64_t  ret_val;
-    uint32_t out_len;
-    uint32_t reserved;
-} PxSvcReply;
+typedef px_svc_reply_t PxSvcReply;
 
 static inline uint8_t  sys_inb(uint16_t port) { return (uint8_t)syscall3(43, port, 1, 0); }
 static inline uint16_t sys_inw(uint16_t port) { return (uint16_t)syscall3(43, port, 2, 0); }

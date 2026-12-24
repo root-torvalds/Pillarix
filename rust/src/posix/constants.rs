@@ -118,6 +118,7 @@ pub(in crate::posix) const FUTEX_CMP_REQUEUE: u64 = 4;
 pub(in crate::posix) const FUTEX_WAKE_OP: u64 = 5;
 pub(in crate::posix) const FUTEX_WAIT_BITSET: u64 = 9;
 pub(in crate::posix) const FUTEX_WAKE_BITSET: u64 = 10;
+pub(in crate::posix) const FUTEX_PRIVATE_FLAG: u64 = 128;
 
 // Флаги clone
 pub(in crate::posix) const CLONE_VM: u64 = 0x0000_0100;

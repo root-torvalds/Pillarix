@@ -4,10 +4,13 @@
 #define TASK_KSTACK_SIZE (16 * 1024)
 
 extern void posix_cleanup_task(int tid);
+extern void exec_release_task_slot(int tid);
 
 /*
- * SMP-планировщик (EEVDF с бустом интерактивных задач и work stealing).
- * Поддерживает группы потоков (tgid), clone/fork, futex-блокировки и fs_base.
+ * SMP-планировщик (EEVDF с бустом интерактивных задач, per-CPU runqueues и work stealing).
+ *
+ * Порядок блокировок (ARCHITECTURE.md):
+ *   task_table_lock -> runqueue_lock[cpu] -> vm_lock -> shm_lock -> futex_bucket_lock -> fd_lock
  */
 typedef struct {
     int id;
@@ -15,6 +18,12 @@ typedef struct {
     int cpu_id;
     int is_user;
     int wake_pending;
+    int on_cpu;              /* 1, пока задача выполняется на любом CPU (task_kstacks активен) */
+    int needs_reap;          /* 1, если требуется posix_cleanup_task вне lock */
+    int zombie_after_reap;   /* 1, если лидер группы должен стать TASK_ZOMBIE после reap */
+    int in_rq;               /* 1, если задача находится в runqueues[cpu_id] */
+    int rq_prev;
+    int rq_next;
     task_state_t state;
     uint64_t rsp;
     uint64_t kstack_top;
@@ -39,15 +48,32 @@ typedef struct {
     uint8_t  prio;
 } task_t;
 
+typedef struct __attribute__((aligned(64))) {
+    ticket_lock_t lock;
+    int head;
+    int tail;
+    int count;
+    int cur_tid;
+    uint64_t idle_rsp;
+    uint64_t ticks;
+    uint64_t min_vruntime;
+    uint64_t weighted_load;
+} per_cpu_rq_t;
+
 static task_t tasks[MAX_TASKS];
 static uint8_t task_kstacks[MAX_TASKS][TASK_KSTACK_SIZE] __attribute__((aligned(16)));
 
-static int cpu_current_task[MAX_CPUS];
-static uint64_t cpu_idle_rsp[MAX_CPUS];
-static uint64_t cpu_ticks[MAX_CPUS];
-static uint64_t cpu_min_vruntime[MAX_CPUS];
+static ticket_lock_t task_table_lock = TICKET_LOCK_INIT;
+static per_cpu_rq_t runqueues[MAX_CPUS];
+
 static int sched_ready = 0;
 static uint64_t kernel_cr3 = 0;
+static int reaper_tid = -1;
+static volatile int reap_pending = 0;
+static volatile int sleeping_count = 0;
+
+/* Wait-queue для sched_wait (вместо busy-yield). */
+static wait_queue_t exit_waitq = WAIT_QUEUE_INIT;
 
 static inline uint64_t read_cr3_reg(void) {
     uint64_t v;
@@ -62,8 +88,6 @@ static inline void switch_cr3_if_needed(uint64_t target) {
         __asm__ volatile("mov %0, %%cr3" :: "r"(target) : "memory");
     }
 }
-
-static spinlock_t sched_lock = SPINLOCK_INIT;
 
 static void copy_name(char* dst, const char* src) {
     int i = 0;
@@ -90,13 +114,198 @@ static void kthread_exit_trampoline(void) {
     while (1) { __asm__ volatile("hlt"); }
 }
 
+/* ==================== Per-CPU Runqueue Helpers ==================== */
+
+static void rq_enqueue_locked(per_cpu_rq_t* rq, int tid) {
+    if (tid < 0 || tid >= MAX_TASKS) return;
+    task_t* t = &tasks[tid];
+    if (t->in_rq) return;
+
+    t->rq_prev = rq->tail;
+    t->rq_next = -1;
+    if (rq->tail >= 0) {
+        tasks[rq->tail].rq_next = tid;
+    } else {
+        rq->head = tid;
+    }
+    rq->tail = tid;
+    t->in_rq = 1;
+    rq->count++;
+    rq->weighted_load += t->weight ? t->weight : 1024ULL;
+}
+
+static void rq_dequeue_locked(per_cpu_rq_t* rq, int tid) {
+    if (tid < 0 || tid >= MAX_TASKS) return;
+    task_t* t = &tasks[tid];
+    if (!t->in_rq) return;
+
+    if (t->rq_prev >= 0) {
+        tasks[t->rq_prev].rq_next = t->rq_next;
+    } else {
+        rq->head = t->rq_next;
+    }
+    if (t->rq_next >= 0) {
+        tasks[t->rq_next].rq_prev = t->rq_prev;
+    } else {
+        rq->tail = t->rq_prev;
+    }
+    t->rq_prev = -1;
+    t->rq_next = -1;
+    t->in_rq = 0;
+    if (rq->count > 0) rq->count--;
+    uint64_t w = t->weight ? t->weight : 1024ULL;
+    rq->weighted_load = (rq->weighted_load >= w) ? (rq->weighted_load - w) : 0;
+}
+
+static void enqueue_task_on_cpu(int cpu_id, int tid) {
+    if (cpu_id < 0 || cpu_id >= MAX_CPUS) return;
+    per_cpu_rq_t* rq = &runqueues[cpu_id];
+    ticket_lock(&rq->lock);
+    rq_enqueue_locked(rq, tid);
+    ticket_unlock(&rq->lock);
+}
+
+static void dequeue_task_from_cpu(int cpu_id, int tid) {
+    if (cpu_id < 0 || cpu_id >= MAX_CPUS) return;
+    per_cpu_rq_t* rq = &runqueues[cpu_id];
+    ticket_lock(&rq->lock);
+    rq_dequeue_locked(rq, tid);
+    ticket_unlock(&rq->lock);
+}
+
+/* Вызывается под task_table_lock; соблюдает порядок task_table_lock -> runqueue_lock[cpu]. */
+static void make_task_runnable_locked(int tid, uint32_t boost) {
+    if (tid < 0 || tid >= MAX_TASKS) return;
+    task_t* t = &tasks[tid];
+    int cpu = t->cpu_id;
+    if (cpu < 0 || cpu >= MAX_CPUS) cpu = 0;
+    if (t->sleep_until_tick != 0) {
+        t->sleep_until_tick = 0;
+        if (sleeping_count > 0) __sync_sub_and_fetch(&sleeping_count, 1);
+    }
+    t->state = TASK_RUNNABLE;
+    if (boost > 0) t->boost_ticks = boost;
+    per_cpu_rq_t* rq = &runqueues[cpu];
+    ticket_lock(&rq->lock);
+    rq_enqueue_locked(rq, tid);
+    ticket_unlock(&rq->lock);
+}
+
+/* ==================== Wait-Queue API (P2.2) ==================== */
+
+void wq_init(wait_queue_t* wq) {
+    if (!wq) return;
+    ticket_lock_init(&wq->lock);
+    wq->count = 0;
+}
+
+void wq_add(wait_queue_t* wq, int tid) {
+    if (!wq || tid < 0 || tid >= MAX_TASKS) return;
+    uint64_t flags = ticket_lock_irqsave(&wq->lock);
+    for (int i = 0; i < wq->count; i++) {
+        if (wq->tids[i] == tid) {
+            ticket_unlock_irqrestore(&wq->lock, flags);
+            return;
+        }
+    }
+    if (wq->count < MAX_TASKS) {
+        wq->tids[wq->count++] = tid;
+    }
+    ticket_unlock_irqrestore(&wq->lock, flags);
+}
+
+void wq_remove(wait_queue_t* wq, int tid) {
+    if (!wq || tid < 0 || tid >= MAX_TASKS) return;
+    uint64_t flags = ticket_lock_irqsave(&wq->lock);
+    for (int i = 0; i < wq->count; i++) {
+        if (wq->tids[i] == tid) {
+            wq->tids[i] = wq->tids[--wq->count];
+            break;
+        }
+    }
+    ticket_unlock_irqrestore(&wq->lock, flags);
+}
+
+int wq_wake_one(wait_queue_t* wq) {
+    if (!wq) return 0;
+    int tid = -1;
+    uint64_t flags = ticket_lock_irqsave(&wq->lock);
+    if (wq->count > 0) {
+        tid = wq->tids[0];
+        wq->tids[0] = wq->tids[--wq->count];
+    }
+    ticket_unlock_irqrestore(&wq->lock, flags);
+    /* Будим задачу строго вне wq->lock, чтобы соблюдать порядок блокировок. */
+    if (tid >= 0) {
+        return sched_wake_task(tid);
+    }
+    return 0;
+}
+
+int wq_wake_all(wait_queue_t* wq) {
+    if (!wq) return 0;
+    int batch[MAX_TASKS];
+    int n = 0;
+    uint64_t flags = ticket_lock_irqsave(&wq->lock);
+    n = wq->count;
+    for (int i = 0; i < n; i++) {
+        batch[i] = wq->tids[i];
+    }
+    wq->count = 0;
+    ticket_unlock_irqrestore(&wq->lock, flags);
+    /* Будим всех ожидающих строго вне wq->lock. */
+    int woken = 0;
+    for (int i = 0; i < n; i++) {
+        if (sched_wake_task(batch[i])) woken++;
+    }
+    return woken;
+}
+
+/* ==================== Reaper ==================== */
+
+/* Вызывается под task_table_lock. */
+static void wake_reaper_locked(void) {
+    reap_pending = 1;
+    if (reaper_tid >= 0 && reaper_tid < MAX_TASKS) {
+        if (tasks[reaper_tid].state == TASK_BLOCKED) {
+            make_task_runnable_locked(reaper_tid, 4);
+        } else if (tasks[reaper_tid].state == TASK_RUNNABLE) {
+            tasks[reaper_tid].wake_pending = 1;
+        }
+    }
+}
+
+static void kthread_reaper_main(uint64_t arg) {
+    (void)arg;
+    while (1) {
+        if (sched_reap_dead_tasks()) {
+            sched_yield();
+            continue;
+        }
+        sched_prepare_block_current();
+        if (!reap_pending) {
+            sched_block_current();
+        } else {
+            sched_yield();
+        }
+    }
+}
+
+/* ==================== Init ==================== */
+
 void init_scheduler(void) {
-    uint64_t flags = spin_lock_irqsave(&sched_lock);
+    uint64_t flags = ticket_lock_irqsave(&task_table_lock);
     kernel_cr3 = read_cr3_reg();
     for (int i = 0; i < MAX_TASKS; i++) {
         tasks[i].id = i;
         tasks[i].tgid = i;
         tasks[i].wake_pending = 0;
+        tasks[i].on_cpu = 0;
+        tasks[i].needs_reap = 0;
+        tasks[i].zombie_after_reap = 0;
+        tasks[i].in_rq = 0;
+        tasks[i].rq_prev = -1;
+        tasks[i].rq_next = -1;
         tasks[i].state = TASK_FREE;
         tasks[i].kstack_top = (uint64_t)(task_kstacks[i] + TASK_KSTACK_SIZE);
         tasks[i].user_heap_start = 0;
@@ -113,43 +322,44 @@ void init_scheduler(void) {
         tasks[i].prio = PRIO_NORMAL;
     }
     for (int c = 0; c < MAX_CPUS; c++) {
-        cpu_current_task[c] = -1;
-        cpu_idle_rsp[c] = 0;
-        cpu_ticks[c] = 0;
-        cpu_min_vruntime[c] = 0;
+        ticket_lock_init(&runqueues[c].lock);
+        runqueues[c].head = -1;
+        runqueues[c].tail = -1;
+        runqueues[c].count = 0;
+        runqueues[c].cur_tid = -1;
+        runqueues[c].idle_rsp = 0;
+        runqueues[c].ticks = 0;
+        runqueues[c].min_vruntime = 0;
+        runqueues[c].weighted_load = 0;
     }
+    wq_init(&exit_waitq);
+    reaper_tid = -1;
+    reap_pending = 0;
+    sleeping_count = 0;
     sched_ready = 1;
-    spin_unlock_irqrestore(&sched_lock, flags);
-}
+    ticket_unlock_irqrestore(&task_table_lock, flags);
 
-static uint64_t cpu_weighted_load_locked(int cpu_id) {
-    uint64_t load = 0;
-    for (int i = 0; i < MAX_TASKS; i++) {
-        if (tasks[i].state == TASK_RUNNABLE && tasks[i].cpu_id == cpu_id) {
-            load += tasks[i].weight;
-        }
+    int rtid = sched_spawn_kthread("reaper", kthread_reaper_main, 0);
+    if (rtid >= 0 && rtid < MAX_TASKS) {
+        flags = ticket_lock_irqsave(&task_table_lock);
+        reaper_tid = rtid;
+        ticket_unlock_irqrestore(&task_table_lock, flags);
     }
-    return load;
 }
 
-static int count_tasks_on_cpu_locked(int cpu_id) {
-    int cnt = 0;
-    for (int i = 0; i < MAX_TASKS; i++) {
-        if (tasks[i].state == TASK_RUNNABLE && tasks[i].cpu_id == cpu_id) cnt++;
-    }
-    return cnt;
-}
+/* ==================== Load Balancing & EEVDF ==================== */
 
-static int pick_least_loaded_cpu_locked(void) {
+static int pick_least_loaded_cpu(void) {
     int ncpus = smp_cpu_count();
     if (ncpus < 1) ncpus = 1;
+    if (ncpus > MAX_CPUS) ncpus = MAX_CPUS;
 
     int best_cpu = 0;
-    uint64_t best_load = cpu_weighted_load_locked(0);
+    uint64_t best_load = __atomic_load_n(&runqueues[0].weighted_load, __ATOMIC_RELAXED);
 
     for (int c = 1; c < ncpus; c++) {
         if (!smp_is_cpu_online(c)) continue;
-        uint64_t load = cpu_weighted_load_locked(c);
+        uint64_t load = __atomic_load_n(&runqueues[c].weighted_load, __ATOMIC_RELAXED);
         if (load < best_load) {
             best_load = load;
             best_cpu = c;
@@ -158,15 +368,16 @@ static int pick_least_loaded_cpu_locked(void) {
     return best_cpu;
 }
 
-static int steal_task_for_cpu_locked(int target_cpu) {
+static int steal_task_for_cpu_locked(int target_cpu, per_cpu_rq_t* target_rq) {
     int ncpus = smp_cpu_count();
     if (ncpus <= 1) return -1;
+    if (ncpus > MAX_CPUS) ncpus = MAX_CPUS;
 
     int busiest_cpu = -1;
     int max_cnt = 1;
     for (int c = 0; c < ncpus; c++) {
         if (c == target_cpu || !smp_is_cpu_online(c)) continue;
-        int cnt = count_tasks_on_cpu_locked(c);
+        int cnt = __atomic_load_n(&runqueues[c].count, __ATOMIC_RELAXED);
         if (cnt > max_cnt) {
             max_cnt = cnt;
             busiest_cpu = c;
@@ -174,40 +385,79 @@ static int steal_task_for_cpu_locked(int target_cpu) {
     }
     if (busiest_cpu < 0) return -1;
 
-    int cur_on_busiest = cpu_current_task[busiest_cpu];
-    for (int i = 0; i < MAX_TASKS; i++) {
-        if (tasks[i].state == TASK_RUNNABLE && tasks[i].cpu_id == busiest_cpu && i != cur_on_busiest) {
-            tasks[i].cpu_id = target_cpu;
-            tasks[i].vruntime = cpu_min_vruntime[target_cpu];
-            return i;
+    per_cpu_rq_t* src_rq = &runqueues[busiest_cpu];
+    /* Неблокирующий trylock исключает deadlock при перехвате между двумя runqueue. */
+    if (!ticket_trylock(&src_rq->lock)) return -1;
+
+    int stolen = -1;
+    int cur_on_busiest = src_rq->cur_tid;
+    int tid = src_rq->head;
+    while (tid >= 0) {
+        int next = tasks[tid].rq_next;
+        if (tasks[tid].state == TASK_RUNNABLE && tid != cur_on_busiest && !tasks[tid].on_cpu) {
+            rq_dequeue_locked(src_rq, tid);
+            tasks[tid].cpu_id = target_cpu;
+            tasks[tid].vruntime = target_rq->min_vruntime;
+            rq_enqueue_locked(target_rq, tid);
+            stolen = tid;
+            break;
         }
+        tid = next;
     }
-    return -1;
+
+    ticket_unlock(&src_rq->lock);
+    return stolen;
 }
 
-static int pick_next_eevdf_locked(int cpu_id) {
+static int pick_next_eevdf_locked(per_cpu_rq_t* rq) {
     int best_tid = -1;
     uint64_t best_score = (uint64_t)-1;
     uint64_t min_vr = (uint64_t)-1;
+    int cur_on_cpu = rq->cur_tid;
 
-    for (int i = 0; i < MAX_TASKS; i++) {
-        if (tasks[i].state != TASK_RUNNABLE || tasks[i].cpu_id != cpu_id) continue;
-        if (tasks[i].vruntime < min_vr) min_vr = tasks[i].vruntime;
+    int tid = rq->head;
+    while (tid >= 0) {
+        int next = tasks[tid].rq_next;
+        if (tasks[tid].state != TASK_RUNNABLE) {
+            rq_dequeue_locked(rq, tid);
+            tid = next;
+            continue;
+        }
+        if (tasks[tid].on_cpu && tid != cur_on_cpu) {
+            tid = next;
+            continue;
+        }
+        if (tasks[tid].vruntime < min_vr) min_vr = tasks[tid].vruntime;
 
-        uint64_t eff_vr = tasks[i].vruntime;
-        if (tasks[i].boost_ticks > 0) {
+        uint64_t eff_vr = tasks[tid].vruntime;
+        if (tasks[tid].boost_ticks > 0) {
             eff_vr = (eff_vr > 4096) ? (eff_vr - 4096) : 0;
         }
         if (eff_vr < best_score) {
             best_score = eff_vr;
-            best_tid = i;
+            best_tid = tid;
         }
+        tid = next;
     }
 
     if (min_vr != (uint64_t)-1) {
-        cpu_min_vruntime[cpu_id] = min_vr;
+        rq->min_vruntime = min_vr;
     }
     return best_tid;
+}
+
+static void wakeup_expired_sleepers(void) {
+    if (__atomic_load_n(&sleeping_count, __ATOMIC_RELAXED) <= 0) return;
+
+    uint64_t total_t = sched_get_total_ticks();
+    uint64_t tflags = ticket_lock_irqsave(&task_table_lock);
+    for (int i = 0; i < MAX_TASKS; i++) {
+        if (tasks[i].state == TASK_BLOCKED && tasks[i].sleep_until_tick != 0 &&
+            total_t >= tasks[i].sleep_until_tick) {
+            make_task_runnable_locked(i, 3);
+        }
+    }
+    ticket_unlock_irqrestore(&task_table_lock, tflags);
 }
 
 static uint64_t sched_switch_internal(uint64_t current_rsp, int is_timer_tick) {
@@ -216,24 +466,19 @@ static uint64_t sched_switch_internal(uint64_t current_rsp, int is_timer_tick) {
     int cpu = smp_current_cpu();
     if (cpu < 0 || cpu >= MAX_CPUS) return current_rsp;
 
-    uint64_t flags = spin_lock_irqsave(&sched_lock);
-
-    if (is_timer_tick) {
-        cpu_ticks[cpu]++;
-        uint64_t total_t = 0;
-        int ncpus = smp_cpu_count();
-        for (int c = 0; c < ncpus; c++) total_t += cpu_ticks[c];
-        for (int i = 0; i < MAX_TASKS; i++) {
-            if (tasks[i].state == TASK_BLOCKED && tasks[i].sleep_until_tick != 0 &&
-                total_t >= tasks[i].sleep_until_tick) {
-                tasks[i].sleep_until_tick = 0;
-                tasks[i].state = TASK_RUNNABLE;
-                tasks[i].boost_ticks = 3;
-            }
-        }
+    /* Проверка спящих выполняется ДО захвата runqueues[cpu].lock (порядок task_table_lock -> rq->lock). */
+    if (is_timer_tick && cpu == 0) {
+        __atomic_fetch_add(&runqueues[cpu].ticks, 1, __ATOMIC_RELAXED);
+        wakeup_expired_sleepers();
+    } else if (is_timer_tick) {
+        __atomic_fetch_add(&runqueues[cpu].ticks, 1, __ATOMIC_RELAXED);
     }
 
-    int cur_tid = cpu_current_task[cpu];
+    per_cpu_rq_t* rq = &runqueues[cpu];
+    uint64_t flags = ticket_lock_irqsave(&rq->lock);
+
+    int cur_tid = rq->cur_tid;
+    int need_wake_reaper = 0;
     if (cur_tid >= 0 && cur_tid < MAX_TASKS) {
         task_t* cur = &tasks[cur_tid];
         cur->rsp = current_rsp;
@@ -246,7 +491,7 @@ static uint64_t sched_switch_internal(uint64_t current_rsp, int is_timer_tick) {
 
             if (cur->slice_left > 1) {
                 cur->slice_left--;
-                spin_unlock_irqrestore(&sched_lock, flags);
+                ticket_unlock_irqrestore(&rq->lock, flags);
                 return current_rsp;
             }
             cur->slice_left = cur->base_slice;
@@ -255,46 +500,76 @@ static uint64_t sched_switch_internal(uint64_t current_rsp, int is_timer_tick) {
             cur->slice_left = cur->base_slice;
         }
     } else {
-        cpu_idle_rsp[cpu] = current_rsp;
+        rq->idle_rsp = current_rsp;
     }
 
-    int next_tid = pick_next_eevdf_locked(cpu);
+    int next_tid = pick_next_eevdf_locked(rq);
     if (next_tid < 0) {
-        next_tid = steal_task_for_cpu_locked(cpu);
+        next_tid = steal_task_for_cpu_locked(cpu, rq);
     }
 
-    if (cpu == 0 && cur_tid >= 0 && !is_timer_tick && cpu_idle_rsp[0] != 0 && next_tid == cur_tid) {
-        cpu_current_task[cpu] = -1;
+    if (cpu == 0 && cur_tid >= 0 && !is_timer_tick && rq->idle_rsp != 0 && next_tid == cur_tid) {
+        tasks[cur_tid].on_cpu = 0;
+        if (tasks[cur_tid].state == TASK_DYING && tasks[cur_tid].needs_reap) {
+            need_wake_reaper = 1;
+        }
+        rq->cur_tid = -1;
         gdt_set_tss_rsp0(cpu, gdt_get_cpu_stack_top(cpu));
         gdt_set_fs_base(0);
         switch_cr3_if_needed(kernel_cr3);
-        uint64_t ret = cpu_idle_rsp[cpu];
-        spin_unlock_irqrestore(&sched_lock, flags);
+        uint64_t ret = rq->idle_rsp;
+        ticket_unlock_irqrestore(&rq->lock, flags);
+        if (need_wake_reaper) {
+            uint64_t tf = ticket_lock_irqsave(&task_table_lock);
+            wake_reaper_locked();
+            ticket_unlock_irqrestore(&task_table_lock, tf);
+        }
         return ret;
     }
 
     if (next_tid >= 0) {
-        cpu_current_task[cpu] = next_tid;
+        if (cur_tid >= 0 && cur_tid != next_tid) {
+            tasks[cur_tid].on_cpu = 0;
+            if (tasks[cur_tid].state == TASK_DYING && tasks[cur_tid].needs_reap) {
+                need_wake_reaper = 1;
+            }
+        }
+        tasks[next_tid].on_cpu = 1;
+        rq->cur_tid = next_tid;
         if (tasks[next_tid].slice_left == 0) tasks[next_tid].slice_left = tasks[next_tid].base_slice;
         gdt_set_tss_rsp0(cpu, tasks[next_tid].kstack_top);
         gdt_set_fs_base(tasks[next_tid].fs_base);
         switch_cr3_if_needed(tasks[next_tid].cr3 ? tasks[next_tid].cr3 : kernel_cr3);
         uint64_t ret = tasks[next_tid].rsp;
-        spin_unlock_irqrestore(&sched_lock, flags);
+        ticket_unlock_irqrestore(&rq->lock, flags);
+        if (need_wake_reaper) {
+            uint64_t tf = ticket_lock_irqsave(&task_table_lock);
+            wake_reaper_locked();
+            ticket_unlock_irqrestore(&task_table_lock, tf);
+        }
         return ret;
     }
 
-    if (cur_tid >= 0 && cpu_idle_rsp[cpu] != 0) {
-        cpu_current_task[cpu] = -1;
+    if (cur_tid >= 0 && rq->idle_rsp != 0) {
+        tasks[cur_tid].on_cpu = 0;
+        if (tasks[cur_tid].state == TASK_DYING && tasks[cur_tid].needs_reap) {
+            need_wake_reaper = 1;
+        }
+        rq->cur_tid = -1;
         gdt_set_tss_rsp0(cpu, gdt_get_cpu_stack_top(cpu));
         gdt_set_fs_base(0);
         switch_cr3_if_needed(kernel_cr3);
-        uint64_t ret = cpu_idle_rsp[cpu];
-        spin_unlock_irqrestore(&sched_lock, flags);
+        uint64_t ret = rq->idle_rsp;
+        ticket_unlock_irqrestore(&rq->lock, flags);
+        if (need_wake_reaper) {
+            uint64_t tf = ticket_lock_irqsave(&task_table_lock);
+            wake_reaper_locked();
+            ticket_unlock_irqrestore(&task_table_lock, tf);
+        }
         return ret;
     }
 
-    spin_unlock_irqrestore(&sched_lock, flags);
+    ticket_unlock_irqrestore(&rq->lock, flags);
     return current_rsp;
 }
 
@@ -310,10 +585,44 @@ void sched_yield(void) {
     __asm__ volatile("int $0x81");
 }
 
+/* ==================== Child Frame Builder (P2.3) ==================== */
+
+/*
+ * Формирует switch_frame_t на стеке дочернего потока/процесса из типизированного pt_regs_t
+ * родителя (без магических смещений ptop - 16..136).
+ */
+static uint64_t build_child_switch_frame(uint64_t ktop, const pt_regs_t* pregs, uint64_t child_rsp) {
+    switch_frame_t* sf = (switch_frame_t*)(ktop - sizeof(switch_frame_t));
+    sf->ss     = USER_DS;
+    sf->rsp    = (child_rsp != 0) ? child_rsp : pregs->rsp;
+    sf->rflags = pregs->rflags | 0x200ULL;
+    sf->cs     = USER_CS;
+    sf->rip    = pregs->rip;
+
+    sf->rax    = 0;             /* 0 в дочернем потоке/процессе */
+    sf->rbx    = pregs->rbx;
+    sf->rcx    = pregs->rip;
+    sf->rdx    = pregs->rdx;
+    sf->rsi    = pregs->rsi;
+    sf->rdi    = pregs->rdi;
+    sf->rbp    = pregs->rbp;
+    sf->r8     = pregs->r8;
+    sf->r9     = pregs->r9;     /* в musl __clone здесь лежит func */
+    sf->r10    = pregs->r10;
+    sf->r11    = pregs->rflags;
+    sf->r12    = pregs->r12;
+    sf->r13    = pregs->r13;
+    sf->r14    = pregs->r14;
+    sf->r15    = pregs->r15;
+    return (uint64_t)sf;
+}
+
+/* ==================== Task Creation ==================== */
+
 static int sched_create_task_internal(const char* name, int is_user,
                                       uint64_t entry, uint64_t arg_or_rsp,
                                       uint64_t mem_base, uint64_t mem_size) {
-    uint64_t flags = spin_lock_irqsave(&sched_lock);
+    uint64_t flags = ticket_lock_irqsave(&task_table_lock);
 
     int tid = -1;
     for (int i = 0; i < MAX_TASKS; i++) {
@@ -323,15 +632,22 @@ static int sched_create_task_internal(const char* name, int is_user,
         }
     }
     if (tid < 0) {
-        spin_unlock_irqrestore(&sched_lock, flags);
+        ticket_unlock_irqrestore(&task_table_lock, flags);
         return -1;
     }
 
+    int target_cpu = pick_least_loaded_cpu();
     task_t* t = &tasks[tid];
     t->id = tid;
     t->tgid = tid;
     t->wake_pending = 0;
-    t->cpu_id = pick_least_loaded_cpu_locked();
+    t->on_cpu = 0;
+    t->needs_reap = 0;
+    t->zombie_after_reap = 0;
+    t->in_rq = 0;
+    t->rq_prev = -1;
+    t->rq_next = -1;
+    t->cpu_id = target_cpu;
     t->is_user = is_user;
     t->user_mem_base = mem_base;
     t->user_mem_size = mem_size;
@@ -357,36 +673,46 @@ static int sched_create_task_internal(const char* name, int is_user,
         t->boost_ticks = 2;
     }
     t->slice_left = t->base_slice;
-    t->vruntime = cpu_min_vruntime[t->cpu_id];
+    t->vruntime = runqueues[target_cpu].min_vruntime;
 
     uint64_t ktop = (uint64_t)(task_kstacks[tid] + TASK_KSTACK_SIZE);
     t->kstack_top = ktop;
 
-    uint64_t* sp = (uint64_t*)ktop;
     uint64_t target_rsp = arg_or_rsp;
-
+    uint64_t frame_top = ktop;
     if (!is_user) {
-        *(--sp) = (uint64_t)kthread_exit_trampoline;
-        target_rsp = (uint64_t)sp;
-        sp = (uint64_t*)(ktop - 16);
+        uint64_t* tramp = (uint64_t*)ktop;
+        *(--tramp) = (uint64_t)kthread_exit_trampoline;
+        target_rsp = (uint64_t)tramp;
+        frame_top = ktop - 16;
     }
 
-    *(--sp) = is_user ? USER_DS : KERNEL_DS;
-    *(--sp) = target_rsp;
-    *(--sp) = 0x202ULL;
-    *(--sp) = is_user ? USER_CS : KERNEL_CS;
-    *(--sp) = entry;
+    switch_frame_t* sf = (switch_frame_t*)(frame_top - sizeof(switch_frame_t));
+    sf->ss     = is_user ? USER_DS : KERNEL_DS;
+    sf->rsp    = target_rsp;
+    sf->rflags = 0x202ULL;
+    sf->cs     = is_user ? USER_CS : KERNEL_CS;
+    sf->rip    = entry;
+    sf->rax    = 0;
+    sf->rbx    = 0;
+    sf->rcx    = is_user ? 0 : arg_or_rsp;
+    sf->rdx    = 0;
+    sf->rsi    = 0;
+    sf->rdi    = 0;
+    sf->rbp    = 0;
+    sf->r8     = 0;
+    sf->r9     = 0;
+    sf->r10    = 0;
+    sf->r11    = 0;
+    sf->r12    = 0;
+    sf->r13    = 0;
+    sf->r14    = 0;
+    sf->r15    = 0;
 
-    *(--sp) = 0; *(--sp) = 0;
-    *(--sp) = is_user ? 0 : arg_or_rsp;
-    *(--sp) = 0; *(--sp) = 0; *(--sp) = 0; *(--sp) = 0;
-    *(--sp) = 0; *(--sp) = 0; *(--sp) = 0; *(--sp) = 0;
-    *(--sp) = 0; *(--sp) = 0; *(--sp) = 0; *(--sp) = 0;
+    t->rsp = (uint64_t)sf;
+    make_task_runnable_locked(tid, t->boost_ticks);
 
-    t->rsp = (uint64_t)sp;
-    t->state = TASK_RUNNABLE;
-
-    spin_unlock_irqrestore(&sched_lock, flags);
+    ticket_unlock_irqrestore(&task_table_lock, flags);
     return tid;
 }
 
@@ -401,16 +727,17 @@ int sched_spawn_user(const char* name, uint64_t entry, uint64_t user_rsp,
 
 /*
  * Клонирование пользовательского потока (CLONE_VM | CLONE_THREAD | CLONE_SETTLS).
- * Читает сохранённый фрейм из linux_syscall_entry_asm на стеке родителя.
+ * Использует типизированный pt_regs_t вместо магических смещений на стеке родителя.
  */
 int sched_clone_user_thread(uint64_t child_rsp, uint64_t tls_base, int has_tls) {
     int cpu = smp_current_cpu();
     if (cpu < 0 || cpu >= MAX_CPUS) return -1;
 
-    uint64_t flags = spin_lock_irqsave(&sched_lock);
-    int ptid = cpu_current_task[cpu];
-    if (ptid < 0 || ptid >= MAX_TASKS || !tasks[ptid].is_user) {
-        spin_unlock_irqrestore(&sched_lock, flags);
+    uint64_t flags = ticket_lock_irqsave(&task_table_lock);
+    int ptid = runqueues[cpu].cur_tid;
+    if (ptid < 0 || ptid >= MAX_TASKS || !tasks[ptid].is_user ||
+        tasks[ptid].state == TASK_DYING) {
+        ticket_unlock_irqrestore(&task_table_lock, flags);
         return -1;
     }
 
@@ -422,34 +749,25 @@ int sched_clone_user_thread(uint64_t child_rsp, uint64_t tls_base, int has_tls) 
         }
     }
     if (ctid < 0) {
-        spin_unlock_irqrestore(&sched_lock, flags);
+        ticket_unlock_irqrestore(&task_table_lock, flags);
         return -1;
     }
 
     task_t* parent = &tasks[ptid];
-    uint64_t ptop = parent->kstack_top;
-    /* Смещения соответствуют linux_syscall_entry_asm в interrupts.asm */
-    uint64_t p_user_rsp = *(const uint64_t*)(ptop - 16);
-    uint64_t p_rflags   = *(const uint64_t*)(ptop - 24);
-    uint64_t p_rip      = *(const uint64_t*)(ptop - 40);
-    uint64_t p_rbx      = *(const uint64_t*)(ptop - 48);
-    uint64_t p_rbp      = *(const uint64_t*)(ptop - 56);
-    uint64_t p_r12      = *(const uint64_t*)(ptop - 64);
-    uint64_t p_r13      = *(const uint64_t*)(ptop - 72);
-    uint64_t p_r14      = *(const uint64_t*)(ptop - 80);
-    uint64_t p_r15      = *(const uint64_t*)(ptop - 88);
-    uint64_t p_rdi      = *(const uint64_t*)(ptop - 96);
-    uint64_t p_rsi      = *(const uint64_t*)(ptop - 104);
-    uint64_t p_rdx      = *(const uint64_t*)(ptop - 112);
-    uint64_t p_r8       = *(const uint64_t*)(ptop - 120);
-    uint64_t p_r9       = *(const uint64_t*)(ptop - 128);
-    uint64_t p_r10      = *(const uint64_t*)(ptop - 136);
+    const pt_regs_t* pregs = pt_regs_from_kstack_top(parent->kstack_top);
+    int target_cpu = pick_least_loaded_cpu();
 
     task_t* t = &tasks[ctid];
     t->id = ctid;
     t->tgid = parent->tgid;
     t->wake_pending = 0;
-    t->cpu_id = pick_least_loaded_cpu_locked();
+    t->on_cpu = 0;
+    t->needs_reap = 0;
+    t->zombie_after_reap = 0;
+    t->in_rq = 0;
+    t->rq_prev = -1;
+    t->rq_next = -1;
+    t->cpu_id = target_cpu;
     t->is_user = 1;
     t->user_mem_base = parent->user_mem_base;
     t->user_mem_size = parent->user_mem_size;
@@ -467,77 +785,185 @@ int sched_clone_user_thread(uint64_t child_rsp, uint64_t tls_base, int has_tls) 
     t->base_slice = parent->base_slice;
     t->slice_left = t->base_slice;
     t->boost_ticks = 3;
-    t->vruntime = cpu_min_vruntime[t->cpu_id];
+    t->vruntime = runqueues[target_cpu].min_vruntime;
 
     uint64_t ktop = (uint64_t)(task_kstacks[ctid] + TASK_KSTACK_SIZE);
     t->kstack_top = ktop;
-    uint64_t* sp = (uint64_t*)ktop;
+    t->rsp = build_child_switch_frame(ktop, pregs, child_rsp);
+    make_task_runnable_locked(ctid, 3);
 
-    *(--sp) = USER_DS;
-    *(--sp) = (child_rsp != 0) ? child_rsp : p_user_rsp;
-    *(--sp) = p_rflags | 0x200ULL;
-    *(--sp) = USER_CS;
-    *(--sp) = p_rip;
-
-    /* Порядок push должен совпадать с pop в timer_handler_asm / sched_yield_asm */
-    *(--sp) = 0;        /* rax = 0 в дочернем потоке */
-    *(--sp) = p_rbx;    /* rbx */
-    *(--sp) = p_rip;    /* rcx */
-    *(--sp) = p_rdx;    /* rdx */
-    *(--sp) = p_rsi;    /* rsi */
-    *(--sp) = p_rdi;    /* rdi */
-    *(--sp) = p_rbp;    /* rbp */
-    *(--sp) = p_r8;     /* r8  */
-    *(--sp) = p_r9;     /* r9 (в musl __clone здесь лежит func!) */
-    *(--sp) = p_r10;    /* r10 */
-    *(--sp) = p_rflags; /* r11 */
-    *(--sp) = p_r12;  /* r12 */
-    *(--sp) = p_r13;  /* r13 */
-    *(--sp) = p_r14;  /* r14 */
-    *(--sp) = p_r15;  /* r15 */
-
-    t->rsp = (uint64_t)sp;
-    t->state = TASK_RUNNABLE;
-
-    spin_unlock_irqrestore(&sched_lock, flags);
+    ticket_unlock_irqrestore(&task_table_lock, flags);
     return ctid;
+}
+
+static int group_has_active_or_dying_sibling_locked(int leader_tid, int tgid) {
+    for (int j = 0; j < MAX_TASKS; j++) {
+        if (j == leader_tid) continue;
+        if (tasks[j].tgid == tgid &&
+            (tasks[j].state == TASK_RUNNABLE || tasks[j].state == TASK_BLOCKED ||
+             tasks[j].state == TASK_DYING || tasks[j].needs_reap || tasks[j].on_cpu)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/*
+ * Двухфазный reaper (выполняется вне task_table_lock и не на стеке завершаемой задачи):
+ *  - Фаза 1: очистка и освобождение не-лидерских потоков с on_cpu == 0.
+ *  - Фаза 2: очистка лидера группы только после того, как все sibling-потоки
+ *            покинули CPU (on_cpu == 0) и завершили собственный posix_cleanup_task.
+ */
+int sched_reap_dead_tasks(void) {
+    int batch[MAX_TASKS];
+    int cnt = 0;
+    int reaped_any = 0;
+    int still_pending = 0;
+    int wake_waiters = 0;
+
+    /* Фаза 1: обычные потоки (tid != tgid) */
+    uint64_t flags = ticket_lock_irqsave(&task_table_lock);
+    reap_pending = 0;
+    for (int i = 0; i < MAX_TASKS; i++) {
+        if (tasks[i].state != TASK_DYING) continue;
+        if (!tasks[i].needs_reap || tasks[i].on_cpu) {
+            still_pending = 1;
+            continue;
+        }
+        if (tasks[i].tgid != i) {
+            tasks[i].needs_reap = 0;
+            dequeue_task_from_cpu(tasks[i].cpu_id, i);
+            batch[cnt++] = i;
+        } else {
+            still_pending = 1;
+        }
+    }
+    if (still_pending) reap_pending = 1;
+    ticket_unlock_irqrestore(&task_table_lock, flags);
+
+    if (cnt > 0) {
+        for (int k = 0; k < cnt; k++) {
+            posix_cleanup_task(batch[k]);
+        }
+        flags = ticket_lock_irqsave(&task_table_lock);
+        for (int k = 0; k < cnt; k++) {
+            int tid = batch[k];
+            if (tasks[tid].state == TASK_DYING && !tasks[tid].on_cpu) {
+                tasks[tid].wake_pending = 0;
+                tasks[tid].sleep_until_tick = 0;
+                tasks[tid].needs_reap = 0;
+                tasks[tid].zombie_after_reap = 0;
+                tasks[tid].state = TASK_FREE;
+                reaped_any = 1;
+                wake_waiters = 1;
+            }
+        }
+        ticket_unlock_irqrestore(&task_table_lock, flags);
+    }
+
+    /* Фаза 2: лидеры групп (tid == tgid) после барьера on_cpu по всем sibling-потокам */
+    cnt = 0;
+    still_pending = 0;
+    flags = ticket_lock_irqsave(&task_table_lock);
+    for (int i = 0; i < MAX_TASKS; i++) {
+        if (tasks[i].state != TASK_DYING) continue;
+        if (!tasks[i].needs_reap || tasks[i].on_cpu) {
+            still_pending = 1;
+            continue;
+        }
+        if (tasks[i].tgid == i) {
+            if (group_has_active_or_dying_sibling_locked(i, tasks[i].tgid)) {
+                still_pending = 1;
+                continue;
+            }
+            tasks[i].needs_reap = 0;
+            tasks[i].cr3 = kernel_cr3;
+            dequeue_task_from_cpu(tasks[i].cpu_id, i);
+            batch[cnt++] = i;
+        } else {
+            still_pending = 1;
+        }
+    }
+    if (still_pending) reap_pending = 1;
+    ticket_unlock_irqrestore(&task_table_lock, flags);
+
+    if (cnt > 0) {
+        for (int k = 0; k < cnt; k++) {
+            posix_cleanup_task(batch[k]);
+            exec_release_task_slot(batch[k]);
+        }
+        flags = ticket_lock_irqsave(&task_table_lock);
+        for (int k = 0; k < cnt; k++) {
+            int tid = batch[k];
+            if (tasks[tid].state == TASK_DYING && !tasks[tid].on_cpu) {
+                tasks[tid].wake_pending = 0;
+                tasks[tid].sleep_until_tick = 0;
+                tasks[tid].needs_reap = 0;
+                int become_zombie = tasks[tid].zombie_after_reap;
+                tasks[tid].zombie_after_reap = 0;
+                tasks[tid].state = become_zombie ? TASK_ZOMBIE : TASK_FREE;
+                reaped_any = 1;
+                wake_waiters = 1;
+            }
+        }
+        ticket_unlock_irqrestore(&task_table_lock, flags);
+    }
+
+    if (wake_waiters) {
+        wq_wake_all(&exit_waitq);
+    }
+
+    return reaped_any;
 }
 
 uint64_t sched_wait(int task_id) {
     if (task_id < 0 || task_id >= MAX_TASKS) return (uint64_t)-1;
+    int self_tid = sched_current_tid();
 
     while (1) {
-        uint64_t flags = spin_lock_irqsave(&sched_lock);
-        if (tasks[task_id].state == TASK_ZOMBIE) {
+        wq_add(&exit_waitq, self_tid);
+        sched_prepare_block_current();
+        sched_reap_dead_tasks();
+
+        uint64_t flags = ticket_lock_irqsave(&task_table_lock);
+        if (tasks[task_id].state == TASK_ZOMBIE && !tasks[task_id].on_cpu && !tasks[task_id].needs_reap) {
             uint64_t code = tasks[task_id].exit_code;
             tasks[task_id].state = TASK_FREE;
-            spin_unlock_irqrestore(&sched_lock, flags);
+            ticket_unlock_irqrestore(&task_table_lock, flags);
+            wq_remove(&exit_waitq, self_tid);
             return code;
         }
         if (tasks[task_id].state == TASK_FREE) {
-            spin_unlock_irqrestore(&sched_lock, flags);
+            ticket_unlock_irqrestore(&task_table_lock, flags);
+            wq_remove(&exit_waitq, self_tid);
             return 0;
         }
-        spin_unlock_irqrestore(&sched_lock, flags);
-        sched_yield();
-        __asm__ volatile("sti; hlt");
+        ticket_unlock_irqrestore(&task_table_lock, flags);
+
+        sched_block_current();
     }
 }
 
 void sched_exit_current(uint64_t code) {
     int cpu = smp_current_cpu();
-    uint64_t flags = spin_lock_irqsave(&sched_lock);
-    int tid = (cpu >= 0 && cpu < MAX_CPUS) ? cpu_current_task[cpu] : -1;
-    int tid_to_clean = -1;
-    if (tid >= 0 && tid < MAX_TASKS) {
-        tasks[tid].exit_code = code;
-        /* Дочерние потоки (tid != tgid) освобождаются сразу после очистки POSIX,
-         * чтобы не исчерпать слоты MAX_TASKS при создании/завершении потоков */
-        tasks[tid].state = (tasks[tid].tgid == tid) ? TASK_ZOMBIE : TASK_FREE;
-        tid_to_clean = tid;
+    uint64_t flags = ticket_lock_irqsave(&task_table_lock);
+    int tid = (cpu >= 0 && cpu < MAX_CPUS) ? runqueues[cpu].cur_tid : -1;
+    if (tid >= 0 && tid < MAX_TASKS && tid != reaper_tid) {
+        if (tasks[tid].state != TASK_DYING && tasks[tid].state != TASK_ZOMBIE) {
+            tasks[tid].exit_code = code;
+            if (tasks[tid].sleep_until_tick != 0) {
+                tasks[tid].sleep_until_tick = 0;
+                if (sleeping_count > 0) __sync_sub_and_fetch(&sleeping_count, 1);
+            }
+            tasks[tid].wake_pending = 0;
+            tasks[tid].zombie_after_reap = (tasks[tid].tgid == tid) ? 1 : 0;
+            tasks[tid].needs_reap = 1;
+            tasks[tid].state = TASK_DYING;
+            dequeue_task_from_cpu(tasks[tid].cpu_id, tid);
+            wake_reaper_locked();
+        }
     }
-    spin_unlock_irqrestore(&sched_lock, flags);
-    if (tid_to_clean >= 0) posix_cleanup_task(tid_to_clean);
+    ticket_unlock_irqrestore(&task_table_lock, flags);
 
     while (1) {
         sched_yield();
@@ -547,28 +973,33 @@ void sched_exit_current(uint64_t code) {
 
 void sched_exit_group(uint64_t code) {
     int cpu = smp_current_cpu();
-    uint64_t flags = spin_lock_irqsave(&sched_lock);
-    int cur = (cpu >= 0 && cpu < MAX_CPUS) ? cpu_current_task[cpu] : -1;
-    if (cur < 0 || cur >= MAX_TASKS) {
-        spin_unlock_irqrestore(&sched_lock, flags);
+    uint64_t flags = ticket_lock_irqsave(&task_table_lock);
+    int cur = (cpu >= 0 && cpu < MAX_CPUS) ? runqueues[cpu].cur_tid : -1;
+    if (cur < 0 || cur >= MAX_TASKS || cur == reaper_tid) {
+        ticket_unlock_irqrestore(&task_table_lock, flags);
         return;
     }
     int my_tgid = tasks[cur].tgid;
-    int to_clean[MAX_TASKS];
-    int clean_cnt = 0;
 
     for (int i = 0; i < MAX_TASKS; i++) {
+        if (i == reaper_tid) continue;
         if (tasks[i].state != TASK_FREE && tasks[i].tgid == my_tgid) {
-            tasks[i].exit_code = code;
-            tasks[i].state = (i == my_tgid) ? TASK_ZOMBIE : TASK_FREE;
-            to_clean[clean_cnt++] = i;
+            if (tasks[i].state != TASK_DYING && tasks[i].state != TASK_ZOMBIE) {
+                tasks[i].exit_code = code;
+                if (tasks[i].sleep_until_tick != 0) {
+                    tasks[i].sleep_until_tick = 0;
+                    if (sleeping_count > 0) __sync_sub_and_fetch(&sleeping_count, 1);
+                }
+                tasks[i].wake_pending = 0;
+                tasks[i].zombie_after_reap = (i == my_tgid) ? 1 : 0;
+                tasks[i].needs_reap = 1;
+                tasks[i].state = TASK_DYING;
+                dequeue_task_from_cpu(tasks[i].cpu_id, i);
+            }
         }
     }
-    spin_unlock_irqrestore(&sched_lock, flags);
-
-    for (int i = 0; i < clean_cnt; i++) {
-        posix_cleanup_task(to_clean[i]);
-    }
+    wake_reaper_locked();
+    ticket_unlock_irqrestore(&task_table_lock, flags);
 
     while (1) {
         sched_yield();
@@ -576,34 +1007,48 @@ void sched_exit_group(uint64_t code) {
     }
 }
 
+/* ==================== Block / Wake ==================== */
+
 void sched_prepare_block_current(void) {
     int cpu = smp_current_cpu();
     if (cpu < 0 || cpu >= MAX_CPUS) return;
-    uint64_t flags = spin_lock_irqsave(&sched_lock);
-    int tid = cpu_current_task[cpu];
+    uint64_t flags = ticket_lock_irqsave(&task_table_lock);
+    int tid = runqueues[cpu].cur_tid;
     if (tid >= 0 && tid < MAX_TASKS) {
         tasks[tid].wake_pending = 0;
-        tasks[tid].sleep_until_tick = 0;
+        if (tasks[tid].sleep_until_tick != 0) {
+            tasks[tid].sleep_until_tick = 0;
+            if (sleeping_count > 0) __sync_sub_and_fetch(&sleeping_count, 1);
+        }
     }
-    spin_unlock_irqrestore(&sched_lock, flags);
+    ticket_unlock_irqrestore(&task_table_lock, flags);
 }
 
 void sched_block_current_until(uint64_t wake_tick) {
     int cpu = smp_current_cpu();
     if (cpu < 0 || cpu >= MAX_CPUS) return;
-    uint64_t flags = spin_lock_irqsave(&sched_lock);
-    int tid = cpu_current_task[cpu];
+    uint64_t flags = ticket_lock_irqsave(&task_table_lock);
+    int tid = runqueues[cpu].cur_tid;
     if (tid >= 0 && tid < MAX_TASKS) {
         if (tasks[tid].wake_pending) {
             tasks[tid].wake_pending = 0;
-            tasks[tid].sleep_until_tick = 0;
-            spin_unlock_irqrestore(&sched_lock, flags);
+            if (tasks[tid].sleep_until_tick != 0) {
+                tasks[tid].sleep_until_tick = 0;
+                if (sleeping_count > 0) __sync_sub_and_fetch(&sleeping_count, 1);
+            }
+            ticket_unlock_irqrestore(&task_table_lock, flags);
             return;
+        }
+        if (wake_tick != 0 && tasks[tid].sleep_until_tick == 0) {
+            __sync_add_and_fetch(&sleeping_count, 1);
+        } else if (wake_tick == 0 && tasks[tid].sleep_until_tick != 0) {
+            if (sleeping_count > 0) __sync_sub_and_fetch(&sleeping_count, 1);
         }
         tasks[tid].sleep_until_tick = wake_tick;
         tasks[tid].state = TASK_BLOCKED;
+        dequeue_task_from_cpu(tasks[tid].cpu_id, tid);
     }
-    spin_unlock_irqrestore(&sched_lock, flags);
+    ticket_unlock_irqrestore(&task_table_lock, flags);
     sched_yield();
 }
 
@@ -613,25 +1058,25 @@ void sched_block_current(void) {
 
 int sched_wake_task(int tid) {
     if (tid < 0 || tid >= MAX_TASKS) return 0;
-    uint64_t flags = spin_lock_irqsave(&sched_lock);
+    uint64_t flags = ticket_lock_irqsave(&task_table_lock);
     int woken = 0;
     if (tasks[tid].state == TASK_BLOCKED) {
-        tasks[tid].sleep_until_tick = 0;
-        tasks[tid].state = TASK_RUNNABLE;
-        tasks[tid].boost_ticks = 4;
+        make_task_runnable_locked(tid, 4);
         woken = 1;
     } else if (tasks[tid].state == TASK_RUNNABLE) {
         tasks[tid].wake_pending = 1;
         woken = 1;
     }
-    spin_unlock_irqrestore(&sched_lock, flags);
+    ticket_unlock_irqrestore(&task_table_lock, flags);
     return woken;
 }
+
+/* ==================== Bounds / Stats / Snapshot ==================== */
 
 int sched_current_user_bounds(uint64_t* base_out, uint64_t* size_out) {
     int cpu = smp_current_cpu();
     if (cpu < 0 || cpu >= MAX_CPUS) return 0;
-    int tid = cpu_current_task[cpu];
+    int tid = runqueues[cpu].cur_tid;
     if (tid < 0 || tid >= MAX_TASKS) return 0;
     if (!tasks[tid].is_user) return 0;
     *base_out = tasks[tid].user_mem_base;
@@ -641,16 +1086,16 @@ int sched_current_user_bounds(uint64_t* base_out, uint64_t* size_out) {
 
 void sched_set_user_heap(int tid, uint64_t heap_start, uint64_t heap_end) {
     if (tid < 0 || tid >= MAX_TASKS) return;
-    uint64_t flags = spin_lock_irqsave(&sched_lock);
+    uint64_t flags = ticket_lock_irqsave(&task_table_lock);
     tasks[tid].user_heap_start = heap_start;
     tasks[tid].user_heap_end = heap_end;
-    spin_unlock_irqrestore(&sched_lock, flags);
+    ticket_unlock_irqrestore(&task_table_lock, flags);
 }
 
 int sched_current_heap_bounds(uint64_t* start_out, uint64_t* end_out) {
     int cpu = smp_current_cpu();
     if (cpu < 0 || cpu >= MAX_CPUS) return 0;
-    int tid = cpu_current_task[cpu];
+    int tid = runqueues[cpu].cur_tid;
     if (tid < 0 || tid >= MAX_TASKS) return 0;
     if (!tasks[tid].is_user || tasks[tid].user_heap_end <= tasks[tid].user_heap_start) return 0;
     *start_out = tasks[tid].user_heap_start;
@@ -661,43 +1106,96 @@ int sched_current_heap_bounds(uint64_t* start_out, uint64_t* end_out) {
 uint64_t sched_get_total_ticks(void) {
     uint64_t sum = 0;
     int n = smp_cpu_count();
-    for (int i = 0; i < n; i++) sum += cpu_ticks[i];
+    if (n > MAX_CPUS) n = MAX_CPUS;
+    for (int i = 0; i < n; i++) {
+        sum += __atomic_load_n(&runqueues[i].ticks, __ATOMIC_RELAXED);
+    }
     return sum;
 }
 
 int sched_get_cpu_task_count(int cpu_id) {
-    uint64_t flags = spin_lock_irqsave(&sched_lock);
-    int cnt = count_tasks_on_cpu_locked(cpu_id);
-    spin_unlock_irqrestore(&sched_lock, flags);
-    return cnt;
+    if (cpu_id < 0 || cpu_id >= MAX_CPUS) return 0;
+    return __atomic_load_n(&runqueues[cpu_id].count, __ATOMIC_RELAXED);
 }
 
 uint64_t sched_get_cpu_ticks(int cpu_id) {
     if (cpu_id < 0 || cpu_id >= MAX_CPUS) return 0;
-    return cpu_ticks[cpu_id];
+    return __atomic_load_n(&runqueues[cpu_id].ticks, __ATOMIC_RELAXED);
+}
+
+#define SNAPSHOT_BATCH_SIZE 8
+
+/* Заполняет снимок задачи без утечки ядерных указателей стека (rsp/kstack_top). */
+static void fill_task_info_locked(task_info_t* dst, const task_t* src) {
+    dst->id = src->id;
+    dst->cpu_id = src->cpu_id;
+    dst->is_user = src->is_user;
+    dst->state = src->state;
+    dst->rsp = 0;
+    dst->kstack_top = 0;
+    dst->user_mem_base = src->user_mem_base;
+    dst->user_mem_size = src->user_mem_size;
+    dst->exit_code = src->exit_code;
+    dst->ticks_used = src->ticks_used;
+    copy_name(dst->name, src->name);
 }
 
 int sched_snapshot_tasks(task_info_t* out, int max_items) {
-    uint64_t flags = spin_lock_irqsave(&sched_lock);
+    if (!out || max_items <= 0) return 0;
+    if (max_items > MAX_TASKS) max_items = MAX_TASKS;
+
+    uint64_t flags = ticket_lock_irqsave(&task_table_lock);
     int n = 0;
     for (int i = 0; i < MAX_TASKS && n < max_items; i++) {
         if (tasks[i].state != TASK_FREE) {
-            out[n].id = tasks[i].id;
-            out[n].cpu_id = tasks[i].cpu_id;
-            out[n].is_user = tasks[i].is_user;
-            out[n].state = tasks[i].state;
-            out[n].rsp = tasks[i].rsp;
-            out[n].kstack_top = tasks[i].kstack_top;
-            out[n].user_mem_base = tasks[i].user_mem_base;
-            out[n].user_mem_size = tasks[i].user_mem_size;
-            out[n].exit_code = tasks[i].exit_code;
-            out[n].ticks_used = tasks[i].ticks_used;
-            copy_name(out[n].name, tasks[i].name);
+            fill_task_info_locked(&out[n], &tasks[i]);
             n++;
         }
     }
-    spin_unlock_irqrestore(&sched_lock, flags);
+    ticket_unlock_irqrestore(&task_table_lock, flags);
     return n;
+}
+
+int sched_snapshot_tasks_user(uint64_t user_out, int max_items) {
+    if (max_items <= 0) return 0;
+    if (user_out == 0) return -14; /* -EFAULT */
+    if (max_items > MAX_TASKS) max_items = MAX_TASKS;
+
+    uint64_t item_sz = (uint64_t)sizeof(task_info_t);
+    if ((uint64_t)max_items > UINT64_MAX / item_sz) return -22; /* -EINVAL */
+
+    task_info_t batch[SNAPSHOT_BATCH_SIZE];
+    int cursor = 0;
+    int written = 0;
+
+    while (cursor < MAX_TASKS && written < max_items) {
+        int want = max_items - written;
+        if (want > SNAPSHOT_BATCH_SIZE) want = SNAPSHOT_BATCH_SIZE;
+
+        int batch_n = 0;
+        uint64_t flags = ticket_lock_irqsave(&task_table_lock);
+        while (cursor < MAX_TASKS && batch_n < want) {
+            if (tasks[cursor].state != TASK_FREE) {
+                fill_task_info_locked(&batch[batch_n], &tasks[cursor]);
+                batch_n++;
+            }
+            cursor++;
+        }
+        ticket_unlock_irqrestore(&task_table_lock, flags);
+
+        if (batch_n == 0) break;
+
+        uint64_t byte_off = (uint64_t)written * item_sz;
+        uint64_t byte_len = (uint64_t)batch_n * item_sz;
+        if (byte_off > UINT64_MAX - user_out) return -14; /* -EFAULT */
+
+        int rc = copy_to_user_safe(user_out + byte_off, batch, byte_len);
+        if (rc != 0) return rc;
+
+        written += batch_n;
+    }
+
+    return written;
 }
 
 static void dbg_com_str(const char* s) {
@@ -721,7 +1219,7 @@ extern void exec_register_task_slot(int tid, int slot);
 int sched_exc_dbg(uint64_t vec, uint64_t err, uint64_t rip, uint64_t cr2) {
     if (vec == 14 && (err & 0x04ULL) != 0 && cr2 >= 0x1000ULL) {
         int cpu = smp_current_cpu();
-        int tid = (cpu >= 0 && cpu < MAX_CPUS) ? cpu_current_task[cpu] : -1;
+        int tid = (cpu >= 0 && cpu < MAX_CPUS) ? runqueues[cpu].cur_tid : -1;
         if (tid >= 0 && tid < MAX_TASKS && tasks[tid].is_user) {
             uint64_t hs = tasks[tid].user_heap_start;
             uint64_t he = tasks[tid].user_heap_end;
@@ -733,15 +1231,23 @@ int sched_exc_dbg(uint64_t vec, uint64_t err, uint64_t rip, uint64_t cr2) {
         }
     }
     int cpu = smp_current_cpu();
-    int tid = (cpu >= 0 && cpu < MAX_CPUS) ? cpu_current_task[cpu] : -1;
+    int tid = (cpu >= 0 && cpu < MAX_CPUS) ? runqueues[cpu].cur_tid : -1;
     dbg_com_str("[exc] tid="); dbg_com_hex((uint64_t)(tid >= 0 ? tid : 0));
-    if (tid >= 0 && tid < MAX_TASKS) { dbg_com_str(" name="); dbg_com_str(tasks[tid].name); dbg_com_str(" base="); dbg_com_hex(tasks[tid].user_mem_base); dbg_com_str(" sz="); dbg_com_hex(tasks[tid].user_mem_size); }
+    if (tid >= 0 && tid < MAX_TASKS) {
+        dbg_com_str(" name="); dbg_com_str(tasks[tid].name);
+        dbg_com_str(" base="); dbg_com_hex(tasks[tid].user_mem_base);
+        dbg_com_str(" sz="); dbg_com_hex(tasks[tid].user_mem_size);
+    }
     dbg_com_str(" vec="); dbg_com_hex(vec);
     dbg_com_str(" err="); dbg_com_hex(err);
     dbg_com_str(" rip="); dbg_com_hex(rip);
     dbg_com_str(" cr2="); dbg_com_hex(cr2);
-    if (rip >= 0x1000ULL && rip < 0x0000800000000000ULL) {
-        dbg_com_str(" op="); dbg_com_hex(*(const uint64_t*)rip);
+    uint64_t op = 0;
+    uint64_t target_cr3 = (tid >= 0 && tid < MAX_TASKS) ? tasks[tid].cr3 : 0;
+    if (copy_from_user_cr3_safe(target_cr3, &op, rip, sizeof(op)) == 0) {
+        dbg_com_str(" op="); dbg_com_hex(op);
+    } else {
+        dbg_com_str(" op=<unmapped>");
     }
     dbg_com_str("\n");
     sched_exit_group(0xDEAD0000ULL | (vec & 0xFF));
@@ -752,13 +1258,14 @@ int sched_fork_user_process(void) {
     int cpu = smp_current_cpu();
     if (cpu < 0 || cpu >= MAX_CPUS) return -1;
 
-    uint64_t flags = spin_lock_irqsave(&sched_lock);
-    int ptid = cpu_current_task[cpu];
-    if (ptid < 0 || ptid >= MAX_TASKS || !tasks[ptid].is_user) {
-        spin_unlock_irqrestore(&sched_lock, flags);
+    uint64_t flags = ticket_lock_irqsave(&task_table_lock);
+    int ptid = runqueues[cpu].cur_tid;
+    if (ptid < 0 || ptid >= MAX_TASKS || !tasks[ptid].is_user ||
+        tasks[ptid].state == TASK_DYING) {
+        ticket_unlock_irqrestore(&task_table_lock, flags);
         return -1;
     }
-    spin_unlock_irqrestore(&sched_lock, flags);
+    ticket_unlock_irqrestore(&task_table_lock, flags);
 
     uint64_t child_cr3 = 0, cmem_base = 0, cmem_size = 0;
     int cslot = -1;
@@ -766,39 +1273,31 @@ int sched_fork_user_process(void) {
         return -1;
     }
 
-    flags = spin_lock_irqsave(&sched_lock);
+    flags = ticket_lock_irqsave(&task_table_lock);
     int ctid = -1;
     for (int i = 0; i < MAX_TASKS; i++) {
         if (tasks[i].state == TASK_FREE) { ctid = i; break; }
     }
-    if (ctid < 0) {
-        spin_unlock_irqrestore(&sched_lock, flags);
+    if (ctid < 0 || tasks[ptid].state == TASK_DYING) {
+        ticket_unlock_irqrestore(&task_table_lock, flags);
         return -1;
     }
 
     task_t* parent = &tasks[ptid];
-    uint64_t ptop = parent->kstack_top;
-    uint64_t p_user_rsp = *(const uint64_t*)(ptop - 16);
-    uint64_t p_rflags   = *(const uint64_t*)(ptop - 24);
-    uint64_t p_rip      = *(const uint64_t*)(ptop - 40);
-    uint64_t p_rbx      = *(const uint64_t*)(ptop - 48);
-    uint64_t p_rbp      = *(const uint64_t*)(ptop - 56);
-    uint64_t p_r12      = *(const uint64_t*)(ptop - 64);
-    uint64_t p_r13      = *(const uint64_t*)(ptop - 72);
-    uint64_t p_r14      = *(const uint64_t*)(ptop - 80);
-    uint64_t p_r15      = *(const uint64_t*)(ptop - 88);
-    uint64_t p_rdi      = *(const uint64_t*)(ptop - 96);
-    uint64_t p_rsi      = *(const uint64_t*)(ptop - 104);
-    uint64_t p_rdx      = *(const uint64_t*)(ptop - 112);
-    uint64_t p_r8       = *(const uint64_t*)(ptop - 120);
-    uint64_t p_r9       = *(const uint64_t*)(ptop - 128);
-    uint64_t p_r10      = *(const uint64_t*)(ptop - 136);
+    const pt_regs_t* pregs = pt_regs_from_kstack_top(parent->kstack_top);
+    int target_cpu = pick_least_loaded_cpu();
 
     task_t* t = &tasks[ctid];
     t->id = ctid;
     t->tgid = ctid;
     t->wake_pending = 0;
-    t->cpu_id = pick_least_loaded_cpu_locked();
+    t->on_cpu = 0;
+    t->needs_reap = 0;
+    t->zombie_after_reap = 0;
+    t->in_rq = 0;
+    t->rq_prev = -1;
+    t->rq_next = -1;
+    t->cpu_id = target_cpu;
     t->is_user = 1;
     t->user_mem_base = cmem_base;
     t->user_mem_size = cmem_size;
@@ -817,73 +1316,52 @@ int sched_fork_user_process(void) {
     t->base_slice = parent->base_slice;
     t->slice_left = t->base_slice;
     t->boost_ticks = 3;
-    t->vruntime = cpu_min_vruntime[t->cpu_id];
+    t->vruntime = runqueues[target_cpu].min_vruntime;
 
     uint64_t ktop = (uint64_t)(task_kstacks[ctid] + TASK_KSTACK_SIZE);
     t->kstack_top = ktop;
-    uint64_t* sp = (uint64_t*)ktop;
-
-    *(--sp) = USER_DS;
-    *(--sp) = p_user_rsp;
-    *(--sp) = p_rflags | 0x200ULL;
-    *(--sp) = USER_CS;
-    *(--sp) = p_rip;
-
-    *(--sp) = 0;        /* rax = 0 в дочернем процессе */
-    *(--sp) = p_rbx;
-    *(--sp) = p_rip;
-    *(--sp) = p_rdx;
-    *(--sp) = p_rsi;
-    *(--sp) = p_rdi;
-    *(--sp) = p_rbp;
-    *(--sp) = p_r8;
-    *(--sp) = p_r9;
-    *(--sp) = p_r10;
-    *(--sp) = p_rflags;
-    *(--sp) = p_r12;
-    *(--sp) = p_r13;
-    *(--sp) = p_r14;
-    *(--sp) = p_r15;
-
-    t->rsp = (uint64_t)sp;
-    t->state = TASK_RUNNABLE;
-    spin_unlock_irqrestore(&sched_lock, flags);
+    t->rsp = build_child_switch_frame(ktop, pregs, 0);
+    make_task_runnable_locked(ctid, 3);
+    ticket_unlock_irqrestore(&task_table_lock, flags);
 
     exec_register_task_slot(ctid, cslot);
     return ctid;
 }
+
 int sched_current_tid(void) {
     int cpu = smp_current_cpu();
     if (cpu < 0 || cpu >= MAX_CPUS) return -1;
-    return cpu_current_task[cpu];
+    return runqueues[cpu].cur_tid;
 }
+
 int sched_current_tgid(void) {
     int cpu = smp_current_cpu();
     if (cpu < 0 || cpu >= MAX_CPUS) return -1;
-    int tid = cpu_current_task[cpu];
+    int tid = runqueues[cpu].cur_tid;
     if (tid < 0 || tid >= MAX_TASKS) return -1;
     return tasks[tid].tgid;
 }
+
 void sched_set_task_exe_path(int tid, const char* path) {
     if (tid < 0 || tid >= MAX_TASKS || !path) return;
-    uint64_t flags = spin_lock_irqsave(&sched_lock);
+    uint64_t flags = ticket_lock_irqsave(&task_table_lock);
     int i = 0;
     while (path[i] != '\0' && i < 255) {
         tasks[tid].exe_path[i] = path[i];
         i++;
     }
     tasks[tid].exe_path[i] = '\0';
-    spin_unlock_irqrestore(&sched_lock, flags);
+    ticket_unlock_irqrestore(&task_table_lock, flags);
 }
 
 int sched_current_exe_path(char* out, int max_len) {
     if (!out || max_len <= 1) return 0;
     int cpu = smp_current_cpu();
     if (cpu < 0 || cpu >= MAX_CPUS) return 0;
-    uint64_t flags = spin_lock_irqsave(&sched_lock);
-    int tid = cpu_current_task[cpu];
+    uint64_t flags = ticket_lock_irqsave(&task_table_lock);
+    int tid = runqueues[cpu].cur_tid;
     if (tid < 0 || tid >= MAX_TASKS) {
-        spin_unlock_irqrestore(&sched_lock, flags);
+        ticket_unlock_irqrestore(&task_table_lock, flags);
         return 0;
     }
     int leader = tasks[tid].tgid;
@@ -896,34 +1374,36 @@ int sched_current_exe_path(char* out, int max_len) {
         i++;
     }
     out[i] = '\0';
-    spin_unlock_irqrestore(&sched_lock, flags);
+    ticket_unlock_irqrestore(&task_table_lock, flags);
     return i;
 }
 
 void sched_set_task_cr3(int tid, uint64_t cr3) {
     if (tid < 0 || tid >= MAX_TASKS) return;
-    uint64_t flags = spin_lock_irqsave(&sched_lock);
+    uint64_t flags = ticket_lock_irqsave(&task_table_lock);
     tasks[tid].cr3 = cr3;
-    spin_unlock_irqrestore(&sched_lock, flags);
+    ticket_unlock_irqrestore(&task_table_lock, flags);
 }
 
 void sched_set_task_fs_base(int tid, uint64_t base) {
     if (tid < 0 || tid >= MAX_TASKS) return;
-    uint64_t flags = spin_lock_irqsave(&sched_lock);
+    uint64_t flags = ticket_lock_irqsave(&task_table_lock);
     tasks[tid].fs_base = base;
-    spin_unlock_irqrestore(&sched_lock, flags);
+    ticket_unlock_irqrestore(&task_table_lock, flags);
 }
+
 void sched_set_current_fs_base(uint64_t base) {
     int cpu = smp_current_cpu();
     if (cpu < 0 || cpu >= MAX_CPUS) return;
-    int tid = cpu_current_task[cpu];
+    int tid = runqueues[cpu].cur_tid;
     if (tid >= 0 && tid < MAX_TASKS) tasks[tid].fs_base = base;
     gdt_set_fs_base(base);
 }
+
 uint64_t sched_get_current_fs_base(void) {
     int cpu = smp_current_cpu();
     if (cpu < 0 || cpu >= MAX_CPUS) return 0;
-    int tid = cpu_current_task[cpu];
+    int tid = runqueues[cpu].cur_tid;
     if (tid >= 0 && tid < MAX_TASKS) return tasks[tid].fs_base;
     return 0;
 }

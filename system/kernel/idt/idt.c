@@ -16,6 +16,7 @@ struct IDTEntry idt[256];
 extern void dummy_handler_asm(void);
 extern void timer_handler_asm(void);
 extern void sched_yield_asm(void);
+extern void tlb_shootdown_handler_asm(void);
 extern void mouse_handler_asm(void);
 extern void keyboard_handler_asm(void);
 extern void syscall_handler_asm(void);
@@ -56,6 +57,9 @@ void init_idt(void) {
 
     // Программная передача управления: int 0x81
     set_gate(0x81, (uint64_t)sched_yield_asm, 0x8E);
+
+    // TLB shootdown IPI
+    set_gate(TLB_SHOOTDOWN_VECTOR, (uint64_t)tlb_shootdown_handler_asm, 0x8E);
 
     load_idt_ap();
 }

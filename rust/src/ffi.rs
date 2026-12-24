@@ -72,6 +72,7 @@ unsafe extern "C" {
     pub fn user_ptr_ok_write(ptr: u64, size: u64) -> i32;
     pub fn vm_map_user(addr: *mut u8, size: u64, flags: i32) -> i32;
     pub fn vm_protect_user(addr: u64, len: u64, prot: u64) -> i32;
+    pub fn vm_unmap_range(addr: u64, len: u64) -> i32;
     // Порты ввода-вывода, MMIO, DMA, транспорт VirtIO
     pub fn inb(port: u16) -> u8;
     pub fn outb(port: u16, val: u8);
@@ -109,7 +110,7 @@ unsafe extern "C" {
     pub fn sched_block_current_until(wake_tick: u64);
     pub fn sched_wake_task(tid: i32) -> i32;
     pub fn sched_get_total_ticks() -> u64;
-    pub fn sched_snapshot_tasks(out: *mut c_void, max_tasks: i32) -> i32;
+    pub fn sched_snapshot_tasks_user(user_out: u64, max_items: i32) -> i32;
     pub fn sched_get_cpu_task_count(cpu: i32) -> i32;
     pub fn sched_get_cpu_ticks(cpu: i32) -> u64;
     pub fn smp_cpu_count() -> i32;

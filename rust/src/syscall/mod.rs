@@ -12,7 +12,7 @@ mod tty;
 pub(crate) use tty::sys_write_inner;
 pub(crate) mod uaccess;
 
-pub(crate) use shm::{shm_cleanup_tgid, shm_get_region_owned};
+pub(crate) use shm::{shm_acquire_owned, shm_cleanup_tgid, shm_release, ShmHandle};
 pub(crate) use tty::{tty_capture_active, tty_in_read_byte};
 pub use tty::{sys_out_begin, sys_out_lines};
 
@@ -90,7 +90,19 @@ pub mod num {
     pub const SYS_VIRGL_UPLOAD: u64 = 64;
     pub const SYS_VIRGL_BLIT: u64 = 65;
     pub const SYS_VIRGL_FLUSH: u64 = 66;
+    pub const PX_SYSCALL_COUNT: u64 = 67;
 }
+
+const _: () = {
+    assert!(num::SYS_EXIT == 0);
+    assert!(num::SYS_SVC_EXISTS == 61);
+    assert!(num::SYS_SPAWN_ASYNC_AS == 62);
+    assert!(num::SYS_VIRGL_STATUS == 63);
+    assert!(num::SYS_VIRGL_UPLOAD == 64);
+    assert!(num::SYS_VIRGL_BLIT == 65);
+    assert!(num::SYS_VIRGL_FLUSH == 66);
+    assert!(num::PX_SYSCALL_COUNT == num::SYS_VIRGL_FLUSH + 1);
+};
 
 #[unsafe(no_mangle)]
 pub extern "C" fn syscall_dispatch(num_id: u64, a1: u64, a2: u64, a3: u64) -> i64 {

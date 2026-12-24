@@ -7,7 +7,7 @@ use crate::ffi::{
 
 use super::uaccess::{copy_from_user, copy_user_cstr_truncate, write_to_user};
 
-#[repr(C, packed)]
+#[repr(C)]
 #[derive(Copy, Clone)]
 struct PxTextArgs {
     text: u64,
@@ -17,9 +17,10 @@ struct PxTextArgs {
     g: u8,
     b: u8,
     a: u8,
+    _pad: u32,
 }
 
-#[repr(C, packed)]
+#[repr(C)]
 #[derive(Copy, Clone)]
 struct PxRoundRectArgs {
     x: u32,
@@ -35,7 +36,7 @@ struct PxRoundRectArgs {
     a: u8,
 }
 
-#[repr(C, packed)]
+#[repr(C)]
 #[derive(Copy, Clone)]
 struct PxArcArgs {
     x: u32,
@@ -50,7 +51,7 @@ struct PxArcArgs {
     a: u8,
 }
 
-#[repr(C, packed)]
+#[repr(C)]
 #[derive(Copy, Clone)]
 struct PxGfxArgs {
     a: u32,
@@ -72,7 +73,7 @@ struct PxScreenInfo {
     bpp: u32,
 }
 
-#[repr(C, packed)]
+#[repr(C)]
 #[derive(Copy, Clone)]
 struct PxVirglUploadArgs {
     surface_id: u32,
@@ -86,7 +87,7 @@ struct PxVirglUploadArgs {
     pixels: u64,
 }
 
-#[repr(C, packed)]
+#[repr(C)]
 #[derive(Copy, Clone)]
 struct PxVirglBlitArgs {
     surface_id: u32,
@@ -99,6 +100,16 @@ struct PxVirglBlitArgs {
     dw: i32,
     dh: i32,
 }
+
+const _: () = {
+    assert!(core::mem::size_of::<PxScreenInfo>() == 16);
+    assert!(core::mem::size_of::<PxGfxArgs>() == 20);
+    assert!(core::mem::size_of::<PxRoundRectArgs>() == 32);
+    assert!(core::mem::size_of::<PxArcArgs>() == 28);
+    assert!(core::mem::size_of::<PxTextArgs>() == 24);
+    assert!(core::mem::size_of::<PxVirglUploadArgs>() == 40);
+    assert!(core::mem::size_of::<PxVirglBlitArgs>() == 36);
+};
 
 pub(crate) fn draw_rect(arg: u64) -> i64 {
     let Some(p) = copy_from_user::<PxGfxArgs>(arg) else { return -1 };

@@ -1,7 +1,7 @@
 use core::mem::size_of;
 use crate::ffi::{sched_block_current, sched_prepare_block_current};
 use crate::sync::IrqSpinlockGuard;
-use super::arena::{set_poll_waiter, wake_poll_waiters};
+use super::arena::{WAITQ_INLINE_CAP, set_poll_waiter, wake_poll_waiters, wake_waitqueue_batch};
 use super::constants::*;
 use super::fs::{alloc_fd_in_task, close_fd_in_task, release_fd_entry, retain_fd_entry};
 use super::types::*;
@@ -449,13 +449,17 @@ pub(in crate::posix) fn sys_unix_shutdown(fd: i64, how: i32) -> i64 {
         }
     };
     if let Some(peer) = peer_to_notify {
+        let mut wq_buf = [0i32; WAITQ_INLINE_CAP];
+        let mut wq_len = 0usize;
+        let mut wq_ov = false;
         if let Some(plock) = UNIX_SOCKS.get_existing(peer) {
             let mut psk = plock.lock();
             if psk.used {
                 psk.peer_closed = true;
+                (wq_len, wq_ov) = psk.waiters.drain(&mut wq_buf);
             }
         }
-        wake_poll_waiters();
+        wake_waitqueue_batch(&wq_buf[..wq_len], wq_ov);
     }
     0
 }
@@ -463,7 +467,6 @@ pub(in crate::posix) fn sys_unix_shutdown(fd: i64, how: i32) -> i64 {
 pub(in crate::posix) fn unix_sock_send_bytes(sid: usize, nonblock: bool, src: &[u8], tid: usize) -> i64 {
     let mut written = 0usize;
     while written < src.len() {
-        set_poll_waiter(tid, true);
         unsafe { sched_prepare_block_current() };
         let peer = {
             let Some(slock) = UNIX_SOCKS.get_existing(sid) else { return -EBADF; };
@@ -490,14 +493,25 @@ pub(in crate::posix) fn unix_sock_send_bytes(sid: usize, nonblock: bool, src: &[
         while written < src.len() && psk.push_rx(src[written]) {
             written += 1;
         }
+        let mut wq_buf = [0i32; WAITQ_INLINE_CAP];
+        let (wq_len, wq_ov) = if written > before {
+            psk.waiters.drain(&mut wq_buf)
+        } else {
+            (0, false)
+        };
+        let done = written == src.len() || nonblock;
+        if done {
+            psk.waiters.remove(tid);
+        } else {
+            psk.waiters.add(tid);
+        }
         drop(psk);
         drop(sk);
 
-        if written > before {
-            wake_poll_waiters();
+        if wq_len > 0 || wq_ov {
+            wake_waitqueue_batch(&wq_buf[..wq_len], wq_ov);
         }
-        if written == src.len() || nonblock {
-            set_poll_waiter(tid, false);
+        if done {
             return if written > 0 { written as i64 } else { -EAGAIN };
         }
         unsafe { sched_block_current() };
@@ -507,10 +521,10 @@ pub(in crate::posix) fn unix_sock_send_bytes(sid: usize, nonblock: bool, src: &[
 
 pub(in crate::posix) fn unix_sock_recv_bytes(sid: usize, nonblock: bool, dst: &mut [u8], tid: usize) -> i64 {
     loop {
-        set_poll_waiter(tid, true);
         unsafe { sched_prepare_block_current() };
+        let mut wq_buf = [0i32; WAITQ_INLINE_CAP];
         let res = {
-            let Some(slock) = UNIX_SOCKS.get_existing(sid) else { set_poll_waiter(tid, false); return -EBADF; };
+            let Some(slock) = UNIX_SOCKS.get_existing(sid) else { return -EBADF; };
             let mut sk = slock.lock();
             if !sk.used || sk.state != UnixSockState::Connected {
                 return -ENOTCONN;
@@ -522,19 +536,25 @@ pub(in crate::posix) fn unix_sock_recv_bytes(sid: usize, nonblock: bool, dst: &m
                     dst[n] = b;
                     n += 1;
                 }
-                Some(n as i64)
+                sk.waiters.remove(tid);
+                let (wq_n, ov) = sk.waiters.drain(&mut wq_buf);
+                Some((n as i64, wq_n, ov))
             } else if sk.peer_closed || sk.shut_rd {
+                sk.waiters.remove(tid);
                 return 0;
             } else if nonblock {
+                sk.waiters.remove(tid);
                 return -EAGAIN;
             } else {
+                sk.waiters.add(tid);
                 None
             }
         };
 
-        if let Some(n) = res {
-            set_poll_waiter(tid, false);
-            wake_poll_waiters();
+        if let Some((n, wq_n, ov)) = res {
+            if wq_n > 0 || ov {
+                wake_waitqueue_batch(&wq_buf[..wq_n], ov);
+            }
             return n;
         }
         unsafe { sched_block_current() };
@@ -660,7 +680,7 @@ pub(in crate::posix) fn sys_unix_sendmsg(fd: i64, msg_ptr: u64, flags: u64) -> i
         if iov.iov_len == 0 {
             continue;
         }
-        let Some(w) = with_user_bytes(iov.iov_base, iov.iov_len, |src| {
+        let Some(w) = copy_user_bytes_in(iov.iov_base, iov.iov_len, |src| {
             unix_sock_send_bytes(sid, nonblock || total > 0, src, tid)
         }) else {
             return -EFAULT;
@@ -702,10 +722,28 @@ pub(in crate::posix) fn sys_unix_recvmsg(fd: i64, msg_ptr: u64, flags: u64) -> i
         if iov.iov_len == 0 {
             continue;
         }
-        let Some(r) = with_user_bytes_mut(iov.iov_base, iov.iov_len, |dst| {
-            unix_sock_recv_bytes(sid, nonblock || total > 0, dst, tid)
-        }) else {
+        let Ok(iov_len) = usize::try_from(iov.iov_len) else {
             return -EFAULT;
+        };
+        if !user_range_writable(iov.iov_base, iov.iov_len) {
+            return -EFAULT;
+        }
+        let r = if iov_len <= USER_BOUNCE_STACK_LEN {
+            let mut sbuf = [0u8; USER_BOUNCE_STACK_LEN];
+            let r = unix_sock_recv_bytes(sid, nonblock || total > 0, &mut sbuf[..iov_len], tid);
+            if r > 0 && !copy_bytes_to_user(iov.iov_base, &sbuf[..(r as usize).min(iov_len)]) {
+                return -EFAULT;
+            }
+            r
+        } else {
+            let Some(mut kbuf) = KernelBuf::new_zeroed(iov_len) else {
+                return -ENOMEM;
+            };
+            let r = unix_sock_recv_bytes(sid, nonblock || total > 0, kbuf.as_mut_slice(), tid);
+            if r > 0 && !copy_bytes_to_user(iov.iov_base, &kbuf.as_slice()[..(r as usize).min(iov_len)]) {
+                return -EFAULT;
+            }
+            r
         };
         if r < 0 {
             return if total > 0 { total } else { r };

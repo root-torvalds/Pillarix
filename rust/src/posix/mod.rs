@@ -20,7 +20,8 @@ use crate::ffi::{
 };
 use arena::{
     ARENA_MAX_SLOTS, EXT4_IO, futex_cleanup_tid, futex_register_waiter,
-    fill_random_bytes, futex_requeue, futex_unregister_waiter, futex_wake_addr, set_poll_waiter,
+    futex_resolve_key, fill_random_bytes, futex_requeue_key, futex_unregister_waiter,
+    futex_wake_key, set_poll_waiter,
 };
 use constants::*;
 use fs::*;
@@ -378,7 +379,7 @@ fn posix_syscall_dispatch_inner(
             let addr = {
                 let Some(tlock) = TASKS.get_or_alloc(leader) else { return -ENOMEM; };
                 let mut t = tlock.lock();
-                match vm_alloc_region(&mut t, a1, len, fixed) {
+                match vm_alloc_region(&mut t, a1, len, fixed, (a3 & 4) != 0) {
                     Ok(a) => a,
                     Err(e) => return e,
                 }
@@ -892,8 +893,14 @@ fn posix_syscall_dispatch_inner(
             let tid = current_tid();
             let ctid_addr = TASKS.get_existing(tid).map(|l| l.lock().tid_address).unwrap_or(0);
             if ctid_addr != 0 {
+                let tgid = current_tgid();
                 let _ = write_user(ctid_addr, &0i32);
-                let _ = futex_wake_addr(ctid_addr, 1);
+                if let Some(key) = futex_resolve_key(ctid_addr, tgid, true) {
+                    let _ = futex_wake_key(key, 1);
+                }
+                if let Some(key) = futex_resolve_key(ctid_addr, tgid, false) {
+                    let _ = futex_wake_key(key, 1);
+                }
             }
             unsafe { sched_exit_current(a1) };
             0
@@ -1321,7 +1328,12 @@ fn posix_syscall_dispatch_inner(
         }
         202 => {                                                                       // futex
             let op = a2 & 0x7F;
+            let is_private = (a2 & FUTEX_PRIVATE_FLAG) != 0;
+            let tgid = current_tgid();
             if op == FUTEX_WAIT || op == FUTEX_WAIT_BITSET {
+                let Some(key) = futex_resolve_key(a1, tgid, is_private) else {
+                    return -EFAULT;
+                };
                 let tid = current_tid();
                 let timeout_ticks = if a4 != 0 {
                     let Some(ts) = read_user::<Timespec>(a4) else { return -EFAULT; };
@@ -1332,14 +1344,16 @@ fn posix_syscall_dispatch_inner(
                 };
                 let start = unsafe { sched_get_total_ticks() };
                 loop {
-                    futex_register_waiter(tid, a1);
+                    // Сначала сбрасываем wake_pending, затем регистрируем ожидающего:
+                    // исключает lost-wakeup между futex_wake_key и sched_block_current.
                     unsafe { sched_prepare_block_current() };
+                    futex_register_waiter(tid, key);
                     let Some(cur) = read_user::<u32>(a1) else {
-                        futex_unregister_waiter(tid, a1);
+                        futex_unregister_waiter(tid, key);
                         return -EFAULT;
                     };
                     if cur != a3 as u32 {
-                        futex_unregister_waiter(tid, a1);
+                        futex_unregister_waiter(tid, key);
                         return -EAGAIN;
                     }
                     if let Some(limit) = timeout_ticks {
@@ -1348,30 +1362,45 @@ fn posix_syscall_dispatch_inner(
                         unsafe { sched_block_current() };
                     }
 
-                    if !arena::futex_is_waiting(tid, a1) {
+                    if !arena::futex_is_waiting(tid, key) {
                         return 0;
                     }
                     if let Some(limit) = timeout_ticks {
                         if unsafe { sched_get_total_ticks() }.saturating_sub(start) >= limit {
-                            futex_unregister_waiter(tid, a1);
+                            futex_unregister_waiter(tid, key);
                             return -ETIMEDOUT;
                         }
                     }
                 }
             } else if op == FUTEX_WAKE || op == FUTEX_WAKE_BITSET {
-                futex_wake_addr(a1, a3 as usize)
+                let Some(key) = futex_resolve_key(a1, tgid, is_private) else {
+                    return -EFAULT;
+                };
+                futex_wake_key(key, a3 as usize)
             } else if op == FUTEX_REQUEUE || op == FUTEX_CMP_REQUEUE {
+                let Some(key1) = futex_resolve_key(a1, tgid, is_private) else {
+                    return -EFAULT;
+                };
+                let Some(key2) = futex_resolve_key(a5, tgid, is_private) else {
+                    return -EFAULT;
+                };
                 if op == FUTEX_CMP_REQUEUE {
                     let Some(cur) = read_user::<u32>(a1) else { return -EFAULT; };
                     if cur != a6 as u32 {
                         return -EAGAIN;
                     }
                 }
-                futex_requeue(a1, a5, a3 as usize, a4 as usize)
+                futex_requeue_key(key1, key2, a3 as usize, a4 as usize)
             } else if op == FUTEX_WAKE_OP {
                 if a5 == 0 || (a5 & 3) != 0 || unsafe { crate::ffi::user_ptr_ok_write(a5, 4) } == 0 {
                     return -EFAULT;
                 }
+                let Some(key1) = futex_resolve_key(a1, tgid, is_private) else {
+                    return -EFAULT;
+                };
+                let Some(key2) = futex_resolve_key(a5, tgid, is_private) else {
+                    return -EFAULT;
+                };
                 let encoded = a6 as u32;
                 let fop = (encoded >> 28) & 0x7;
                 let fcmp = (encoded >> 24) & 0xF;
@@ -1395,7 +1424,7 @@ fn posix_syscall_dispatch_inner(
                     }
                 };
                 let old_i = oldval as i32;
-                let woken1 = futex_wake_addr(a1, a3 as usize);
+                let woken1 = futex_wake_key(key1, a3 as usize);
                 let do_wake2 = match fcmp {
                     0 => old_i == cmparg,
                     1 => old_i != cmparg,
@@ -1406,7 +1435,7 @@ fn posix_syscall_dispatch_inner(
                     _ => return -ENOSYS,
                 };
                 let woken2 = if do_wake2 {
-                    futex_wake_addr(a5, a4 as usize)
+                    futex_wake_key(key2, a4 as usize)
                 } else {
                     0
                 };
@@ -1429,32 +1458,42 @@ fn posix_syscall_dispatch_inner(
                 t.fd_get(fd as usize).unwrap_or(FdEntry::empty())
             };
             if ent.kind != FdKind::Dir { return -ENOTDIR; }
-            let Some(res) = with_user_bytes_mut(a2, a3, |out| {
+            if a3 == 0 { return 0; }
+            let Ok(out_len) = usize::try_from(a3) else { return -EFAULT; };
+            if !user_range_writable(a2, a3) { return -EFAULT; }
+            let Some(mut kbuf) = KernelBuf::new_zeroed(out_len) else { return -ENOMEM; };
+            let new_idx = {
+                let out = kbuf.as_mut_slice();
                 let mut io = EXT4_IO.lock();
                 let dir_path = path_str(&ent.path, ent.path_len);
                 let cnt = ext4::ext4_list_dir(dir_path, &mut io.dir_items);
-                if cnt <= 0 || ent.offset >= cnt as usize { return Ok((ent.offset, 0usize)); }
-                let mut pos = 0usize;
-                let mut idx = ent.offset;
-                while idx < cnt as usize {
-                    let nlen = io.dir_items[idx].name.iter().position(|&b| b == 0).unwrap_or(0);
-                    let reclen = (19 + nlen + 1 + 7) & !7;
-                    if pos + reclen > out.len() { break; }
-                    let ino = (idx + 1) as u64;
-                    let d_off = (idx + 1) as i64;
-                    let d_type = if io.dir_items[idx].file_type == 2 { 4u8 } else { 8u8 };
-                    out[pos..pos + 8].copy_from_slice(&ino.to_le_bytes());
-                    out[pos + 8..pos + 16].copy_from_slice(&d_off.to_le_bytes());
-                    out[pos + 16..pos + 18].copy_from_slice(&(reclen as u16).to_le_bytes());
-                    out[pos + 18] = d_type;
-                    out[pos + 19..pos + 19 + nlen].copy_from_slice(&io.dir_items[idx].name[..nlen]);
-                    out[pos + 19 + nlen..pos + reclen].fill(0);
-                    pos += reclen;
-                    idx += 1;
+                if cnt <= 0 || ent.offset >= cnt as usize {
+                    (ent.offset, 0usize)
+                } else {
+                    let mut pos = 0usize;
+                    let mut idx = ent.offset;
+                    while idx < cnt as usize {
+                        let nlen = io.dir_items[idx].name.iter().position(|&b| b == 0).unwrap_or(0);
+                        let reclen = (19 + nlen + 1 + 7) & !7;
+                        if pos + reclen > out.len() { break; }
+                        let ino = (idx + 1) as u64;
+                        let d_off = (idx + 1) as i64;
+                        let d_type = if io.dir_items[idx].file_type == 2 { 4u8 } else { 8u8 };
+                        out[pos..pos + 8].copy_from_slice(&ino.to_le_bytes());
+                        out[pos + 8..pos + 16].copy_from_slice(&d_off.to_le_bytes());
+                        out[pos + 16..pos + 18].copy_from_slice(&(reclen as u16).to_le_bytes());
+                        out[pos + 18] = d_type;
+                        out[pos + 19..pos + 19 + nlen].copy_from_slice(&io.dir_items[idx].name[..nlen]);
+                        out[pos + 19 + nlen..pos + reclen].fill(0);
+                        pos += reclen;
+                        idx += 1;
+                    }
+                    (idx, pos)
                 }
-                Ok::<(usize, usize), i64>((idx, pos))
-            }) else { return -EFAULT; };
-            let Ok(new_idx) = res else { return -EFAULT; };
+            };
+            if new_idx.1 > 0 && !copy_bytes_to_user(a2, &kbuf.as_slice()[..new_idx.1]) {
+                return -EFAULT;
+            }
             if let Some(tlock) = TASKS.get_existing(tid) {
                 if let Some(slot) = tlock.lock().fd_get_mut(fd as usize) {
                     slot.offset = new_idx.0;

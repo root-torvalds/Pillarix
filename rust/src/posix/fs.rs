@@ -4,7 +4,7 @@ use crate::syscall::sys_write_inner;
 use super::constants::*;
 use super::types::*;
 use super::uaccess::*;
-use super::arena::{EXT4_IO, next_random_u64, set_poll_waiter, wake_poll_waiters};
+use super::arena::{EXT4_IO, WAITQ_INLINE_CAP, next_random_u64, set_poll_waiter, wake_poll_waiters, wake_waitqueue_batch};
 use super::net::{unix_sock_recv_bytes, unix_sock_send_bytes};
 use super::{current_tid, ensure_task_init};
 
@@ -279,28 +279,36 @@ pub(in crate::posix) fn retain_fd_entry(ent: &FdEntry) {
 pub(in crate::posix) fn release_fd_entry(ent: FdEntry) {
     match ent.kind {
         FdKind::PipeRead => {
+            let mut wq_buf = [0i32; WAITQ_INLINE_CAP];
+            let mut wq_len = 0usize;
+            let mut wq_ov = false;
             if let Some(pl) = PIPES.get_existing(ent.aux_id) {
                 let mut p = pl.lock();
                 if p.readers > 0 {
                     p.readers -= 1;
                 }
+                (wq_len, wq_ov) = p.waiters.drain(&mut wq_buf);
                 if p.readers == 0 && p.writers == 0 {
                     p.used = false;
                 }
             }
-            wake_poll_waiters();
+            wake_waitqueue_batch(&wq_buf[..wq_len], wq_ov);
         }
         FdKind::PipeWrite => {
+            let mut wq_buf = [0i32; WAITQ_INLINE_CAP];
+            let mut wq_len = 0usize;
+            let mut wq_ov = false;
             if let Some(pl) = PIPES.get_existing(ent.aux_id) {
                 let mut p = pl.lock();
                 if p.writers > 0 {
                     p.writers -= 1;
                 }
+                (wq_len, wq_ov) = p.waiters.drain(&mut wq_buf);
                 if p.readers == 0 && p.writers == 0 {
                     p.used = false;
                 }
             }
-            wake_poll_waiters();
+            wake_waitqueue_batch(&wq_buf[..wq_len], wq_ov);
         }
         FdKind::EventFd => {
             if let Some(el) = EVENTFDS.get_existing(ent.aux_id) {
@@ -617,8 +625,29 @@ pub(in crate::posix) fn sys_posix_read_at(fd: i64, buf_ptr: u64, count: u64, exp
     if fd < 0 {
         return -EBADF;
     }
-    with_user_bytes_mut(buf_ptr, count, |dst| sys_posix_read_at_inner(fd, dst, explicit_off))
-        .unwrap_or(-EFAULT)
+    let Ok(len) = usize::try_from(count) else {
+        return -EFAULT;
+    };
+    if !user_range_writable(buf_ptr, count) {
+        return -EFAULT;
+    }
+    if len <= USER_BOUNCE_STACK_LEN {
+        let mut sbuf = [0u8; USER_BOUNCE_STACK_LEN];
+        let n = sys_posix_read_at_inner(fd, &mut sbuf[..len], explicit_off);
+        if n > 0 && !copy_bytes_to_user(buf_ptr, &sbuf[..(n as usize).min(len)]) {
+            return -EFAULT;
+        }
+        n
+    } else {
+        let Some(mut kbuf) = KernelBuf::new_zeroed(len) else {
+            return -ENOMEM;
+        };
+        let n = sys_posix_read_at_inner(fd, kbuf.as_mut_slice(), explicit_off);
+        if n > 0 && !copy_bytes_to_user(buf_ptr, &kbuf.as_slice()[..(n as usize).min(len)]) {
+            return -EFAULT;
+        }
+        n
+    }
 }
 
 fn sys_posix_read_at_inner(fd: i64, dst: &mut [u8], explicit_off: Option<usize>) -> i64 {
@@ -703,8 +732,6 @@ fn sys_posix_read_at_inner(fd: i64, dst: &mut [u8], explicit_off: Option<usize>)
             loop {
                 set_poll_waiter(tid, true);
                 unsafe { sched_prepare_block_current() };
-                set_poll_waiter(tid, true);
-                unsafe { sched_prepare_block_current() };
                 {
                     let mut e = elock.lock();
                     if !e.used { return -EBADF; }
@@ -733,9 +760,9 @@ fn sys_posix_read_at_inner(fd: i64, dst: &mut [u8], explicit_off: Option<usize>)
             let pid = entry.aux_id;
             let Some(plock) = PIPES.get_existing(pid) else { return -EBADF; };
             loop {
-                set_poll_waiter(tid, true);
                 unsafe { sched_prepare_block_current() };
-                {
+                let mut wq_buf = [0i32; WAITQ_INLINE_CAP];
+                let wq_res = {
                     let mut p = plock.lock();
                     if !p.used { return -EBADF; }
                     if p.len > 0 {
@@ -745,16 +772,23 @@ fn sys_posix_read_at_inner(fd: i64, dst: &mut [u8], explicit_off: Option<usize>)
                             p.tail = (p.tail + 1) % PIPE_BUF_SIZE;
                         }
                         p.len -= take;
-                        drop(p);
-                        wake_poll_waiters();
-                        return take as i64;
-                    }
-                    if p.writers == 0 {
+                        p.waiters.remove(tid);
+                        let (n, ov) = p.waiters.drain(&mut wq_buf);
+                        Some((take, n, ov))
+                    } else if p.writers == 0 {
+                        p.waiters.remove(tid);
                         return 0;
+                    } else if (entry.flags & O_NONBLOCK) != 0 {
+                        p.waiters.remove(tid);
+                        return -EAGAIN;
+                    } else {
+                        p.waiters.add(tid);
+                        None
                     }
-                }
-                if (entry.flags & O_NONBLOCK) != 0 {
-                    return -EAGAIN;
+                };
+                if let Some((take, n, ov)) = wq_res {
+                    wake_waitqueue_batch(&wq_buf[..n], ov);
+                    return take as i64;
                 }
                 unsafe { sched_block_current() };
             }
@@ -885,7 +919,7 @@ pub(in crate::posix) fn sys_posix_write_at(fd: i64, buf_ptr: u64, count: u64, ex
     if fd < 0 {
         return -EBADF;
     }
-    with_user_bytes(buf_ptr, count, |src| sys_posix_write_at_inner(fd, src, explicit_off))
+    copy_user_bytes_in(buf_ptr, count, |src| sys_posix_write_at_inner(fd, src, explicit_off))
         .unwrap_or(-EFAULT)
 }
 
@@ -912,12 +946,13 @@ fn sys_posix_write_at_inner(fd: i64, src: &[u8], explicit_off: Option<usize>) ->
             let Some(plock) = PIPES.get_existing(pid) else { return -EBADF; };
             let mut written = 0usize;
             while written < src.len() {
-                set_poll_waiter(tid, true);
                 unsafe { sched_prepare_block_current() };
-                {
+                let mut wq_buf = [0i32; WAITQ_INLINE_CAP];
+                let (wq_len, wq_ov, done_ret) = {
                     let mut p = plock.lock();
                     if !p.used { return -EBADF; }
                     if p.readers == 0 {
+                        p.waiters.remove(tid);
                         return if written > 0 { written as i64 } else { -EPIPE };
                     }
                     let before = written;
@@ -928,13 +963,24 @@ fn sys_posix_write_at_inner(fd: i64, src: &[u8], explicit_off: Option<usize>) ->
                         p.len += 1;
                         written += 1;
                     }
-                    drop(p);
-                    if written > before {
-                        wake_poll_waiters();
-                    }
+                    let (n, ov) = if written > before {
+                        p.waiters.drain(&mut wq_buf)
+                    } else {
+                        (0, false)
+                    };
                     if written == src.len() || (entry.flags & O_NONBLOCK) != 0 {
-                        return if written > 0 { written as i64 } else { -EAGAIN };
+                        p.waiters.remove(tid);
+                        (n, ov, Some(if written > 0 { written as i64 } else { -EAGAIN }))
+                    } else {
+                        p.waiters.add(tid);
+                        (n, ov, None)
                     }
+                };
+                if wq_len > 0 || wq_ov {
+                    wake_waitqueue_batch(&wq_buf[..wq_len], wq_ov);
+                }
+                if let Some(ret) = done_ret {
+                    return ret;
                 }
                 unsafe { sched_block_current() };
             }

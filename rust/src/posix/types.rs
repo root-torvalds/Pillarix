@@ -170,6 +170,7 @@ pub(in crate::posix) struct PipeChan {
     pub(in crate::posix) tail: usize,
     pub(in crate::posix) len: usize,
     pub(in crate::posix) buf: [u8; PIPE_BUF_SIZE],
+    pub(in crate::posix) waiters: super::arena::WaitQueue,
 }
 
 impl PipeChan {
@@ -182,6 +183,7 @@ impl PipeChan {
             tail: 0,
             len: 0,
             buf: [0; PIPE_BUF_SIZE],
+            waiters: super::arena::WaitQueue::new(),
         }
     }
 }
@@ -334,6 +336,7 @@ pub(in crate::posix) struct UnixSock {
     pub(in crate::posix) accept_len: usize,
     pub(in crate::posix) passed_fds: [FdEntry; UNIX_MAX_PASS_FDS],
     pub(in crate::posix) passed_len: usize,
+    pub(in crate::posix) waiters: super::arena::WaitQueue,
 }
 
 impl UnixSock {
@@ -356,6 +359,7 @@ impl UnixSock {
             accept_len: 0,
             passed_fds: [FdEntry::empty(); UNIX_MAX_PASS_FDS],
             passed_len: 0,
+            waiters: super::arena::WaitQueue::new(),
         }
     }
 

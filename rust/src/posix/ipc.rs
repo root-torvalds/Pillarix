@@ -1,14 +1,17 @@
 use core::mem::size_of;
 use crate::ffi::{
     sched_block_current, sched_block_current_until, sched_get_total_ticks,
-    sched_prepare_block_current, sched_yield,
+    sched_prepare_block_current,
 };
-use super::arena::{set_poll_waiter, wake_poll_waiters};
+use super::arena::{DynVec, set_poll_waiter};
 use super::constants::*;
 use super::fs::{alloc_fd_in_task, close_fd_in_task, release_fd_entry};
 use super::types::*;
 use super::uaccess::*;
 use super::{current_tid, ensure_task_init};
+
+const POLL_STACK_CAP: usize = 64;
+const POLL_MAX_NFDS: usize = 4096;
 
 pub(in crate::posix) fn sys_posix_pipe(fds_ptr: u64, flags: u64) -> i64 {
     let tid = current_tid();
@@ -79,24 +82,65 @@ pub(in crate::posix) fn sys_posix_pipe(fds_ptr: u64, flags: u64) -> i64 {
         let _ = close_fd_in_task(tid, wfd);
         return -EFAULT;
     }
-    let _ = wake_poll_waiters;
     0
 }
 
+fn unregister_poll_targets(tid: usize, ents: &[(FdKind, usize)]) {
+    for &(kind, aux) in ents {
+        match kind {
+            FdKind::PipeRead | FdKind::PipeWrite => {
+                if let Some(pl) = PIPES.get_existing(aux) {
+                    pl.lock().waiters.remove(tid);
+                }
+            }
+            FdKind::UnixSock => {
+                let peer_opt = if let Some(sl) = UNIX_SOCKS.get_existing(aux) {
+                    let mut sk = sl.lock();
+                    sk.waiters.remove(tid);
+                    if sk.state == UnixSockState::Connected && !sk.peer_closed {
+                        Some(sk.peer)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if let Some(pid) = peer_opt {
+                    if let Some(pl) = UNIX_SOCKS.get_existing(pid) {
+                        pl.lock().waiters.remove(tid);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    set_poll_waiter(tid, false);
+}
+
 pub(in crate::posix) fn sys_posix_poll(fds_ptr: u64, nfds: u64, timeout_ms: i64) -> i64 {
-    if nfds > 64 {
+    if nfds as usize > POLL_MAX_NFDS {
         return -EINVAL;
     }
     if nfds == 0 {
         if timeout_ms > 0 {
             let ticks_wait = (timeout_ms as u64 + 9) / 10;
             let start = unsafe { sched_get_total_ticks() };
-            while unsafe { sched_get_total_ticks() }.saturating_sub(start) < ticks_wait {
-                unsafe { sched_yield() };
+            let target = start.saturating_add(ticks_wait);
+            loop {
+                let now = unsafe { sched_get_total_ticks() };
+                if now >= target {
+                    break;
+                }
+                unsafe {
+                    sched_prepare_block_current();
+                    sched_block_current_until(target);
+                }
             }
         }
         return 0;
     }
+
+    let n = nfds as usize;
     let tid = current_tid();
     let start_ticks = unsafe { sched_get_total_ticks() };
     let wait_ticks = if timeout_ms < 0 {
@@ -105,27 +149,54 @@ pub(in crate::posix) fn sys_posix_poll(fds_ptr: u64, nfds: u64, timeout_ms: i64)
         (timeout_ms as u64 + 9) / 10
     };
 
-    loop {
-        set_poll_waiter(tid, true);
-        unsafe { sched_prepare_block_current() };
-        let mut ready = 0i64;
-        let mut pfds = [PollFd { fd: -1, events: 0, revents: 0 }; 64];
-        let mut ents = [(FdKind::Empty, 0usize); 64];
+    // Быстрый стек для nfds <= 64, динамический DynVec для произвольного nfds > 64.
+    let mut stack_pfds = [PollFd { fd: -1, events: 0, revents: 0 }; POLL_STACK_CAP];
+    let mut stack_ents = [(FdKind::Empty, 0usize); POLL_STACK_CAP];
+    let mut dyn_pfds = DynVec::<PollFd>::new();
+    let mut dyn_ents = DynVec::<(FdKind, usize)>::new();
 
-        for i in 0..(nfds as usize) {
+    if n > POLL_STACK_CAP {
+        if !dyn_pfds.ensure_len(n, PollFd { fd: -1, events: 0, revents: 0 })
+            || !dyn_ents.ensure_len(n, (FdKind::Empty, 0usize))
+        {
+            dyn_pfds.free_mem();
+            dyn_ents.free_mem();
+            return -ENOMEM;
+        }
+    }
+
+    let ret = loop {
+        let (pfds, ents): (&mut [PollFd], &mut [(FdKind, usize)]) = if n <= POLL_STACK_CAP {
+            (&mut stack_pfds[..n], &mut stack_ents[..n])
+        } else {
+            (dyn_pfds.as_mut_slice(), dyn_ents.as_mut_slice())
+        };
+
+        for e in ents.iter_mut() {
+            *e = (FdKind::Empty, 0usize);
+        }
+
+        let mut need_global_poll = false;
+        let mut read_ok = true;
+        for i in 0..n {
             let p_addr = fds_ptr + (i as u64) * size_of::<PollFd>() as u64;
             let Some(pfd) = read_user::<PollFd>(p_addr) else {
-                set_poll_waiter(tid, false);
-                return -EFAULT;
+                read_ok = false;
+                break;
             };
             pfds[i] = pfd;
         }
+        if !read_ok {
+            break -EFAULT;
+        }
 
         {
-            let Some(tlock) = TASKS.get_or_alloc(tid) else { return -ENOMEM; };
+            let Some(tlock) = TASKS.get_or_alloc(tid) else {
+                break -ENOMEM;
+            };
             let mut t = tlock.lock();
             ensure_task_init(&mut t, tid);
-            for i in 0..(nfds as usize) {
+            for i in 0..n {
                 let fd = pfds[i].fd;
                 if fd >= 0 {
                     if let Some(ent) = t.fd_get(fd as usize) {
@@ -135,12 +206,19 @@ pub(in crate::posix) fn sys_posix_poll(fds_ptr: u64, nfds: u64, timeout_ms: i64)
             }
         }
 
-        for i in 0..(nfds as usize) {
+        unsafe { sched_prepare_block_current() };
+
+        let mut ready = 0i64;
+        let mut write_ok = true;
+        for i in 0..n {
             let p_addr = fds_ptr + (i as u64) * size_of::<PollFd>() as u64;
             let mut pfd = pfds[i];
             pfd.revents = 0;
             if pfd.fd < 0 {
-                let _ = write_user(p_addr, &pfd);
+                if !write_user(p_addr, &pfd) {
+                    write_ok = false;
+                    break;
+                }
                 continue;
             }
             let (ent_kind, ent_aux) = ents[i];
@@ -157,16 +235,21 @@ pub(in crate::posix) fn sys_posix_poll(fds_ptr: u64, nfds: u64, timeout_ms: i64)
                 FdKind::Stdin => {
                     if crate::syscall::tty_capture_active() {
                         pfd.revents = pfd.events & POLLIN;
+                    } else {
+                        need_global_poll = true;
                     }
                 }
                 FdKind::PipeRead => {
                     if let Some(pl) = PIPES.get_existing(ent_aux) {
-                        let p = pl.lock();
+                        let mut p = pl.lock();
                         if p.len > 0 {
                             pfd.revents |= pfd.events & POLLIN;
                         }
                         if p.writers == 0 {
                             pfd.revents |= POLLHUP;
+                        }
+                        if pfd.revents == 0 {
+                            p.waiters.add(tid);
                         }
                     } else {
                         pfd.revents = POLLNVAL;
@@ -181,17 +264,23 @@ pub(in crate::posix) fn sys_posix_poll(fds_ptr: u64, nfds: u64, timeout_ms: i64)
                         if e.counter < u64::MAX - 1 {
                             pfd.revents |= pfd.events & POLLOUT;
                         }
+                        if pfd.revents == 0 {
+                            need_global_poll = true;
+                        }
                     } else {
                         pfd.revents = POLLNVAL;
                     }
                 }
                 FdKind::PipeWrite => {
                     if let Some(pl) = PIPES.get_existing(ent_aux) {
-                        let p = pl.lock();
+                        let mut p = pl.lock();
                         if p.readers == 0 {
                             pfd.revents |= POLLERR;
                         } else if p.len < PIPE_BUF_SIZE {
                             pfd.revents |= pfd.events & POLLOUT;
+                        }
+                        if pfd.revents == 0 {
+                            p.waiters.add(tid);
                         }
                     } else {
                         pfd.revents = POLLNVAL;
@@ -206,6 +295,9 @@ pub(in crate::posix) fn sys_posix_poll(fds_ptr: u64, nfds: u64, timeout_ms: i64)
                         if p.m2s_len < PTY_BUF_SIZE {
                             pfd.revents |= pfd.events & POLLOUT;
                         }
+                        if pfd.revents == 0 {
+                            need_global_poll = true;
+                        }
                     } else {
                         pfd.revents = POLLNVAL;
                     }
@@ -219,6 +311,9 @@ pub(in crate::posix) fn sys_posix_poll(fds_ptr: u64, nfds: u64, timeout_ms: i64)
                         if p.s2m_len < PTY_BUF_SIZE {
                             pfd.revents |= pfd.events & POLLOUT;
                         }
+                        if pfd.revents == 0 {
+                            need_global_poll = true;
+                        }
                     } else {
                         pfd.revents = POLLNVAL;
                     }
@@ -229,7 +324,7 @@ pub(in crate::posix) fn sys_posix_poll(fds_ptr: u64, nfds: u64, timeout_ms: i64)
                 FdKind::UnixSock => {
                     let sid = ent_aux;
                     let peer_id = if let Some(sl) = UNIX_SOCKS.get_existing(sid) {
-                        let sk = sl.lock();
+                        let mut sk = sl.lock();
                         if !sk.used {
                             pfd.revents = POLLNVAL;
                             None
@@ -238,12 +333,16 @@ pub(in crate::posix) fn sys_posix_poll(fds_ptr: u64, nfds: u64, timeout_ms: i64)
                                 UnixSockState::Listening => {
                                     if sk.accept_len > 0 {
                                         pfd.revents |= pfd.events & POLLIN;
+                                    } else {
+                                        sk.waiters.add(tid);
                                     }
                                     None
                                 }
                                 UnixSockState::Connected => {
                                     if sk.rx_len > 0 || sk.passed_len > 0 || sk.peer_closed {
                                         pfd.revents |= pfd.events & POLLIN;
+                                    } else {
+                                        sk.waiters.add(tid);
                                     }
                                     if sk.peer_closed {
                                         pfd.revents |= POLLHUP;
@@ -261,9 +360,11 @@ pub(in crate::posix) fn sys_posix_poll(fds_ptr: u64, nfds: u64, timeout_ms: i64)
                     };
                     if let Some(pid) = peer_id {
                         if let Some(pl) = UNIX_SOCKS.get_existing(pid) {
-                            let peer_sk = pl.lock();
+                            let mut peer_sk = pl.lock();
                             if peer_sk.rx_len < UNIX_BUF_SIZE {
                                 pfd.revents |= pfd.events & POLLOUT;
+                            } else if (pfd.events & POLLOUT) != 0 {
+                                peer_sk.waiters.add(tid);
                             }
                         }
                     }
@@ -273,26 +374,37 @@ pub(in crate::posix) fn sys_posix_poll(fds_ptr: u64, nfds: u64, timeout_ms: i64)
                 ready += 1;
             }
             if !write_user(p_addr, &pfd) {
-                set_poll_waiter(tid, false);
-                return -EFAULT;
+                write_ok = false;
+                break;
             }
+        }
+        if !write_ok {
+            unregister_poll_targets(tid, ents);
+            break -EFAULT;
         }
 
         if ready > 0 || timeout_ms == 0 {
-            set_poll_waiter(tid, false);
-            return ready;
+            unregister_poll_targets(tid, ents);
+            break ready;
         }
         let now = unsafe { sched_get_total_ticks() };
         if timeout_ms >= 0 && now.saturating_sub(start_ticks) >= wait_ticks {
-            set_poll_waiter(tid, false);
-            return 0;
+            unregister_poll_targets(tid, ents);
+            break 0;
+        }
+        if need_global_poll {
+            set_poll_waiter(tid, true);
         }
         if timeout_ms < 0 {
             unsafe { sched_block_current() };
         } else {
             unsafe { sched_block_current_until(start_ticks + wait_ticks) };
         }
-    }
+    };
+
+    dyn_pfds.free_mem();
+    dyn_ents.free_mem();
+    ret
 }
 
 pub(in crate::posix) fn sys_posix_eventfd(initval: u64, flags: u64) -> i64 {

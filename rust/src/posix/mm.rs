@@ -1,4 +1,4 @@
-use crate::ffi::{sched_current_heap_bounds, user_ptr_ok, vm_map_user};
+use crate::ffi::{sched_current_heap_bounds, user_ptr_ok, vm_map_user, vm_unmap_range};
 use crate::uaccess::is_user_range;
 use super::constants::*;
 use super::types::*;
@@ -20,7 +20,7 @@ fn vm_insert_region(t: &mut TaskPosix, start: u64, len: u64) -> bool {
     t.vm_regions.push(VmRegion { used: true, start, len })
 }
 
-pub(in crate::posix) fn vm_alloc_region(t: &mut TaskPosix, hint: u64, len: u64, fixed: bool) -> Result<u64, i64> {
+pub(in crate::posix) fn vm_alloc_region(t: &mut TaskPosix, hint: u64, len: u64, fixed: bool, exec: bool) -> Result<u64, i64> {
     let mut hstart = 0u64;
     let mut hend = 0u64;
     if unsafe { sched_current_heap_bounds(&mut hstart, &mut hend) } == 0 || hend <= hstart {
@@ -62,7 +62,7 @@ pub(in crate::posix) fn vm_alloc_region(t: &mut TaskPosix, hint: u64, len: u64, 
                 slot.len = r_end - end;
             }
         }
-        if unsafe { vm_map_user(hint as *mut u8, len, 1) } != 0 {
+        if unsafe { vm_map_user(hint as *mut u8, len, if exec { 1 } else { 0 }) } != 0 {
             return Err(-ENOMEM);
         }
         if !vm_insert_region(t, hint, len) {
@@ -86,7 +86,7 @@ pub(in crate::posix) fn vm_alloc_region(t: &mut TaskPosix, hint: u64, len: u64, 
             }
         }
         if conflict_end == 0 {
-            if unsafe { vm_map_user(cand as *mut u8, len, 1) } != 0 {
+            if unsafe { vm_map_user(cand as *mut u8, len, if exec { 1 } else { 0 }) } != 0 {
                 return Err(-ENOMEM);
             }
             if !vm_insert_region(t, cand, len) {
@@ -114,6 +114,8 @@ pub(in crate::posix) fn vm_free_region(t: &mut TaskPosix, addr: u64, len: u64) -
             continue;
         }
         let r_end = r.start + r.len;
+        let ov_start = r.start.max(addr);
+        let ov_end = r_end.min(end);
         if r.start >= addr && r_end <= end {
             if let Some(slot) = t.vm_regions.get_mut(i) {
                 slot.used = false;
@@ -130,6 +132,9 @@ pub(in crate::posix) fn vm_free_region(t: &mut TaskPosix, addr: u64, len: u64) -
         } else if let Some(slot) = t.vm_regions.get_mut(i) {
             slot.start = end;
             slot.len = r_end - end;
+        }
+        if ov_end > ov_start {
+            let _ = unsafe { vm_unmap_range(ov_start, ov_end - ov_start) };
         }
     }
     0
@@ -213,7 +218,7 @@ pub(in crate::posix) fn vm_remap_region(
                 extended = vm_insert_region(t, grow_start, grow_len);
             }
             if extended {
-                if unsafe { vm_map_user(grow_start as *mut u8, grow_len, 1) } != 0 {
+                if unsafe { vm_map_user(grow_start as *mut u8, grow_len, 0) } != 0 {
                     return Err(-ENOMEM);
                 }
                 { let _smap = SmapGuard::new(); unsafe { core::ptr::write_bytes(grow_start as *mut u8, 0, grow_len as usize); } }
@@ -227,7 +232,7 @@ pub(in crate::posix) fn vm_remap_region(
     }
 
     let fixed = (flags & MREMAP_FIXED) != 0;
-    let new_addr = vm_alloc_region(t, if fixed { new_addr_hint } else { 0 }, new_aligned, fixed)?;
+    let new_addr = vm_alloc_region(t, if fixed { new_addr_hint } else { 0 }, new_aligned, fixed, false)?;
     let copy_n = old_aligned.min(new_aligned) as usize;
     {
         let _smap = SmapGuard::new();

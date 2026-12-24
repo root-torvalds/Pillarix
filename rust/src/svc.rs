@@ -5,7 +5,7 @@ use crate::ffi::{
 use crate::sync::IrqSpinlock;
 use crate::ffi::sched_current_tgid;
 use crate::posix::current_is_root;
-use crate::syscall::shm_get_region_owned;
+use crate::syscall::{shm_acquire_owned, shm_release, ShmHandle};
 
 pub const MAX_SERVICES: usize = 16;
 pub const SVC_NAME_LEN: usize = 32;
@@ -61,6 +61,28 @@ pub struct SvcReply {
     pub reserved: u32,
 }
 
+const _: () = {
+    assert!(core::mem::size_of::<SvcMsg>() == 72);
+    assert!(core::mem::offset_of!(SvcMsg, arg0) == 8);
+    assert!(core::mem::offset_of!(SvcMsg, data_ptr) == 40);
+    assert!(core::mem::offset_of!(SvcMsg, data_len) == 48);
+    assert!(core::mem::offset_of!(SvcMsg, out_cap) == 52);
+    assert!(core::mem::offset_of!(SvcMsg, out_ptr) == 56);
+    assert!(core::mem::offset_of!(SvcMsg, out_len) == 64);
+    assert!(core::mem::offset_of!(SvcMsg, reserved) == 68);
+
+    assert!(core::mem::size_of::<SvcReq>() == 56);
+    assert!(core::mem::offset_of!(SvcReq, arg0) == 8);
+    assert!(core::mem::offset_of!(SvcReq, shm_off) == 40);
+    assert!(core::mem::offset_of!(SvcReq, data_len) == 44);
+    assert!(core::mem::offset_of!(SvcReq, out_cap) == 48);
+    assert!(core::mem::offset_of!(SvcReq, caller_tid) == 52);
+
+    assert!(core::mem::size_of::<SvcReply>() == 16);
+    assert!(core::mem::offset_of!(SvcReply, out_len) == 8);
+    assert!(core::mem::offset_of!(SvcReply, reserved) == 12);
+};
+
 #[derive(Copy, Clone)]
 struct ReqSlot {
     state: ReqState,
@@ -100,8 +122,7 @@ struct ServiceEntry {
     name: [u8; SVC_NAME_LEN],
     name_len: usize,
     owner_tid: i32,
-    shm_ptr: usize,
-    shm_size: usize,
+    shm: ShmHandle,
     reqs: [ReqSlot; SVC_Q_CAP],
 }
 
@@ -112,8 +133,7 @@ impl ServiceEntry {
             name: [0; SVC_NAME_LEN],
             name_len: 0,
             owner_tid: -1,
-            shm_ptr: 0,
-            shm_size: 0,
+            shm: ShmHandle::empty(),
             reqs: [ReqSlot::empty(); SVC_Q_CAP],
         }
     }
@@ -166,41 +186,60 @@ pub fn svc_register(name: &str, shm_id: i32) -> i64 {
         return -1; // EPERM: системные имена сервисов только для root
     }
     let tgid = unsafe { sched_current_tgid() };
-    let Some((shm_ptr, shm_size)) = shm_get_region_owned(shm_id, tgid) else {
+    let Some(shm) = shm_acquire_owned(shm_id, tgid) else {
         return -22;
     };
-    if shm_size < SVC_Q_CAP * SVC_SLOT_STRIDE {
+    if shm.size < SVC_Q_CAP * SVC_SLOT_STRIDE {
+        shm_release(shm);
         return -12; // ENOMEM: нет памяти
     }
     let tid = unsafe { sched_current_tid() };
-    let mut tbl = SVC_LOCK.lock();
-    let idx = if let Some(existing) = find_svc_idx(&tbl, nb) {
-        if tbl.entries[existing].owner_tid != tid && !current_is_root() {
-            return -17; // EEXIST: сервис уже занят другим процессом
-        }
-        existing
-    } else {
-        let mut free_idx = None;
-        for i in 0..MAX_SERVICES {
-            if !tbl.entries[i].used {
-                free_idx = Some(i);
-                break;
+    let is_root = current_is_root();
+    let mut release_shm = ShmHandle::empty();
+    let ret = {
+        let mut tbl = SVC_LOCK.lock();
+        let idx_res = if let Some(existing) = find_svc_idx(&tbl, nb) {
+            if tbl.entries[existing].owner_tid != tid && !is_root {
+                release_shm = shm;
+                Err(-17) // EEXIST: сервис уже занят другим процессом
+            } else {
+                Ok(existing)
+            }
+        } else {
+            let mut free_idx = None;
+            for i in 0..MAX_SERVICES {
+                if !tbl.entries[i].used {
+                    free_idx = Some(i);
+                    break;
+                }
+            }
+            match free_idx {
+                Some(i) => Ok(i),
+                None => {
+                    release_shm = shm;
+                    Err(-28) // ENOSPC: нет места
+                }
+            }
+        };
+
+        match idx_res {
+            Err(e) => e,
+            Ok(idx) => {
+                release_shm = tbl.entries[idx].shm;
+                tbl.entries[idx] = ServiceEntry::empty();
+                tbl.entries[idx].used = true;
+                tbl.entries[idx].name[..nb.len()].copy_from_slice(nb);
+                tbl.entries[idx].name_len = nb.len();
+                tbl.entries[idx].owner_tid = tid;
+                tbl.entries[idx].shm = shm;
+                idx as i64
             }
         }
-        let Some(i) = free_idx else {
-            return -28; // ENOSPC: нет места
-        };
-        i
     };
-
-    tbl.entries[idx] = ServiceEntry::empty();
-    tbl.entries[idx].used = true;
-    tbl.entries[idx].name[..nb.len()].copy_from_slice(nb);
-    tbl.entries[idx].name_len = nb.len();
-    tbl.entries[idx].owner_tid = tid;
-    tbl.entries[idx].shm_ptr = shm_ptr;
-    tbl.entries[idx].shm_size = shm_size;
-    idx as i64
+    if release_shm.is_valid() {
+        shm_release(release_shm);
+    }
+    ret
 }
 
 pub fn svc_recv(svc_id: usize, out_req: &mut SvcReq) -> i64 {
@@ -299,7 +338,7 @@ pub fn svc_call_kernel(
             }
         }
         if let Some(r) = free_r {
-            let sptr = tbl.entries[sid].shm_ptr;
+            let sptr = tbl.entries[sid].shm.ptr;
             let otid = tbl.entries[sid].owner_tid;
             let slot_addr = sptr + r * SVC_SLOT_STRIDE;
             if !in_data.is_empty() {
@@ -375,6 +414,8 @@ pub fn svc_call_kernel(
 pub fn svc_cleanup_tid(tid: i32) {
     let mut wake_list = [-1i32; MAX_SERVICES * SVC_Q_CAP];
     let mut wake_cnt = 0usize;
+    let mut release_list = [ShmHandle::empty(); MAX_SERVICES];
+    let mut release_cnt = 0usize;
     {
         let mut tbl = SVC_LOCK.lock();
         for entry in tbl.entries.iter_mut() {
@@ -390,6 +431,10 @@ pub fn svc_cleanup_tid(tid: i32) {
                         }
                     }
                 }
+                if entry.shm.is_valid() && release_cnt < release_list.len() {
+                    release_list[release_cnt] = entry.shm;
+                    release_cnt += 1;
+                }
                 *entry = ServiceEntry::empty();
             }
         }
@@ -398,5 +443,8 @@ pub fn svc_cleanup_tid(tid: i32) {
         if ctid >= 0 {
             unsafe { sched_wake_task(ctid) };
         }
+    }
+    for &h in &release_list[..release_cnt] {
+        shm_release(h);
     }
 }

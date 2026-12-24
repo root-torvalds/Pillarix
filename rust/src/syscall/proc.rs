@@ -1,10 +1,9 @@
-use core::ffi::c_void;
 use core::mem::size_of;
 
 use crate::ffi::{
     px_spawn, px_spawn_args, px_spawn_async, px_spawn_async_as, px_wait, sched_block_current_until,
     sched_get_cpu_task_count, sched_get_cpu_ticks, sched_get_total_ticks,
-    sched_prepare_block_current, sched_snapshot_tasks, sched_yield, smp_cpu_count, sys_reset,
+    sched_prepare_block_current, sched_snapshot_tasks_user, sched_yield, smp_cpu_count, sys_reset,
     sys_shutdown, user_ptr_ok_write,
 };
 
@@ -92,13 +91,13 @@ pub(crate) fn sleep_ms(ms: u64) -> i64 {
 
 pub(crate) fn ps(out_ptr: u64, max_items: u64) -> i64 {
     let count = max_items.min(MAX_TASKS);
-    let Some(bytes) = count.checked_mul(TASK_INFO_SIZE) else {
-        return -1;
-    };
-    if bytes > 0 && (out_ptr == 0 || unsafe { user_ptr_ok_write(out_ptr, bytes) == 0 }) {
-        return -1;
+    if count == 0 {
+        return 0;
     }
-    unsafe { sched_snapshot_tasks(out_ptr as *mut c_void, count as i32) as i64 }
+    if count.checked_mul(TASK_INFO_SIZE).is_none() || out_ptr == 0 {
+        return -14; // -EFAULT
+    }
+    unsafe { sched_snapshot_tasks_user(out_ptr, count as i32) as i64 }
 }
 
 pub(crate) fn cores(out_ptr: u64, max_items: u64) -> i64 {

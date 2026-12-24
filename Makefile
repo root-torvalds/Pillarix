@@ -4,6 +4,7 @@ ASM = nasm
 
 CFLAGS = -ffreestanding -nostdlib -mno-red-zone -fno-builtin -fno-strict-aliasing -Wall -O2 \
          -I. \
+         -Iinclude \
          -Isystem
 
 CXXFLAGS = $(CFLAGS) -fno-exceptions -fno-rtti
@@ -175,7 +176,7 @@ APP  ?= app
 DEST ?= /$(APP)
 
 USER_CFLAGS = -ffreestanding -nostdlib -mno-red-zone -fPIE -fvisibility=hidden -Os \
-              -fno-asynchronous-unwind-tables -I. -Iuser
+              -fno-asynchronous-unwind-tables -I. -Iinclude -Iuser
 
 
 USER_DRIVERS = ide_drv virtio_drv mkfs_ext4
@@ -375,3 +376,7 @@ qtest: | build_dir
 
 .PHONY: all build run run-gpu run-gpu-vfio clean build_dir drivers app de icons bar cpp-app cpp-test phase2-test \
         install-libs qt-test qt-widgets-test pillarix-shell px-compositor px-shell qt-de de-term de-files de-qt-apps qtest
+
+.PHONY: uapi-check
+uapi-check:
+	bash tests/check_uapi_abi.sh

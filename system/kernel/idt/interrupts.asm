@@ -175,6 +175,39 @@ sched_yield_asm:
     pop rax
     iretq
 
+global tlb_shootdown_handler_asm
+extern tlb_shootdown_handler_c
+
+tlb_shootdown_handler_asm:
+    push rax
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push rbp
+    push r8
+    push r9
+    push r10
+    push r11
+
+    mov rbp, rsp
+    sub rsp, 32
+    and rsp, ~0xF
+    call tlb_shootdown_handler_c
+    mov rsp, rbp
+
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rbp
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rax
+    iretq
+
 global dummy_handler_asm
 dummy_handler_asm:
     push rax

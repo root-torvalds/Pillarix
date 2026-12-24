@@ -1,6 +1,8 @@
 pub(in crate::posix) use crate::uaccess::{
-    copy_bytes_to_user, copy_from_user as read_user, copy_user_cstr as read_user_cstr,
-    with_user_bytes, with_user_bytes_mut, write_to_user as write_user, SmapGuard,
+    copy_bytes_from_user, copy_bytes_to_user, copy_from_user as read_user,
+    copy_user_bytes_in, copy_user_cstr as read_user_cstr, user_range_readable,
+    user_range_writable, write_to_user as write_user, KernelBuf, SmapGuard,
+    USER_BOUNCE_STACK_LEN,
 };
 
 pub(in crate::posix) fn dbg_putc(b: u8) {

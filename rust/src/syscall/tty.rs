@@ -1,7 +1,7 @@
 use crate::ffi::{drawRect, fillScreen, measure_text, printf, swapBuffers};
 use crate::sync::IrqSpinlock;
 
-use super::uaccess::{with_user_bytes, with_user_bytes_mut};
+use super::uaccess::{copy_bytes_to_user, copy_user_bytes_in, user_range_writable, KernelBuf, USER_BOUNCE_STACK_LEN};
 
 const OUT_LINE_H: i32 = 20;
 
@@ -236,7 +236,7 @@ pub extern "C" fn sys_out_lines() -> i32 {
 }
 
 pub(crate) fn sys_write(s_ptr: u64, n: u64) -> i64 {
-    with_user_bytes(s_ptr, n, sys_write_inner).unwrap_or(-1)
+    copy_user_bytes_in(s_ptr, n, sys_write_inner).unwrap_or(-1)
 }
 
 pub(crate) fn sys_write_inner(bytes: &[u8]) -> i64 {
@@ -340,21 +340,62 @@ pub(crate) fn handle_out_capture(op: u64, buf_ptr: u64, buf_len: u64) -> i64 {
             tty.tail = 0;
             0
         }
-        2 => with_user_bytes_mut(buf_ptr, buf_len, |out| {
-            let mut cap = CAPTURE_LOCK.lock();
-            let take = cap.len.min(out.len());
-            out[..take].copy_from_slice(&cap.buf[..take]);
-            let cap_len = cap.len;
-            if take < cap_len {
-                let rem = cap_len - take;
-                cap.buf.copy_within(take..cap_len, 0);
-                cap.len = rem;
-            } else {
-                cap.len = 0;
+        2 => {
+            if buf_len == 0 {
+                return 0;
             }
-            take as i64
-        }).unwrap_or(-1),
-        3 => with_user_bytes(buf_ptr, buf_len, |inp| {
+            if !user_range_writable(buf_ptr, buf_len) {
+                return -1;
+            }
+            let Ok(req_len) = usize::try_from(buf_len) else {
+                return -1;
+            };
+            let max_take = req_len.min(32768);
+            if max_take <= USER_BOUNCE_STACK_LEN {
+                let mut sbuf = [0u8; USER_BOUNCE_STACK_LEN];
+                let take = {
+                    let mut cap = CAPTURE_LOCK.lock();
+                    let take = cap.len.min(max_take);
+                    sbuf[..take].copy_from_slice(&cap.buf[..take]);
+                    let cap_len = cap.len;
+                    if take < cap_len {
+                        let rem = cap_len - take;
+                        cap.buf.copy_within(take..cap_len, 0);
+                        cap.len = rem;
+                    } else {
+                        cap.len = 0;
+                    }
+                    take
+                };
+                if take > 0 && !copy_bytes_to_user(buf_ptr, &sbuf[..take]) {
+                    return -1;
+                }
+                take as i64
+            } else {
+                let Some(mut kbuf) = KernelBuf::new_zeroed(max_take) else {
+                    return -1;
+                };
+                let take = {
+                    let mut cap = CAPTURE_LOCK.lock();
+                    let take = cap.len.min(max_take);
+                    kbuf.as_mut_slice()[..take].copy_from_slice(&cap.buf[..take]);
+                    let cap_len = cap.len;
+                    if take < cap_len {
+                        let rem = cap_len - take;
+                        cap.buf.copy_within(take..cap_len, 0);
+                        cap.len = rem;
+                    } else {
+                        cap.len = 0;
+                    }
+                    take
+                };
+                if take > 0 && !copy_bytes_to_user(buf_ptr, &kbuf.as_slice()[..take]) {
+                    return -1;
+                }
+                take as i64
+            }
+        }
+        3 => copy_user_bytes_in(buf_ptr, buf_len, |inp| {
             let mut tty = TTY_IN_LOCK.lock();
             let mut pushed = 0usize;
             let blen = tty.buf.len();
