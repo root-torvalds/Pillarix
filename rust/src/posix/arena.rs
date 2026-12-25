@@ -3,7 +3,7 @@ use core::ptr;
 use crate::ffi::{free, malloc, realloc, sched_wake_task, user_ptr_ok, vm_virt_to_phys};
 use crate::sync::IrqSpinlock;
 
-/// Growable vec without `alloc`.
+/// Свой Vec без alloc.
 pub(in crate::posix) struct DynVec<T: Copy> {
     ptr: *mut T,
     len: usize,
@@ -123,9 +123,9 @@ impl<T: Copy> DynVec<T> {
     }
 }
 
-/// Chunked arena with per-slot locks; chunks never move so callers can drop the dir lock first.
+/// Арена чанками с локом на слот. Чанки не двигаются, так что лок каталога отпускаем сразу.
 pub(in crate::posix) const ARENA_CHUNK_SIZE: usize = 64;
-pub(in crate::posix) const ARENA_MAX_CHUNKS: usize = 256; // max 16384
+pub(in crate::posix) const ARENA_MAX_CHUNKS: usize = 256; // не больше 16384
 pub(in crate::posix) const ARENA_MAX_SLOTS: usize = ARENA_CHUNK_SIZE * ARENA_MAX_CHUNKS;
 
 struct ChunkDir<T> {
@@ -168,7 +168,7 @@ impl<T: Send + 'static> SlotArena<T> {
         raw
     }
 
-    /// Allocate chunk outside `self.dir.lock()` (no malloc under cli).
+    /// Новый чанк аллоцируем вне dir.lock() — нельзя звать malloc под cli.
     pub(in crate::posix) fn get_or_alloc(&self, idx: usize) -> Option<&'static IrqSpinlock<T>> {
         if idx >= ARENA_MAX_SLOTS {
             return None;
@@ -207,7 +207,7 @@ impl<T: Send + 'static> SlotArena<T> {
         Some(unsafe { &*chosen.add(in_chunk) })
     }
 
-    /// Returns a `'static` reference to slot `idx` if its chunk has already been allocated.
+    /// Если чанк под idx уже есть, отдаём &'static на слот.
     pub(in crate::posix) fn get_existing(&self, idx: usize) -> Option<&'static IrqSpinlock<T>> {
         if idx >= ARENA_MAX_SLOTS {
             return None;
@@ -226,8 +226,8 @@ impl<T: Send + 'static> SlotArena<T> {
         self.dir.lock().allocated_slots
     }
 
-    /// Allocates a free slot using `is_used` and initializes it with `init_slot`.
-    /// Grows by another chunk automatically if all existing slots are occupied.
+    /// Ищем свободный слот через is_used и заполняем init_slot.
+    /// Не влезло — докидываем ещё чанк.
     pub(in crate::posix) fn alloc_slot<F, I>(&self, is_used: F, init_slot: I) -> Option<usize>
     where
         F: Fn(&T) -> bool,
@@ -243,7 +243,7 @@ impl<T: Send + 'static> SlotArena<T> {
                 }
             }
         }
-        // Grow by one chunk
+        // +1 чанк
         let new_idx = cur_len;
         if let Some(lock) = self.get_or_alloc(new_idx) {
             let mut guard = lock.lock();
@@ -256,8 +256,8 @@ impl<T: Send + 'static> SlotArena<T> {
     }
 }
 
-/// Striped futex queues (64 buckets hashed by FutexKey) so futex wait/wake on different keys
-/// never contend across CPU cores.
+/// 64 бакета futex по хешу ключа, чтобы разные ядра не бились за один замок.
+/// (на реальном SMP иначе больно)
 pub(in crate::posix) const FUTEX_BUCKETS: usize = 64;
 
 /// Ключ futex:
@@ -551,7 +551,7 @@ pub(in crate::posix) fn futex_requeue_key(
     (woken + requeued) as i64
 }
 
-/// Poll waiter list (protected by its own tiny lock, independent of tasks/sockets/pipes).
+/// Список ожидающих poll под своим мелким локом.
 pub(in crate::posix) struct PollWaiterSet {
     tids: DynVec<usize>,
 }
@@ -669,7 +669,7 @@ pub(in crate::posix) fn wake_poll_waiters() {
         if batch_len == 0 {
             break;
         }
-        // Wake outside POLL_WAITERS lock.
+        // будим уже без лока POLL_WAITERS
         for &tid in &batch[..batch_len] {
             let _ = unsafe { sched_wake_task(tid) };
         }
@@ -679,7 +679,7 @@ pub(in crate::posix) fn wake_poll_waiters() {
     }
 }
 
-/// Dedicated Ext4 I/O scratch state so disk reads/writes don't block other POSIX syscalls.
+/// Отдельный буфер под ext4 IO, чтобы диск не тормозил остальные сисколлы.
 pub(in crate::posix) struct Ext4IoState {
     io_buf: *mut u8,
     io_cap: usize,
@@ -716,7 +716,7 @@ pub(in crate::posix) static EXT4_IO: IrqSpinlock<Ext4IoState> = IrqSpinlock::new
     }; 64],
 });
 
-/// ChaCha20 CSPRNG seeded from RDSEED/RDRAND/RDTSC.
+/// ChaCha20 CSPRNG, сид из RDSEED/RDRAND/RDTSC.
 struct ChaChaRng {
     inited: bool,
     key: [u32; 8],

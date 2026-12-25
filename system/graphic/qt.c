@@ -70,14 +70,14 @@ EFIAPI void swapBuffers(EFI_GRAPHICS_OUTPUT_PROTOCOL *gop) {
     (void)gop;
     if (!virtual_framebuffer) return;
 
-    /* VirGL path */
+    /* через VirGL */
     if (virgl_consume_gpu_dirty()) {
         if (virgl_present(0, 0, g_screen_w, g_screen_h) == 0) {
             return;
         }
     }
 
-    /* 2D DMA path */
+    /* 2D DMA */
     if (virtio_gpu_hw_scanout_active()) {
         virgl_notify_cpu_scanout();
         if (display_manager_update_region(0, 0, g_screen_w, g_screen_h) == 0) {
@@ -85,7 +85,7 @@ EFIAPI void swapBuffers(EFI_GRAPHICS_OUTPUT_PROTOCOL *gop) {
         }
     }
 
-    /* early boot fallback */
+    /* HACK: костыль для ранней загрузки */
     uint64_t flags = spin_lock_irqsave(&gfx_swap_lock);
     uint32_t* dst = real_framebuffer;
     const uint32_t* src = (const uint32_t*)virtual_framebuffer;
@@ -105,14 +105,14 @@ EFIAPI void swapBuffersRect(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
     if (x + w > g_screen_w) w = g_screen_w - x;
     if (y + h > g_screen_h) h = g_screen_h - y;
 
-    /* VirGL partial flush */
+    /* частичный флаш VirGL */
     if (virgl_consume_gpu_dirty()) {
         if (virgl_present(x, y, w, h) == 0) {
             return;
         }
     }
 
-    /* 2D partial DMA */
+    /* частичный 2D DMA */
     if (virtio_gpu_hw_scanout_active()) {
         virgl_notify_cpu_scanout();
         if (display_manager_update_region(x, y, w, h) == 0) {
@@ -120,7 +120,7 @@ EFIAPI void swapBuffersRect(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
         }
     }
 
-    /* early boot fallback */
+    /* HACK: костыль для ранней загрузки */
     uint64_t flags = spin_lock_irqsave(&gfx_swap_lock);
     uint32_t* dst = real_framebuffer;
     const uint32_t* src = (const uint32_t*)virtual_framebuffer;
@@ -264,7 +264,7 @@ void drawEllipse(int x, int y, int width, int height,
         if (virgl_draw_ellipse(x, y, width, height, r, g, b, a, 0) == 0) return;
     }
 
-    /* 2x coords to avoid half-pixels */
+    /* x2, чтобы без полупикселей */
     int64_t rx = width;
     int64_t ry = height;
     int64_t cx = 2 * x + width - 1;
@@ -333,7 +333,7 @@ void fillEllipse(int x, int y, int width, int height,
     }
 }
 
-/* sin * 65536, 0..90 deg */
+/* sin * 65536 (0..90) */
 static const int32_t sin_table_90[91] = {
         0,  1144,  2287,  3430,  4572,  5712,  6850,  7987,  9121, 10252,
     11380, 12505, 13626, 14742, 15855, 16962, 18064, 19161, 20252, 21336,

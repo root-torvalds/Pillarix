@@ -189,7 +189,7 @@ QWidget* buildMonitorApp(QWidget* parent) {
     refresh();
     return root;
 }
-} // namespace
+} // пространство имён
 
 int main(int argc, char* argv[]) {
     QApplication app(argc, argv);

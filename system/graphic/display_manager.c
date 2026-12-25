@@ -22,7 +22,7 @@ extern int mouse_y;
 extern void vio_ser_puts(const char *str);
 extern void vio_ser_hex(uint64_t val);
 
-/* guards cmd bufs and dm_fence_counter */
+/* лок на буферы команд и fence */
 static ticket_lock_t dm_lock = TICKET_LOCK_INIT;
 static uint64_t dm_fence_counter = 1;
 static uint32_t dm_fb_w = 0;
@@ -90,7 +90,7 @@ int display_manager_init_scanout(void *fb_addr, uint32_t width, uint32_t height)
 
     int status = virtio_dev_send_command(gpu, 0, &g_cmd_c2d, sizeof(g_cmd_c2d), &g_resp_hdr, sizeof(g_resp_hdr));
     if (status != 0 || g_resp_hdr.type != DM_RESP_OK_NODATA) {
-        /* retry with BGRA if host rejects */
+        /* HACK: если хост плюётся на формат — пробуем BGRA */
         dm_zero(&g_resp_hdr, sizeof(g_resp_hdr));
         g_cmd_c2d.format = VIRTIO_GPU_FORMAT_B8G8R8A8_UNORM;
         status = virtio_dev_send_command(gpu, 0, &g_cmd_c2d, sizeof(g_cmd_c2d), &g_resp_hdr, sizeof(g_resp_hdr));
@@ -152,7 +152,7 @@ int display_manager_move_cursor(uint32_t x, uint32_t y) {
     if (amdgpu_dce_is_active()) {
         return amdgpu_dce_move_cursor_active(x, y);
     }
-    /* SW cursor in compositor */
+    /* софтовый курсор в композиторе */
     (void)x;
     (void)y;
     return 0;

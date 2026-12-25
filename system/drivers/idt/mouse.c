@@ -42,7 +42,7 @@ static spinlock_t mouse_lock = SPINLOCK_INIT;
 static wait_queue_t input_waitq = WAIT_QUEUE_INIT;
 static volatile int input_waitq_ready = 0;
 
-/* deferred outside IRQ */
+/* уносим обработку из IRQ */
 static volatile int mouse_cursor_dirty = 0;
 static volatile uint64_t mouse_cursor_xy = ((uint64_t)384U << 32) | (uint64_t)512U;
 
@@ -60,7 +60,7 @@ void input_wake_all(void) {
 }
 
 typedef struct __attribute__((packed)) {
-    uint32_t type;    /* 1=down, 2=up, 3=move, 5=wheel */
+    uint32_t type;    /* 1 вниз, 2 вверх, 3 движ, 5 колесо */
     uint32_t buttons;
     int32_t  x;
     int32_t  y;
@@ -85,7 +85,7 @@ static void mouse_push_ev_locked(uint32_t type, uint32_t btns, int32_t x, int32_
     }
     int next = (mouse_ev_head + 1) % MOUSE_EV_CAP;
     if (next == mouse_ev_tail) {
-        /* drop oldest MOVE if full */
+        /* забилось — дропаем старый MOVE */
         mouse_ev_tail = (mouse_ev_tail + 1) % MOUSE_EV_CAP;
     }
     mouse_ev_ring[mouse_ev_head].type = type;
@@ -229,7 +229,7 @@ void init_mouse() {
         io_wait();
     }
 
-    /* enable IntelliMouse wheel */
+    /* колёсико IntelliMouse */
     mouse_write(0xF3); mouse_read(); mouse_write(200); mouse_read();
     mouse_write(0xF3); mouse_read(); mouse_write(100); mouse_read();
     mouse_write(0xF3); mouse_read(); mouse_write(80);  mouse_read();

@@ -38,7 +38,7 @@ static bool isAllowedAppPath(const QString& path) {
     return true;
 }
 
-} // namespace
+} // пространство имён
 
 int ClientWindow::titleHeight() const {
     return isFrameless() ? 0 : PxTheme::kTitleHeight;

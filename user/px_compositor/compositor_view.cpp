@@ -291,7 +291,7 @@ void CompositorView::drawLoadingIndicator(QPainter& p) {
     p.drawText(QRectF(c.x() - 170.0, c.y() - 62.0, 340.0, 44.0), Qt::AlignCenter,
                QStringLiteral("PILLARIX"));
 
-    /* boot spinner */
+    /* спиннер */
     const qreal rad = 18.0;
     const QRectF arcRect(c.x() - rad, c.y() + 14.0, rad * 2.0, rad * 2.0);
     const qreal penW = 3.0;
@@ -377,7 +377,7 @@ void CompositorView::drawManagedWindow(QPainter& p, ClientWindow* win, bool focu
     p.save();
     p.setRenderHint(QPainter::Antialiasing, true);
 
-    /* 3-pass shadow */
+    /* тень в 3 прохода */
     if (!win->maximized) {
         int layers = focused ? 3 : 2;
         for (int i = layers; i >= 1; --i) {
@@ -457,7 +457,7 @@ void CompositorView::drawManagedWindow(QPainter& p, ClientWindow* win, bool focu
 void CompositorView::paintEvent(QPaintEvent* ev) {
     const QRect clip = ev->rect();
 
-    /* VirGL path */
+    /* через VirGL */
     if (isShellReady() && m_virglActive) {
         bool gpuOk = true;
         ClientWindow* desk = m_server->desktopWindow();
@@ -573,7 +573,7 @@ void CompositorView::paintEvent(QPaintEvent* ev) {
         }
     }
 
-    /* CPU fallback */
+    /* TODO: фолбэк на CPU, потом ускорить */
     QPainter p(this);
     p.setClipRect(clip);
 

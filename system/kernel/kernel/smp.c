@@ -88,12 +88,12 @@ void init_smp(void) {
         lapic_send_sipi(apic_id, (uint8_t)(TRAMPOLINE_ADDR >> 12));
         smp_delay(200000);
 
-        // SIPI #2 if AP isn't up yet
+        // второй SIPI, если AP тормозит
         if (!cpu_online[cpu]) {
             lapic_send_sipi(apic_id, (uint8_t)(TRAMPOLINE_ADDR >> 12));
         }
 
-        // wait for AP ack
+        // ждём ack от AP
         for (volatile uint32_t w = 0; w < 5000000; w++) {
             if (cpu_online[cpu]) break;
             __asm__ volatile("pause");
@@ -178,14 +178,14 @@ void smp_tlb_shootdown(uint64_t target_cr3, uint64_t start_va, uint64_t len) {
         return;
     }
 
-    /* service incoming shootdown while spinning so two CPUs under cli don't deadlock */
+    /* пока крутимся, обрабатываем чужой shootdown — иначе два CPU под cli встанут в deadlock */
     uint64_t flags = irq_save_disable();
     while (__sync_lock_test_and_set(&tlb_shootdown_lock.locked, 1)) {
         tlb_service_pending(me);
         __asm__ volatile("pause" ::: "memory");
     }
 
-    /* drain prior gens before publishing */
+    /* ждём старые поколения перед публикацией */
     tlb_service_pending(me);
 
     uint64_t gen = __atomic_load_n(&tlb_req_gen, __ATOMIC_RELAXED) + 1;

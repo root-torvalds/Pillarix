@@ -61,7 +61,7 @@ void init_idt(void) {
     // Программная передача управления: int 0x81
     set_gate(0x81, (uint64_t)sched_yield_asm, 0x8E);
 
-    // TLB shootdown IPI
+    // IPI сброса TLB
     set_gate(TLB_SHOOTDOWN_VECTOR, (uint64_t)tlb_shootdown_handler_asm, 0x8E);
 
     // Reschedule IPI (мгновенное вытеснение на целевом CPU)

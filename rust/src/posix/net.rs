@@ -638,7 +638,7 @@ pub(in crate::posix) fn sys_unix_sendmsg(fd: i64, msg_ptr: u64, flags: u64) -> i
         drop(psk);
         drop(sk);
 
-        // Retain FDs (acquires resource locks without holding socket locks)
+        // удерживаем FD (локи ресурсов отдельно от локов сокетов)
         for i in 0..pass_cnt {
             retain_fd_entry(&pass_entries[i]);
         }

@@ -66,7 +66,7 @@ static inline int32_t iabs32(int32_t v) {
 static void de_osd_show(const char *text) {
     if (!text) return;
     de_strcpy(g_osd_text, text, sizeof(g_osd_text));
-    g_osd_until = sys_get_ticks() + 250; /* ~2.5s */
+    g_osd_until = sys_get_ticks() + 250; /* ~2.5с */
     g_dirty = true;
 }
 

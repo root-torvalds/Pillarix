@@ -6,7 +6,7 @@
 extern "C" {
 #endif
 
-/* Polaris 10 (GMC 8.1 / DCE 11.2) offsets from linux amdgpu headers */
+/* оффсеты Polaris 10 (GMC 8.1 / DCE 11.2) из линуксовых хедеров amdgpu */
 
 /* GMC 8.1 */
 #define mmMC_VM_FB_LOCATION                                     0x0809U
@@ -184,7 +184,7 @@ extern "C" {
 #define DC_I2C_DATA__DC_I2C_INDEX_WRITE_MASK                    0x80000000U
 #define DC_I2C_DATA__DC_I2C_INDEX_WRITE__SHIFT                  0x1FU
 
-/* shared layout for DDC1..DDC6 */
+/* одинаково для DDC1..6 */
 #define DC_I2C_DDC1_SPEED__DC_I2C_DDC1_THRESHOLD_MASK                   0x3U
 #define DC_I2C_DDC1_SPEED__DC_I2C_DDC1_THRESHOLD__SHIFT                 0x0U
 #define DC_I2C_DDC1_SPEED__DC_I2C_DDC1_DISABLE_FILTER_DURING_STALL_MASK 0x10U
@@ -194,7 +194,7 @@ extern "C" {
 #define DC_I2C_DDC1_SPEED__DC_I2C_DDC1_PRESCALE_MASK                    0xFFFF0000U
 #define DC_I2C_DDC1_SPEED__DC_I2C_DDC1_PRESCALE__SHIFT                  0x10U
 
-/* shared layout for DDC1..DDC6 */
+/* одинаково для DDC1..6 */
 #define DC_I2C_DDC1_SETUP__DC_I2C_DDC1_DATA_DRIVE_EN_MASK               0x1U
 #define DC_I2C_DDC1_SETUP__DC_I2C_DDC1_DATA_DRIVE_EN__SHIFT             0x0U
 #define DC_I2C_DDC1_SETUP__DC_I2C_DDC1_DATA_DRIVE_SEL_MASK              0x2U
@@ -253,13 +253,13 @@ typedef struct {
     uint32_t ddcvga_setup;
 } amdgpu_dce_i2c_snapshot_t;
 
-/* read-only dump */
+/* только чтение */
 int amdgpu_dce_probe_readonly(amdgpu_device_t *adev);
 
-/* probe DDC1..6 and read EDID */
+/* EDID с DDC1..6 */
 int amdgpu_dce_i2c_probe_edid(amdgpu_device_t *adev);
 
-/* reuses active GOP/CRTC0 only */
+/* TODO: полноценный modeset, пока сидим на GOP CRTC0 */
 int amdgpu_dce_page_flip(const amdgpu_device_t *adev, uint64_t new_mc_addr);
 int amdgpu_dce_wait_vblank(const amdgpu_device_t *adev, uint32_t timeout_iters);
 int amdgpu_dce_is_active(void);

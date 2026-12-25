@@ -32,7 +32,7 @@ public:
     }
 };
 
-} // namespace
+} // пространство имён
 
 DolphinPane::DolphinPane(const QString& initialPath, QWidget* parent)
     : QWidget(parent)

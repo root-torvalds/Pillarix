@@ -62,7 +62,7 @@ void disable_pic(void) {
 #define LAPIC_TARGET_HZ   1000U
 #define PIT_FREQ_HZ       1193182U
 #define PIT_CALIB_MS      10U
-#define PIT_CALIB_DIVISOR (PIT_FREQ_HZ / (1000U / PIT_CALIB_MS)) /* ~10ms */
+#define PIT_CALIB_DIVISOR (PIT_FREQ_HZ / (1000U / PIT_CALIB_MS)) /* ~10мс */
 
 static volatile uint32_t g_lapic_ticks_per_ms = 0;
 
@@ -70,12 +70,12 @@ uint32_t calibrate_lapic_timer(uint32_t target_hz) {
     if (target_hz == 0) target_hz = LAPIC_TARGET_HZ;
     volatile uint32_t* lapic = (volatile uint32_t*)get_lapic_base();
 
-    /* mask timer, div 16 */
+    /* маска + делитель 16 */
     lapic[0x320 / 4] = (1U << 16);
     lapic[0x3E0 / 4] = 0x3U;
     lapic[0x380 / 4] = 0;
 
-    /* calibrate against PIT ch2 (10ms) */
+    /* калибруем по PIT ch2 (10мс) */
     uint8_t gate_orig = inb_apic(0x61);
     outb_apic(0x61, (uint8_t)(gate_orig & ~0x03U));
     outb_apic(0x43, 0xB0U);
@@ -98,7 +98,7 @@ uint32_t calibrate_lapic_timer(uint32_t target_hz) {
     uint64_t initial_count64 = (elapsed * 1000ULL) / ((uint64_t)PIT_CALIB_MS * (uint64_t)target_hz);
     uint32_t initial_count = (uint32_t)initial_count64;
     if (guard == 0 || initial_count < 100U) {
-        /* fallback: ~1GHz bus / 16 */
+        /* HACK: не вышло откалиброваться — берём на глаз 1ГГц/16 */
         initial_count = (62500U * 1000U) / target_hz;
     }
     return initial_count;
@@ -115,7 +115,7 @@ void init_lapic_timer(uint32_t initial_count) {
         initial_count = cached;
     }
     lapic[0x3E0 / 4] = 0x3;               // div 16
-    lapic[0x320 / 4] = (1 << 17) | 32;    // periodic, vec 32
+    lapic[0x320 / 4] = (1 << 17) | 32;    // период, vec 32
     lapic[0x380 / 4] = initial_count;
 }
 
@@ -172,7 +172,7 @@ void lapic_send_init(uint8_t apic_id) {
 }
 
 void lapic_send_sipi(uint8_t apic_id, uint8_t vector) {
-    // SIPI, vec 0x08 -> 0x8000
+    // SIPI, 0x08 -> 0x8000
     lapic_send_ipi(apic_id, 0x00004600 | vector);
 }
 

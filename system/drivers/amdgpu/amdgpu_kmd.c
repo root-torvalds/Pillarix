@@ -12,7 +12,7 @@ int amdgpu_is_ready(void) {
     return (g_amdgpu_dev.present && g_amdgpu_dev.initialized) ? 1 : 0;
 }
 
-/* AMDGPU init: PCI/BARs, VRAM/GART/GPUVM, firmware from ext4. */
+/* старт AMDGPU: BAR, VRAM/GART/GPUVM, прошивки с ext4 */
 int init_amdgpu(void) {
     amdgpu_log_str("\r\n[AMDGPU] === Stage 0: KMD Hardware & Memory Init ===\r\n");
 
@@ -37,11 +37,11 @@ int init_amdgpu(void) {
         amdgpu_log_str("[AMDGPU] WARNING: Kernel GPUVM init failed.\r\n");
     }
 
-    /* needs ext4 mounted */
+    /* TODO: без смонтированного ext4 ucode не подтянется */
     if (amdgpu_ucode_load_all(&g_amdgpu_dev) != 0) {
         amdgpu_log_str("[AMDGPU] Firmware not fully loaded yet (place linux-firmware/amdgpu/*.bin on ext4).\r\n");
     } else if (g_amdgpu_dev.gart.ready) {
-        /* map ucode into GART for DMA */
+        /* пихаем ucode в GART под DMA */
         uint64_t gart_off = 0;
         for (int i = 0; i < AMDGPU_UCODE_ID_MAX; i++) {
             amdgpu_ucode_blob_t *b = &g_amdgpu_dev.ucode.blobs[i];
@@ -58,7 +58,7 @@ int init_amdgpu(void) {
 
     g_amdgpu_dev.initialized = (g_amdgpu_dev.mmio != NULL && g_amdgpu_dev.gart.ready && g_amdgpu_dev.kernel_vm.ready) ? 1 : 0;
 
-    /* DCE/GMC dump */
+    /* дамп DCE/GMC */
     if (g_amdgpu_dev.initialized && g_amdgpu_dev.family == AMDGPU_FAMILY_VI) {
         amdgpu_dce_probe_readonly(&g_amdgpu_dev);
         amdgpu_dce_i2c_probe_edid(&g_amdgpu_dev);

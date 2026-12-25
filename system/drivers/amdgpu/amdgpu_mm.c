@@ -18,7 +18,7 @@ static void *alloc_page_4k_zeroed(uint64_t bytes, uint64_t *out_phys) {
     return (void *)(uintptr_t)aligned;
 }
 
-/* VRAM bitmap allocator (64K granularity) */
+/* битмап VRAM (по 64К) */
 
 static inline int vram_bit_get(const amdgpu_vram_alloc_t *va, uint32_t idx) {
     return (va->bitmap[idx >> 3] >> (idx & 7U)) & 1;
@@ -51,7 +51,7 @@ int amdgpu_vram_init(amdgpu_device_t *adev) {
     va->used_blocks  = 0;
     va->next_hint    = 0;
 
-    /* keep first 1M for GOP/legacy fb */
+    /* первый 1М не трогаем — там GOP */
     uint32_t reserve_blocks = (uint32_t)((1ULL * 1024ULL * 1024ULL) / AMDGPU_VRAM_BLOCK_SIZE);
     if (reserve_blocks < va->total_blocks) {
         for (uint32_t i = 0; i < reserve_blocks; i++) {
@@ -85,7 +85,7 @@ int amdgpu_vram_alloc(amdgpu_device_t *adev, uint64_t size, uint64_t align, amdg
     uint32_t need_blocks  = (uint32_t)((size + AMDGPU_VRAM_BLOCK_SIZE - 1ULL) / AMDGPU_VRAM_BLOCK_SIZE);
     if (need_blocks == 0 || need_blocks > va->total_blocks) return -1;
 
-    /* two-pass next-fit */
+    /* next-fit в два прохода */
     for (int pass = 0; pass < 2; pass++) {
         uint32_t start = (pass == 0) ? va->next_hint : 0;
         uint32_t limit = (pass == 0) ? va->total_blocks : va->next_hint;
@@ -153,7 +153,7 @@ void amdgpu_vram_get_stats(const amdgpu_device_t *adev, uint64_t *total_bytes, u
     if (free_bytes)  *free_bytes  = (tot >= usr) ? (tot - usr) : 0;
 }
 
-/* GART (4K DMA PTE table) */
+/* GART (4К DMA PTE) */
 
 int amdgpu_gart_init(amdgpu_device_t *adev, uint64_t gart_size) {
     if (!adev) return -1;
@@ -232,7 +232,7 @@ int amdgpu_gart_unbind(amdgpu_device_t *adev, uint64_t gart_offset, uint64_t siz
     return 0;
 }
 
-/* 2-level GPUVM (PDB -> PTB -> 4K PTE) */
+/* двухуровневый GPUVM: PDB -> PTB -> 4К PTE */
 
 int amdgpu_vm_init(amdgpu_device_t *adev, amdgpu_vm_t *vm, uint64_t va_base, uint64_t va_size) {
     (void)adev;
@@ -350,6 +350,6 @@ uint64_t amdgpu_vm_translate(const amdgpu_vm_t *vm, uint64_t gpu_va) {
 
 void amdgpu_vm_destroy(amdgpu_vm_t *vm) {
     if (!vm) return;
-    /* unaligned ptr isn't kept, just drop the struct for now */
+    /* HACK: кривой невыровненный указатель пока просто теряем и чистим структуру */
     memset(vm, 0, sizeof(*vm));
 }

@@ -11,7 +11,7 @@ pub(crate) const PAGE_SIZE: usize = 4096;
 pub(crate) const USER_ADDR_LIMIT: u64 = 0x0000_8000_0000_0000;
 
 const CR4_SMAP: u64 = 1 << 21;
-static SMAP_STATE: AtomicU8 = AtomicU8::new(0); // 0=unknown, 1=off, 2=on
+static SMAP_STATE: AtomicU8 = AtomicU8::new(0); // 0 хз, 1 выкл, 2 вкл
 
 #[inline]
 pub(crate) fn is_user_range(uptr: u64, len: u64) -> bool {
@@ -255,7 +255,7 @@ pub(crate) fn copy_user_bytes_in<R>(
     }
 }
 
-/// Read NUL-terminated user string one page per lock.
+/// Читаем C-строку из юзерспейса постранично (лочим по одной странице за раз).
 pub(crate) fn copy_user_cstr<'a>(uptr: u64, dst: &'a mut [u8]) -> Option<&'a str> {
     if uptr == 0 || uptr >= USER_ADDR_LIMIT || dst.is_empty() {
         return None;

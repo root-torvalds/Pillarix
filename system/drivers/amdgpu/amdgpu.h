@@ -29,7 +29,7 @@ extern "C" {
 #define PCI_REG_CAP_PTR             0x34U
 #define PCI_REG_INTERRUPT_LINE      0x3CU
 
-/* PCI command bits */
+/* биты команды PCI */
 #define PCI_CMD_IO_SPACE            (1U << 0)
 #define PCI_CMD_MEM_SPACE           (1U << 1)
 #define PCI_CMD_BUS_MASTER          (1U << 2)
@@ -37,22 +37,22 @@ extern "C" {
 
 #define PCI_CLASS_DISPLAY           0x03U
 
-/* BAR slots */
+/* слоты BAR */
 #define AMDGPU_BAR_VRAM             0   /* VRAM */
 #define AMDGPU_BAR_DOORBELL         2   /* doorbell */
-#define AMDGPU_BAR_IO               4   /* legacy I/O */
+#define AMDGPU_BAR_IO               4   /* старый I/O */
 #define AMDGPU_BAR_MMIO             5   /* MMIO */
 
-/* indirect MMIO (GCN/RDNA) */
+/* непрямой MMIO (GCN/RDNA) */
 #define AMDGPU_MM_INDEX             0x0000U
 #define AMDGPU_MM_DATA              0x0001U
 #define AMDGPU_MM_INDEX_HI          0x0006U
 
 /* GC/MC */
-#define AMDGPU_MM_CONFIG_MEMSIZE    0x150AU /* SI/CIK/VI, MB */
-#define AMDGPU_MM_RCC_CONFIG_MEMSIZE 0x0DE3U /* Vega/RDNA, MB */
+#define AMDGPU_MM_CONFIG_MEMSIZE    0x150AU /* SI/CIK/VI, МБ */
+#define AMDGPU_MM_RCC_CONFIG_MEMSIZE 0x0DE3U /* Vega/RDNA, МБ */
 
-/* chip families */
+/* семейства */
 typedef enum {
     AMDGPU_FAMILY_UNKNOWN = 0,
     AMDGPU_FAMILY_SI,      /* GCN 1.0 */
@@ -77,33 +77,33 @@ typedef struct {
     uint16_t        device_id;
     amdgpu_family_t family;
     const char     *name;
-    const char     *fw_prefix;  /* linux-firmware prefix */
+    const char     *fw_prefix;  /* префикс linux-firmware */
 } amdgpu_chip_info_t;
 
 /* VRAM / GART / GPUVM */
 
 #define AMDGPU_PAGE_SIZE        4096ULL
 #define AMDGPU_PAGE_SHIFT       12U
-#define AMDGPU_VRAM_BLOCK_SIZE  (64ULL * 1024ULL)   /* 64K blocks */
-#define AMDGPU_VRAM_MAX_BLOCKS  65536U              /* max 4G tracked */
-#define AMDGPU_GART_DEFAULT_SIZE (64ULL * 1024ULL * 1024ULL) /* 64M */
+#define AMDGPU_VRAM_BLOCK_SIZE  (64ULL * 1024ULL)   /* по 64К */
+#define AMDGPU_VRAM_MAX_BLOCKS  65536U              /* трекаем до 4Г */
+#define AMDGPU_GART_DEFAULT_SIZE (64ULL * 1024ULL * 1024ULL) /* 64М */
 
-/* GPUVM/GART PTE flags */
+/* флаги PTE */
 #define AMDGPU_PTE_VALID        (1ULL << 0)
 #define AMDGPU_PTE_SYSTEM       (1ULL << 1)   /* 1 = sysmem, 0 = VRAM */
 #define AMDGPU_PTE_SNOOPED      (1ULL << 2)   /* PCIe snoop */
 #define AMDGPU_PTE_TMZ          (1ULL << 4)   /* TMZ */
-#define AMDGPU_PTE_EXECUTABLE   (1ULL << 4)   /* X bit on Vega+ */
+#define AMDGPU_PTE_EXECUTABLE   (1ULL << 4)   /* бит X на Vega+ */
 #define AMDGPU_PTE_READABLE     (1ULL << 5)
 #define AMDGPU_PTE_WRITEABLE    (1ULL << 6)
 #define AMDGPU_PTE_FRAG(x)      (((uint64_t)(x) & 0x1FULL) << 7)
 #define AMDGPU_PTE_PRT          (1ULL << 51)
 #define AMDGPU_PTE_ADDR_MASK    0x0000FFFFFFFFF000ULL
 
-/* GPUVM PDE flags */
+/* флаги PDE */
 #define AMDGPU_PDE_VALID        (1ULL << 0)
-#define AMDGPU_PDE_BFS(x)       (((uint64_t)(x) & 0x1FULL) << 59) /* fragment size */
-#define AMDGPU_PDE_IS_PTE       (1ULL << 54)  /* 2M huge page */
+#define AMDGPU_PDE_BFS(x)       (((uint64_t)(x) & 0x1FULL) << 59) /* размер фрагмента */
+#define AMDGPU_PDE_IS_PTE       (1ULL << 54)  /* huge page 2М */
 
 #define AMDGPU_GEM_DOMAIN_VRAM  (1U << 0)
 #define AMDGPU_GEM_DOMAIN_GTT   (1U << 1)
@@ -127,7 +127,7 @@ typedef struct {
     uint8_t  bitmap[AMDGPU_VRAM_MAX_BLOCKS / 8];
 } amdgpu_vram_alloc_t;
 
-/* GART: flat 4K DMA page table */
+/* плоская GART-таблица 4К */
 typedef struct {
     uint64_t    table_size;
     uint32_t    num_gpu_pages;
@@ -138,9 +138,9 @@ typedef struct {
     int         ready;
 } amdgpu_gart_t;
 
-/* 2-level GPUVM (PDB -> PTB -> 4K PTE) */
-#define AMDGPU_VM_PTB_ENTRIES   512U    /* 2M per PTB */
-#define AMDGPU_VM_MAX_PTBS      512U    /* 1G VA space */
+/* двухуровневый GPUVM: PDB -> PTB -> 4К PTE */
+#define AMDGPU_VM_PTB_ENTRIES   512U    /* 2М на PTB */
+#define AMDGPU_VM_MAX_PTBS      512U    /* 1Г VA */
 
 typedef struct {
     uint64_t   *pdb_cpu;
@@ -178,7 +178,7 @@ typedef struct {
     uint64_t            vram_phys;
     uint64_t            vram_aper_size;
     uint64_t            vram_real_size;
-    uint64_t            vram_mc_base;   /* usually 0xF400000000 or 0 */
+    uint64_t            vram_mc_base;   /* обычно 0xF400000000 или 0 */
 
     amdgpu_ucode_set_t  ucode;
 

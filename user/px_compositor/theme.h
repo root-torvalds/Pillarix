@@ -30,4 +30,4 @@ inline QColor closeHover()      { return QColor(0xda, 0x44, 0x53); }
 inline QColor textPrimary()     { return QColor(0xef, 0xf0, 0xf1); }
 inline QColor textSecondary()   { return QColor(0x9a, 0xa3, 0xaf); }
 
-} // namespace PxTheme
+} // PxTheme

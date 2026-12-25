@@ -3,7 +3,7 @@
 #include <stdint.h>
 #include "virtio_pci.h"
 
-/* VirtIO GPU 3D / VirGL control commands */
+/* 3D / VirGL команды */
 #define VIRTIO_GPU_CMD_GET_CAPSET_INFO          0x0108
 #define VIRTIO_GPU_CMD_GET_CAPSET               0x0109
 
@@ -23,7 +23,7 @@
 #define VIRTIO_GPU_CAPSET_VIRGL2                2
 #define VIRTIO_GPU_CONTEXT_INIT_CAPSET_ID_MASK  0x000000FFU
 
-/* Gallium / VirGL resource targets & bind flags */
+/* target и bind-флаги Gallium/VirGL */
 #define VIRGL_TARGET_BUFFER                     0
 #define VIRGL_TARGET_TEXTURE_1D                 1
 #define VIRGL_TARGET_TEXTURE_2D                 2
@@ -41,7 +41,7 @@
 #define VIRGL_BIND_SCANOUT                      (1U << 18)
 #define VIRGL_BIND_SHARED                       (1U << 20)
 
-/* VirGL pipe formats (matching virgl_hw.h / virglrenderer) */
+/* pipe-форматы (как в virgl_hw.h) */
 #define VIRGL_FORMAT_B8G8R8A8_UNORM             1
 #define VIRGL_FORMAT_B8G8R8X8_UNORM             2
 #define VIRGL_FORMAT_R32G32_FLOAT               29
@@ -51,13 +51,13 @@
 #define VIRGL_FORMAT_R8G8B8A8_UNORM             67
 #define VIRGL_FORMAT_R8G8B8X8_UNORM             134
 
-/* VirGL clear buffer flags */
+/* флаги clear */
 #define VIRGL_CLEAR_DEPTH                       (1U << 0)
 #define VIRGL_CLEAR_STENCIL                     (1U << 1)
 #define VIRGL_CLEAR_COLOR0                      (1U << 2)
 #define VIRGL_CLEAR_COLOR                       (VIRGL_CLEAR_COLOR0)
 
-/* Gallium shader / primitive / blend / sampler constants */
+/* шейдеры/блендинг/сэмплеры из Gallium */
 #define VIRGL_SHADER_VERTEX                     0
 #define VIRGL_SHADER_FRAGMENT                   1
 
@@ -84,7 +84,7 @@
 #define VIRGL_SWIZZLE_B                         2
 #define VIRGL_SWIZZLE_A                         3
 
-/* VirGL command opcodes (virgl_protocol.h) */
+/* опкоды VirGL */
 #define VIRGL_CCMD_NOP                          0
 #define VIRGL_CCMD_CREATE_OBJECT                1
 #define VIRGL_CCMD_BIND_OBJECT                  2
@@ -118,7 +118,7 @@
 #define VIRGL_CCMD_DESTROY_SUB_CTX              30
 #define VIRGL_CCMD_BIND_SHADER                  31
 
-/* VirGL object types */
+/* типы объектов VirGL */
 #define VIRGL_OBJECT_NULL                       0
 #define VIRGL_OBJECT_BLEND                      1
 #define VIRGL_OBJECT_RASTERIZER                 2
@@ -140,7 +140,7 @@
 #define VIRGL_FONT_RES_ID                       5
 #define VIRGL_DEFAULT_SURF_HANDLE               1
 
-/* Arc / Pie / Chord modes for virgl_draw_arc */
+/* arc / pie / chord */
 #define VIRGL_ARC_STROKE                        0
 #define VIRGL_ARC_PIE                           1
 #define VIRGL_ARC_CHORD                         2

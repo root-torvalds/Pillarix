@@ -65,18 +65,15 @@
  */
 #define VIRTIO_GPU_F_CONTEXT_INIT        4
 /*
- * The device provides a valid blob_alignment
- * field in its configuration and both
- * VIRTIO_GPU_CMD_RESOURCE_CREATE_BLOB and
- * VIRTIO_GPU_CMD_RESOURCE_MAP_BLOB requests
- * must be aligned to that value.
+ * Выравнивание blob: CREATE_BLOB и MAP_BLOB должны быть кратны blob_alignment
+ * из конфига устройства.
  */
 #define VIRTIO_GPU_F_BLOB_ALIGNMENT      5
 
 enum virtio_gpu_ctrl_type {
 	VIRTIO_GPU_UNDEFINED = 0,
 
-	/* 2d commands */
+	/* 2D команды */
 	VIRTIO_GPU_CMD_GET_DISPLAY_INFO = 0x0100,
 	VIRTIO_GPU_CMD_RESOURCE_CREATE_2D,
 	VIRTIO_GPU_CMD_RESOURCE_UNREF,
@@ -92,7 +89,7 @@ enum virtio_gpu_ctrl_type {
 	VIRTIO_GPU_CMD_RESOURCE_CREATE_BLOB,
 	VIRTIO_GPU_CMD_SET_SCANOUT_BLOB,
 
-	/* 3d commands */
+	/* 3D команды */
 	VIRTIO_GPU_CMD_CTX_CREATE = 0x0200,
 	VIRTIO_GPU_CMD_CTX_DESTROY,
 	VIRTIO_GPU_CMD_CTX_ATTACH_RESOURCE,
@@ -104,11 +101,11 @@ enum virtio_gpu_ctrl_type {
 	VIRTIO_GPU_CMD_RESOURCE_MAP_BLOB,
 	VIRTIO_GPU_CMD_RESOURCE_UNMAP_BLOB,
 
-	/* cursor commands */
+	/* курсор */
 	VIRTIO_GPU_CMD_UPDATE_CURSOR = 0x0300,
 	VIRTIO_GPU_CMD_MOVE_CURSOR,
 
-	/* success responses */
+	/* ок-ответы */
 	VIRTIO_GPU_RESP_OK_NODATA = 0x1100,
 	VIRTIO_GPU_RESP_OK_DISPLAY_INFO,
 	VIRTIO_GPU_RESP_OK_CAPSET_INFO,
@@ -117,7 +114,7 @@ enum virtio_gpu_ctrl_type {
 	VIRTIO_GPU_RESP_OK_RESOURCE_UUID,
 	VIRTIO_GPU_RESP_OK_MAP_INFO,
 
-	/* error responses */
+	/* ошибки */
 	VIRTIO_GPU_RESP_ERR_UNSPEC = 0x1200,
 	VIRTIO_GPU_RESP_ERR_OUT_OF_MEMORY,
 	VIRTIO_GPU_RESP_ERR_INVALID_SCANOUT_ID,
@@ -137,8 +134,7 @@ enum virtio_gpu_shm_id {
 
 #define VIRTIO_GPU_FLAG_FENCE         (1 << 0)
 /*
- * If the following flag is set, then ring_idx contains the index
- * of the command ring that needs to used when creating the fence
+ * Если флаг стоит, в ring_idx лежит индекс кольца команд для создания fence.
  */
 #define VIRTIO_GPU_FLAG_INFO_RING_IDX (1 << 1)
 
@@ -151,7 +147,7 @@ struct virtio_gpu_ctrl_hdr {
 	uint8_t padding[3];
 };
 
-/* data passed in the cursor vq */
+/* очередь курсора */
 
 struct virtio_gpu_cursor_pos {
 	uint32_t scanout_id;
@@ -163,14 +159,14 @@ struct virtio_gpu_cursor_pos {
 /* VIRTIO_GPU_CMD_UPDATE_CURSOR, VIRTIO_GPU_CMD_MOVE_CURSOR */
 struct virtio_gpu_update_cursor {
 	struct virtio_gpu_ctrl_hdr hdr;
-	struct virtio_gpu_cursor_pos pos;  /* update & move */
-	uint32_t resource_id;           /* update only */
-	uint32_t hot_x;                 /* update only */
-	uint32_t hot_y;                 /* update only */
+	struct virtio_gpu_cursor_pos pos;  /* update + move */
+	uint32_t resource_id;           /* только update */
+	uint32_t hot_x;                 /* только update */
+	uint32_t hot_y;                 /* только update */
 	uint32_t padding;
 };
 
-/* data passed in the control vq, 2d related */
+/* control vq, 2D */
 
 struct virtio_gpu_rect {
 	uint32_t x;
@@ -186,7 +182,7 @@ struct virtio_gpu_resource_unref {
 	uint32_t padding;
 };
 
-/* VIRTIO_GPU_CMD_RESOURCE_CREATE_2D: create a 2d resource with a format */
+/* VIRTIO_GPU_CMD_RESOURCE_CREATE_2D: создать 2D ресурс */
 struct virtio_gpu_resource_create_2d {
 	struct virtio_gpu_ctrl_hdr hdr;
 	uint32_t resource_id;
@@ -211,7 +207,7 @@ struct virtio_gpu_resource_flush {
 	uint32_t padding;
 };
 
-/* VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D: simple transfer to_host */
+/* VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D: перелить на хост */
 struct virtio_gpu_transfer_to_host_2d {
 	struct virtio_gpu_ctrl_hdr hdr;
 	struct virtio_gpu_rect r;
@@ -251,7 +247,7 @@ struct virtio_gpu_resp_display_info {
 	} pmodes[VIRTIO_GPU_MAX_SCANOUTS];
 };
 
-/* data passed in the control vq, 3d related */
+/* control vq, 3D */
 
 struct virtio_gpu_box {
 	uint32_t x, y, z;
@@ -376,7 +372,7 @@ struct virtio_gpu_config {
 	uint32_t blob_alignment;
 };
 
-/* simple formats for fbcon/X use */
+/* базовые форматы под fbcon/X */
 enum virtio_gpu_formats {
 	VIRTIO_GPU_FORMAT_B8G8R8A8_UNORM  = 1,
 	VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM  = 2,
@@ -414,14 +410,14 @@ struct virtio_gpu_resource_create_blob {
 #define VIRTIO_GPU_BLOB_FLAG_USE_MAPPABLE     0x0001
 #define VIRTIO_GPU_BLOB_FLAG_USE_SHAREABLE    0x0002
 #define VIRTIO_GPU_BLOB_FLAG_USE_CROSS_DEVICE 0x0004
-	/* zero is invalid blob mem */
+	/* 0 невалидный blob mem */
 	uint32_t blob_mem;
 	uint32_t blob_flags;
 	uint32_t nr_entries;
 	uint64_t blob_id;
 	uint64_t size;
 	/*
-	 * sizeof(nr_entries * virtio_gpu_mem_entry) bytes follow
+	 * дальше идут nr_entries * sizeof(virtio_gpu_mem_entry) байт
 	 */
 };
 

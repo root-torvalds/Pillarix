@@ -5,11 +5,11 @@ extern int sched_current_tid(void);
 extern void posix_inherit_creds(int parent_tid, int child_tid);
 extern void posix_set_task_creds(int tid, uint32_t uid, uint32_t gid, int parent_tid);
 
-/* PLX0 / ELF64 loader (ET_EXEC, static-pie ET_DYN, PT_TLS) */
+/* загрузчик PLX0 / ELF64 (ET_EXEC, static-pie, PT_TLS) */
 
-#define PX_MAX_LOAD_PROBE (32 * 1024 * 1024) /* 32M */
-#define USER_HEAP_RESERVE (64 * 1024 * 1024) /* 64M */
-#define USER_STACK        (512 * 1024)       /* 512K, Qt needs this much */
+#define PX_MAX_LOAD_PROBE (32 * 1024 * 1024) /* 32М */
+#define USER_HEAP_RESERVE (64 * 1024 * 1024) /* 64М */
+#define USER_STACK        (512 * 1024)       /* HACK: 512К, меньше Qt не хватает и падает */
 #define USER_SLOTS        MAX_TASKS
 #define MAX_CMD_ARGS      16
 
@@ -22,7 +22,7 @@ extern void posix_set_task_creds(int tid, uint32_t uid, uint32_t gid, int parent
 #define PT_PHDR   6
 #define PT_TLS    7
 
-/* auxv tags */
+/* auxv */
 #define AT_NULL   0
 #define AT_PHDR   3
 #define AT_PHENT  4
@@ -123,7 +123,7 @@ static void* alloc_aligned_4k(uint64_t size, void** out_raw) {
 #define PTE_RW        2ULL
 #define PTE_US        4ULL
 #define PTE_PS        0x80ULL
-#define PTE_PROT_NONE (1ULL << 9) /* AVL bit for PROT_NONE */
+#define PTE_PROT_NONE (1ULL << 9) /* AVL бит под PROT_NONE */
 #define PTE_NX        (1ULL << 63)
 #define PTE_ADDR      0x000FFFFFFFFFF000ULL
 #define USER_VA_LIMIT 0x0000800000000000ULL
@@ -131,7 +131,7 @@ static void* alloc_aligned_4k(uint64_t size, void** out_raw) {
 #define PX_EFAULT     (-14)
 
 static uint64_t g_kernel_cr3 = 0;
-static int g_smap_enabled = -1; /* -1 unset, 0 off, 1 on */
+static int g_smap_enabled = -1; /* -1 не задано, 0 выкл, 1 вкл */
 
 void uaccess_cpu_init(void) {
     uint64_t cr4 = 0;
@@ -308,7 +308,7 @@ int copy_to_user_safe(uint64_t uptr, const void* ksrc, uint64_t len) {
     return 0;
 }
 
-/* atomic RMW for FUTEX_WAKE_OP under mm_rwlock */
+/* атомарный RMW для FUTEX_WAKE_OP под mm_rwlock */
 int futex_wake_op_atomic_user(uint64_t uaddr, uint32_t fop, uint32_t oparg, uint32_t* out_old) {
     if (!out_old || uaddr == 0 || (uaddr & 3ULL) != 0 ||
         uaddr >= USER_VA_LIMIT || 4ULL > USER_VA_LIMIT - uaddr) {
@@ -357,7 +357,7 @@ static int pt_bootstrap_used = 0;
 static PtFreeNode* pt_free_list = 0;
 static int pt_free_count = 0;
 
-/* keep raw slab ptrs so we can free them on grow */
+/* держим указатели на слэбы, чтобы не утекли при ресайзе */
 static void* pt_slab_raws[PT_MAX_SLABS];
 static int pt_slab_count = 0;
 
@@ -380,7 +380,7 @@ static int estimate_pt_pages(uint64_t len) {
     return (int)total;
 }
 
-/* prealloc PT pages outside mm_rwlock */
+/* аллоцируем PT-страницы заранее без mm_rwlock */
 static int ensure_pt_pages_available(int min_pages) {
     if (min_pages <= 0) return 0;
     for (;;) {
@@ -412,7 +412,7 @@ static int ensure_pt_pages_available(int min_pages) {
     }
 }
 
-/* no malloc here, called under pt_pool_lock */
+/* malloc тут нельзя, мы под pt_pool_lock */
 static uint64_t* alloc_pt_page_locked(void) {
     if (pt_free_list) {
         uint64_t* t = (uint64_t*)pt_free_list;
@@ -469,7 +469,7 @@ static uint64_t vm_create_user_cr3(void) {
     }
     for (int i = 0; i < 512; i++) u_pml4[i] = k_pml4[i];
 
-    /* private PDPT[0]/PD[0] so ET_EXECs don't clash at 0x400000 */
+    /* свои PDPT[0]/PD[0], чтобы ET_EXEC не толкались на 0x400000 */
     if (k_pml4[0] & PTE_P) {
         uint64_t* k_pdpt = (uint64_t*)(k_pml4[0] & PTE_ADDR);
         uint64_t* u_pdpt = alloc_pt_page_locked();
@@ -789,7 +789,7 @@ int vm_protect_user(uint64_t addr, uint64_t len, uint64_t prot) {
                 kt = 0;
             } else if (lvl == 0) {
                 if (!(e & PTE_US) && !(e & PTE_PROT_NONE)) {
-                    /* don't touch kernel pages */
+                    /* страницы ядра не трогать */
                     err = -1;
                     goto out;
                 }
@@ -1269,7 +1269,7 @@ static int load_elf64_into_slot(int slot, uint64_t target_cr3, const uint8_t* ra
         }
     }
 
-    /* map PT_LOAD with its own p_flags (W^X) */
+    /* p_flags как есть (W^X) */
     for (uint16_t i = 0; i < eh->e_phnum; i++) {
         if (phs[i].p_type != PT_LOAD || phs[i].p_memsz == 0) continue;
         uint64_t seg_va_start = (load_bias + phs[i].p_vaddr) & ~0xFFFULL;
@@ -1297,7 +1297,7 @@ static int load_elf64_into_slot(int slot, uint64_t target_cr3, const uint8_t* ra
     return 0;
 }
 
-/* x86-64 TLS variant II */
+/* TLS x86-64 вариант II */
 static uint64_t init_elf_tls_block(const Elf64_TlsInfo* tls, uint64_t* heap_cursor) {
     if (!tls || !tls->has_tls || tls->tls_memsz == 0) return 0;
 

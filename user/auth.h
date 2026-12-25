@@ -250,7 +250,7 @@ static inline void px_sha256(const uint8_t* data, size_t len, uint8_t out[32]) {
     px_sha256_final(&ctx, out);
 }
 
-/* password hashing */
+/* хеш пароля */
 
 static inline void auth_bytes_to_hex(const uint8_t* bytes, size_t len, char* out_hex) {
     static const char hx[] = "0123456789abcdef";
@@ -526,7 +526,7 @@ static inline void auth_db_load(AuthDB* db) {
 
         if (li == 0 || line[0] == '#') continue;
 
-        /* Format: username:uid:gid:role:salt_hex:hash_hex */
+        /* user:uid:gid:role:salt_hex:hash_hex */
         char* fields[6] = { 0 };
         int fc = 0;
         fields[fc++] = line;

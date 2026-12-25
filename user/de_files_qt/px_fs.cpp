@@ -353,4 +353,4 @@ QIcon iconForEntry(const PxFsEntry& entry) {
     return icFile;
 }
 
-} // namespace PxFs
+} // PxFs

@@ -41,7 +41,7 @@ int sysSpawn(const char* path) {
 }
 void sysReboot() { sc3(30, 0, 0, 0); }
 void sysShutdown() { sc3(31, 0, 0, 0); }
-} // namespace
+} // пространство имён
 
 int main(int argc, char* argv[]) {
     QApplication app(argc, argv);

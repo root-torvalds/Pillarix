@@ -117,7 +117,7 @@ static void submit_signin(DeLoginState* ls) {
         auth_secure_zero(ls->field_a, sizeof(ls->field_a));
         ls->failed_attempts++;
         if (ls->failed_attempts >= 5) {
-            ls->lockout_until = now + 500; /* ~5s cooldown */
+            ls->lockout_until = now + 500; /* HACK: хардкод ~5с кулдаун */
             set_status(ls, "Too many failed attempts (locked 5s)", true);
         } else {
             set_status(ls, "Invalid password", true);
@@ -177,7 +177,7 @@ static void submit_create_user(DeLoginState* ls) {
         set_status(ls, "Passwords do not match", true);
         return;
     }
-    const char* role = "user"; /* UID 0 creation forbidden from login screen */
+    const char* role = "user"; /* UID 0 с экрана логина не даём создавать */
     char created_name[AUTH_NAME_MAX];
     de_strcpy(created_name, ls->field_a, sizeof(created_name));
     if (auth_create_user(&ls->db, created_name, role, ls->field_b)) {
@@ -203,7 +203,7 @@ void de_login_handle_scancode(DeLoginState* ls, int sc) {
     if (sc == SC_LSHIFT_MAKE || sc == SC_RSHIFT_MAKE) { ls->shift_down = true; return; }
     if (sc == SC_LSHIFT_BREAK || sc == SC_RSHIFT_BREAK) { ls->shift_down = false; return; }
     if (sc == SC_CAPS_LOCK) { ls->caps_lock = !ls->caps_lock; return; }
-    if (sc & 0x80) return; /* ignore other break codes */
+    if (sc & 0x80) return; /* остальные break-коды лесом */
 
     if (sc == SC_ESC) {
         if (ls->mode != LOGIN_MODE_SIGNIN) {
@@ -270,13 +270,13 @@ bool de_login_handle_mouse(DeLoginState* ls, const DeTheme* theme,
     DeRect c;
     get_card_rect(&c);
 
-    /* Theme cycle button in top-right of card */
+    /* кнопка темы справа сверху */
     if (de_pt_in_rect(mx, my, (DeRect){ c.x + c.w - 110, c.y + 16, 92, 26 })) {
         if (on_cycle_theme) on_cycle_theme();
         return true;
     }
 
-    /* User selector pills (in SignIn and Passwd modes) */
+    /* пилюли юзеров */
     if (ls->mode == LOGIN_MODE_SIGNIN || ls->mode == LOGIN_MODE_PASSWD) {
         int vis = ls->db.count > 4 ? 4 : ls->db.count;
         int32_t pill_w = 112;
@@ -295,23 +295,23 @@ bool de_login_handle_mouse(DeLoginState* ls, const DeTheme* theme,
     }
 
     if (ls->mode == LOGIN_MODE_SIGNIN) {
-        /* Password input box */
+        /* пароль */
         DeRect inp = { c.x + 56, c.y + 188, c.w - 112, 40 };
         if (de_pt_in_rect(mx, my, inp)) return true;
 
-        /* Sign In button */
+        /* Войти */
         if (de_pt_in_rect(mx, my, (DeRect){ c.x + 56, c.y + 266, c.w - 112, 42 })) {
             submit_signin(ls);
             return true;
         }
-        /* Create / Change Password button */
+        /* Сменить пароль */
         if (de_pt_in_rect(mx, my, (DeRect){ c.x + 56, c.y + 322, 200, 34 })) {
             ls->mode = LOGIN_MODE_PASSWD;
             clear_fields(ls);
             set_status(ls, "", false);
             return true;
         }
-        /* Create User button */
+        /* Создать юзера */
         if (de_pt_in_rect(mx, my, (DeRect){ c.x + 268, c.y + 322, 196, 34 })) {
             ls->mode = LOGIN_MODE_CREATE_USER;
             ls->new_user_is_admin = false;
@@ -338,14 +338,14 @@ bool de_login_handle_mouse(DeLoginState* ls, const DeTheme* theme,
             return true;
         }
     } else if (ls->mode == LOGIN_MODE_CREATE_USER) {
-        /* Username field */
+        /* логин */
         if (de_pt_in_rect(mx, my, (DeRect){ c.x + 56, c.y + 92, c.w - 112, 34 })) {
             ls->focus_field = 0;
             return true;
         }
-        /* Standard user role only (admin accounts require root shell) */
+        /* только обычный юзер, админа заводим из root-шелла */
         ls->new_user_is_admin = false;
-        /* Password & Confirm fields */
+        /* пароль и повтор */
         if (de_pt_in_rect(mx, my, (DeRect){ c.x + 56, c.y + 210, c.w - 112, 34 })) {
             ls->focus_field = 1;
             return true;
@@ -354,7 +354,7 @@ bool de_login_handle_mouse(DeLoginState* ls, const DeTheme* theme,
             ls->focus_field = 2;
             return true;
         }
-        /* Create & Back buttons */
+        /* Создать / Назад */
         if (de_pt_in_rect(mx, my, (DeRect){ c.x + 56, c.y + 344, 220, 38 })) {
             submit_create_user(ls);
             return true;
@@ -367,7 +367,7 @@ bool de_login_handle_mouse(DeLoginState* ls, const DeTheme* theme,
         }
     }
 
-    /* Bottom power controls: Reboot & Shutdown */
+    /* ребут и выключение */
     if (de_pt_in_rect(mx, my, (DeRect){ c.x + 56, c.y + c.h - 48, 196, 32 })) {
         sys_reboot();
         return true;
@@ -415,13 +415,13 @@ void de_login_render(const DeLoginState* ls, const DeTheme* theme,
     de_gfx_fill_round_rect(c.x, c.y, c.w, c.h, 12, theme->panel_bg);
     de_gfx_stroke_round_rect(c.x, c.y, c.w, c.h, 12, theme->panel_border);
 
-    /* Header */
+    /* шапка */
     const char* title = (ls->mode == LOGIN_MODE_PASSWD)      ? "Pillarix OS - Set Password"
                       : (ls->mode == LOGIN_MODE_CREATE_USER) ? "Pillarix OS - Create User"
                                                              : "Pillarix OS - Sign In";
     de_gfx_draw_text(title, c.x + 24, c.y + 34, theme->text_primary);
 
-    /* Theme button */
+    /* тема */
     DeRect tbtn = { c.x + c.w - 110, c.y + 16, 92, 26 };
     bool thov = de_pt_in_rect(mx, my, tbtn);
     de_gfx_fill_round_rect(tbtn.x, tbtn.y, tbtn.w, tbtn.h, 5,
@@ -430,7 +430,7 @@ void de_login_render(const DeLoginState* ls, const DeTheme* theme,
 
     de_gfx_fill_rect(c.x + 20, c.y + 52, c.w - 40, 1, theme->panel_border);
 
-    /* User selector pills */
+    /* юзеры */
     if (ls->mode == LOGIN_MODE_SIGNIN || ls->mode == LOGIN_MODE_PASSWD) {
         int vis = ls->db.count > 4 ? 4 : ls->db.count;
         int32_t pill_w = 112;
@@ -475,12 +475,12 @@ void de_login_render(const DeLoginState* ls, const DeTheme* theme,
 
         draw_input_box(c.x + 56, c.y + 188, c.w - 112, 40, ls->field_a, true, true, theme);
 
-        /* Sign In button */
+        /* Войти */
         DeRect sbtn = { c.x + 56, c.y + 266, c.w - 112, 42 };
         de_gfx_fill_round_rect(sbtn.x, sbtn.y, sbtn.w, sbtn.h, 8, theme->accent);
         de_gfx_draw_text("Sign In", sbtn.x + sbtn.w / 2 - 28, sbtn.y + 26, DE_RGB(255, 255, 255));
 
-        /* Secondary actions */
+        /* доп. кнопки */
         DeRect pbtn = { c.x + 56, c.y + 322, 200, 34 };
         de_gfx_fill_round_rect(pbtn.x, pbtn.y, pbtn.w, pbtn.h, 6, DE_RGBA(255, 255, 255, 18));
         de_gfx_draw_text("Create / Set Password", pbtn.x + 18, pbtn.y + 22, theme->text_primary);
@@ -507,7 +507,7 @@ void de_login_render(const DeLoginState* ls, const DeTheme* theme,
         de_gfx_draw_text("Username:", c.x + 56, c.y + 84, theme->text_secondary);
         draw_input_box(c.x + 56, c.y + 92, c.w - 112, 34, ls->field_a, false, ls->focus_field == 0, theme);
 
-        /* Standard role indicator (UID 0 creation disabled on login screen) */
+        /* метка обычного юзера */
         DeRect r_user = { c.x + 56, c.y + 148, c.w - 112, 30 };
         de_gfx_fill_round_rect(r_user.x, r_user.y, r_user.w, r_user.h, 6, DE_RGBA(61, 174, 233, 45));
         de_gfx_draw_text("Role: Standard User (UID 1000+)", r_user.x + 16, r_user.y + 20, theme->text_primary);
@@ -525,14 +525,14 @@ void de_login_render(const DeLoginState* ls, const DeTheme* theme,
         de_gfx_draw_text("Back", c.x + 360, c.y + 368, theme->text_primary);
     }
 
-    /* Status / Error message */
+    /* статус / ошибка */
     if (ls->status_msg[0]) {
         DeColor scol = ls->status_is_err ? DE_RGB(240, 96, 108) : DE_RGB(110, 220, 150);
         int32_t sy = (ls->mode == LOGIN_MODE_SIGNIN) ? (c.y + 248) : (c.y + 344 + (ls->mode == LOGIN_MODE_PASSWD ? 0 : -16));
         de_gfx_draw_text(ls->status_msg, c.x + 56, sy, scol);
     }
 
-    /* Power buttons */
+    /* питание */
     de_gfx_fill_round_rect(c.x + 56, c.y + c.h - 48, 196, 32, 6, DE_RGB(210, 130, 42));
     de_gfx_draw_text("Reboot", c.x + 128, c.y + c.h - 27, theme->text_primary);
 

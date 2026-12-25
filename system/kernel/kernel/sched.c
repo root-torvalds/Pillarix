@@ -7,8 +7,9 @@ extern void posix_cleanup_task(int tid);
 extern void exec_release_task_slot(int tid);
 
 /*
- * EEVDF scheduler with per-CPU runqueues and work stealing.
- * Lock order: task_table_lock -> runqueue_lock[cpu] -> mm_rwlock[slot] -> shm_lock -> futex_bucket_lock -> fd_lock
+ * EEVDF с отдельными очередями на CPU и work stealing.
+ * Порядок локов не нарушать:
+ * task_table_lock -> runqueue_lock[cpu] -> mm_rwlock[slot] -> shm_lock -> futex_bucket_lock -> fd_lock
  */
 typedef struct {
     int id;
@@ -16,10 +17,10 @@ typedef struct {
     int cpu_id;
     int is_user;
     int wake_pending;
-    int on_cpu;              /* active on some CPU */
-    int needs_reap;          /* reap outside lock */
-    int zombie_after_reap;   /* zombie leader after reap */
-    int in_rq;               /* queued in runqueues[cpu_id] */
+    int on_cpu;              /* крутится на каком-то CPU */
+    int needs_reap;          /* добить уже без лока */
+    int zombie_after_reap;   /* лидер стал зомби */
+    int in_rq;               /* висит в runqueues[cpu_id] */
     int rq_prev;
     int rq_next;
     task_state_t state;
@@ -38,7 +39,7 @@ typedef struct {
     char exe_path[256];
 
     uint64_t vruntime;
-    uint64_t weight;         /* 2048 interactive, 1024 normal, 512 bg */
+    uint64_t weight;         /* 2048 интеракт, 1024 обычн, 512 фон */
     uint32_t slice_left;
     uint32_t base_slice;
     uint32_t boost_ticks;
@@ -130,7 +131,7 @@ static void kthread_exit_trampoline(void) {
     while (1) { __asm__ volatile("hlt"); }
 }
 
-/* runqueues */
+/* очереди */
 
 static void rq_enqueue_locked(per_cpu_rq_t* rq, int tid) {
     if (tid < 0 || tid >= MAX_TASKS) return;
@@ -189,7 +190,7 @@ static void dequeue_task_from_cpu(int cpu_id, int tid) {
     ticket_unlock(&rq->lock);
 }
 
-/* caller holds task_table_lock */
+/* вызывать под task_table_lock */
 static void make_task_runnable_locked(int tid, uint32_t boost) {
     if (tid < 0 || tid >= MAX_TASKS) return;
     task_t* t = &tasks[tid];
@@ -251,7 +252,7 @@ int wq_wake_one(wait_queue_t* wq) {
         wq->tids[0] = wq->tids[--wq->count];
     }
     ticket_unlock_irqrestore(&wq->lock, flags);
-    /* wake outside wq->lock */
+    /* будим без wq->lock */
     if (tid >= 0) {
         return sched_wake_task(tid);
     }
@@ -269,7 +270,7 @@ int wq_wake_all(wait_queue_t* wq) {
     }
     wq->count = 0;
     ticket_unlock_irqrestore(&wq->lock, flags);
-    /* wake outside wq->lock */
+    /* будим без wq->lock */
     int woken = 0;
     for (int i = 0; i < n; i++) {
         if (sched_wake_task(batch[i])) woken++;
@@ -277,9 +278,9 @@ int wq_wake_all(wait_queue_t* wq) {
     return woken;
 }
 
-/* reaper */
+/* рипер */
 
-/* caller holds task_table_lock */
+/* вызывать под task_table_lock */
 static void wake_reaper_locked(void) {
     reap_pending = 1;
     if (reaper_tid >= 0 && reaper_tid < MAX_TASKS) {
@@ -480,7 +481,7 @@ static void wakeup_expired_sleepers(void) {
     ticket_unlock_irqrestore(&task_table_lock, tflags);
 }
 
-/* 0=yield, 1=tick, 2=ipi */
+/* 0 yield, 1 тик, 2 ipi */
 static uint64_t sched_switch_internal(uint64_t current_rsp, int mode) {
     if (!sched_ready) return current_rsp;
 
@@ -488,7 +489,7 @@ static uint64_t sched_switch_internal(uint64_t current_rsp, int mode) {
     if (cpu < 0 || cpu >= MAX_CPUS) return current_rsp;
     int is_timer_tick = (mode == 1);
 
-    /* wake sleepers before taking rq->lock */
+    /* сначала разбудить спящих, потом брать rq->lock */
     if (is_timer_tick && cpu == 0) {
         __atomic_fetch_add(&runqueues[cpu].ticks, 1, __ATOMIC_RELAXED);
         wakeup_expired_sleepers();
@@ -620,7 +621,7 @@ void sched_yield(void) {
     __asm__ volatile("int $0x81");
 }
 
-/* build child switch_frame_t from parent pt_regs_t */
+/* собираем switch_frame_t из pt_regs_t родителя */
 static uint64_t build_child_switch_frame(uint64_t ktop, const pt_regs_t* pregs, uint64_t child_rsp) {
     switch_frame_t* sf = (switch_frame_t*)(ktop - sizeof(switch_frame_t));
     sf->ss     = USER_DS;
@@ -637,7 +638,7 @@ static uint64_t build_child_switch_frame(uint64_t ktop, const pt_regs_t* pregs, 
     sf->rdi    = pregs->rdi;
     sf->rbp    = pregs->rbp;
     sf->r8     = pregs->r8;
-    sf->r9     = pregs->r9;     /* musl __clone puts func here */
+    sf->r9     = pregs->r9;     /* musl __clone суёт указатель на функцию сюда */
     sf->r10    = pregs->r10;
     sf->r11    = pregs->rflags;
     sf->r12    = pregs->r12;
@@ -692,12 +693,12 @@ static int sched_create_task_internal(const char* name, int is_user,
     if (is_interactive_name(name)) {
         t->prio = PRIO_INTERACTIVE;
         t->weight = 2048;
-        t->base_slice = 12; /* ~12ms @ 1kHz */
+        t->base_slice = 12; /* ~12мс @ 1кГц */
         t->boost_ticks = 8;
     } else {
         t->prio = PRIO_NORMAL;
         t->weight = 1024;
-        t->base_slice = 10; /* ~10ms @ 1kHz */
+        t->base_slice = 10; /* ~10мс @ 1кГц */
         t->boost_ticks = 4;
     }
     t->slice_left = t->base_slice;
@@ -849,7 +850,7 @@ int sched_reap_dead_tasks(void) {
     int still_pending = 0;
     int wake_waiters = 0;
 
-    /* non-leaders */
+    /* не лидеры */
     uint64_t flags = ticket_lock_irqsave(&task_table_lock);
     reap_pending = 0;
     for (int i = 0; i < MAX_TASKS; i++) {
@@ -889,7 +890,7 @@ int sched_reap_dead_tasks(void) {
         ticket_unlock_irqrestore(&task_table_lock, flags);
     }
 
-    /* leaders */
+    /* лидеры */
     cnt = 0;
     still_pending = 0;
     flags = ticket_lock_irqsave(&task_table_lock);
@@ -1193,7 +1194,7 @@ uint64_t sched_get_cpu_ticks(int cpu_id) {
 
 #define SNAPSHOT_BATCH_SIZE 8
 
-/* omit kernel rsp/kstack_top */
+/* без ядерных rsp/kstack_top */
 static void fill_task_info_locked(task_info_t* dst, const task_t* src) {
     dst->id = src->id;
     dst->cpu_id = src->cpu_id;

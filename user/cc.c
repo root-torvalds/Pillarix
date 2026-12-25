@@ -1420,7 +1420,7 @@ static Type primary_expr(void) {
 }
 
 static void emit_load_rsp_to_reg(int reg_idx, int rsp_off) {
-    /* reg_idx: 0=rdi,1=rsi,2=rdx,3=rcx,4=r8,5=r9,6=rax */
+    /* reg_idx: 0=rdi, 1=rsi, 2=rdx, 3=rcx, 4=r8, 5=r9, 6=rax */
     if (reg_idx == 4)      { emit4(0x4C, 0x8B, 0x84, 0x24); emit32(rsp_off); }
     else if (reg_idx == 5) { emit4(0x4C, 0x8B, 0x8C, 0x24); emit32(rsp_off); }
     else if (reg_idx == 6) { emit4(0x48, 0x8B, 0x84, 0x24); emit32(rsp_off); }

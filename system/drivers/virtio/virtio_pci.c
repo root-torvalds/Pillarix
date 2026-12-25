@@ -113,7 +113,7 @@ static void virtio_gpu_setup_irq(virtio_pci_device_t *vdev) {
     if (!vdev || __atomic_load_n(&virtio_gpu_irq_registered, __ATOMIC_ACQUIRE)) return;
     virtio_waitq_init_once();
 
-    /* clear INTx disable */
+    /* разрешаем INTx */
     uint32_t cmd_sts = pci_read_config_dword(vdev->bus, vdev->slot, vdev->func, 0x04);
     if (cmd_sts & (1U << 10)) {
         pci_write_config_dword(vdev->bus, vdev->slot, vdev->func, 0x04, (cmd_sts & 0xFFFFU) & ~(1U << 10));
@@ -129,7 +129,7 @@ static void virtio_gpu_setup_irq(virtio_pci_device_t *vdev) {
 void virtio_gpu_irq_handler_c(void) {
     virtio_pci_device_t *vdev = virtio_gpu_get_device();
     if (vdev && vdev->isr_cfg) {
-        /* reading ISR acks INTx */
+        /* чтение ISR сбрасывает INTx */
         volatile uint8_t isr = *(vdev->isr_cfg);
         (void)isr;
     }
@@ -390,7 +390,7 @@ int virtio_hybrid_open(uint32_t dev_id, uint32_t feat_low, uint32_t feat_high, i
 
     uint32_t drv_low = host_low & feat_low;
     if (vdev->device_type == VIRTIO_DEV_TYPE_GPU) {
-        /* negotiate VIRGL if offered */
+        /* берём VIRGL если хост умеет */
         drv_low |= (host_low & (1U << VIRTIO_GPU_F_VIRGL));
         vdev->virgl_enabled = (drv_low & (1U << VIRTIO_GPU_F_VIRGL)) ? 1 : 0;
     } else {
@@ -546,8 +546,8 @@ int virtio_hybrid_kick(uint32_t dev_id, uint16_t queue_idx, uint32_t flags, int 
     virtio_queue_t *q = &vdev->queues[queue_idx];
     if (!q->desc || !q->avail || !q->used || q->queue_size == 0) return -2;
 
-    /* IOMMU-style security validation: verify all descriptors in the head chain
-     * point strictly to DMA buffers owned by this driver process! */
+    /* Проверяем всю цепочку дескрипторов: каждый адрес должен быть внутри
+     * DMA-буферов именно этого процесса-драйвера. */
     uint16_t avail_idx = q->avail->idx;
     if (avail_idx != q->last_seen_used) {
         uint16_t ring_pos = (uint16_t)((avail_idx - 1) & (q->queue_size - 1));
@@ -604,7 +604,7 @@ int virtio_hybrid_read_cfg(uint32_t dev_id, uint32_t offset, uint32_t len, void 
     return 0;
 }
 
-/* legacy wrappers for display_manager */
+/* старые обёртки для display_manager */
 int virtio_pci_init_device(virtio_pci_device_t *vdev, uint8_t bus, uint8_t slot, uint8_t func) {
     int r = virtio_pci_parse_caps(vdev, bus, slot, func);
     if (r != 0) return r;
@@ -690,7 +690,7 @@ int virtio_dev_send_command(virtio_pci_device_t *vdev, uint16_t queue_index,
         virtio_gpu_setup_irq(vdev);
     }
 
-    /* serialize without cli so IRQs stay live */
+    /* без cli, пусть IRQ живут */
     ticket_lock(&virtio_cmd_lock);
 
     uint64_t flags = spin_lock_irqsave(&virtio_q_lock);

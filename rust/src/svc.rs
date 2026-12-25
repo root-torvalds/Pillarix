@@ -9,7 +9,7 @@ use crate::syscall::{shm_acquire_handle, shm_acquire_owned, shm_release, ShmHand
 pub const MAX_SERVICES: usize = 16;
 pub const SVC_NAME_LEN: usize = 32;
 pub const SVC_Q_CAP: usize = 16;
-pub const SVC_SLOT_STRIDE: usize = 262144; // 256K per slot (4M total)
+pub const SVC_SLOT_STRIDE: usize = 262144; // 256K на слот (4M всего)
 const SVC_WAITQ_CAP: usize = 32;
 
 #[derive(Copy, Clone, Eq, PartialEq)]
@@ -252,7 +252,7 @@ pub fn svc_register(name: &str, shm_id: i32) -> i64 {
         return -22;
     }
     if is_privileged_svc_name(name) && !current_is_root() {
-        return -1; // root only for system names
+        return -1; // системные имена только под root
     }
     let tgid = unsafe { sched_current_tgid() };
     let Some(shm) = shm_acquire_owned(shm_id, tgid) else {
@@ -276,7 +276,7 @@ pub fn svc_register(name: &str, shm_id: i32) -> i64 {
                 release_shm = shm;
                 Err(-17)
             } else if tbl.entries[existing].has_active_reqs() {
-                // wait for active clients to leave
+                // ждём пока текущие клиенты выйдут
                 release_shm = shm;
                 Err(-16)
             } else {
@@ -422,7 +422,7 @@ pub fn svc_call_kernel(
     let caller_tid = unsafe { sched_current_tid() };
     let (svc_id, req_id, req_gen, pinned_shm);
 
-    // reserve slot (Free -> Reserved)
+    // броним слот (Free -> Reserved)
     loop {
         {
             let mut tbl = SVC_LOCK.lock();
@@ -483,7 +483,7 @@ pub fn svc_call_kernel(
         }
     }
 
-    // copy request outside SVC_LOCK
+    // копируем запрос без SVC_LOCK
     let shm_ptr = pinned_shm.ptr;
     if !in_data.is_empty() {
         let slot_addr = shm_ptr + req_id * SVC_SLOT_STRIDE;
@@ -496,7 +496,7 @@ pub fn svc_call_kernel(
         }
     }
 
-    // publish (Reserved -> Pending)
+    // публикация (Reserved -> Pending)
     let mut wake_free_buf = [0i32; SVC_WAITQ_CAP];
     let mut wake_free_cnt = 0usize;
     let commit_res = {
@@ -532,7 +532,7 @@ pub fn svc_call_kernel(
         unsafe { sched_wake_task(owner_tid) };
     }
 
-    // wait and copy reply outside SVC_LOCK
+    // ответ тоже копируем вне лока
     wake_free_cnt = 0;
     let res = loop {
         let step = {

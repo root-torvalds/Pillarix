@@ -632,7 +632,7 @@ fn posix_syscall_dispatch_inner(
             if ext4::ext4_is_dir(path) || ext4::ext4_find_inode_by_path(path).is_some() { 0 } else { -ENOENT }
         }
         22 => sys_posix_pipe(a1, 0),                                                   // pipe
-        23 => {                                                                        // select (basic)
+        23 => {                                                                        // TODO: select тут совсем базовый, потом допилить
             let nfds = a1 as usize;
             if nfds > 64 { return -EINVAL; }
             let mut ready = 0i64;

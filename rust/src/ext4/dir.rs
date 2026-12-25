@@ -112,7 +112,7 @@ pub fn dir_add_entry(
     let tail_packed_len = entry_len(tail_name_len);
     let new_offset = last + tail_packed_len;
 
-    // Previous last entry yields the tail of the block to the new one
+    // отдаём хвост блока новой записи
     dir_buf[last + 4..last + 6].copy_from_slice(&(tail_packed_len as u16).to_le_bytes());
 
     let rec_len = EXT4_BLOCK_SIZE - new_offset;

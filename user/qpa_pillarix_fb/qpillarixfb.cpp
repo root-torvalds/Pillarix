@@ -14,7 +14,7 @@ namespace {
 static QPillarixFbIntegration* g_fbInstance = nullptr;
 
 struct __attribute__((packed)) RawMouseEv {
-    uint32_t type;    /* 1=down, 2=up, 3=move, 5=wheel */
+    uint32_t type;    /* 1 вниз, 2 вверх, 3 движ, 5 колесо */
     uint32_t buttons;
     int32_t  x;
     int32_t  y;

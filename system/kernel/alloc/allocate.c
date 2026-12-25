@@ -55,7 +55,7 @@ static inline int size_to_bin(unsigned long sz) {
         /* 16..256 -> 0..15 */
         return (int)((sz - 16UL) >> 4);
     }
-    /* pow2 + half-steps from 256 -> 16..43 */
+    /* степени двойки + половинки */
     unsigned int msb = 63U - (unsigned int)__builtin_clzll((unsigned long long)sz);
     unsigned long half = 1UL << (msb - 1U);
     int sub = (sz & half) ? 1 : 0;
@@ -130,7 +130,7 @@ static inline void bin_remove(struct block_meta *b) {
     }
 }
 
-/* holds heap_lock */
+/* уже под heap_lock */
 static struct block_meta *coalesce_and_insert_locked(struct block_meta *block) {
     if (block->phys_next && block->phys_next->state == BLK_MAGIC_FREE) {
         struct block_meta *next = block->phys_next;
@@ -157,7 +157,7 @@ static struct block_meta *coalesce_and_insert_locked(struct block_meta *block) {
     return block;
 }
 
-/* holds heap_lock */
+/* уже под heap_lock */
 static struct block_meta *global_alloc_locked(unsigned long req) {
     int min_bin = size_to_bin(req);
     uint64_t mask = bin_bitmap & (~0ULL << min_bin);
@@ -331,7 +331,7 @@ void *malloc(unsigned long size) {
             }
             spin_unlock_irqrestore(&mag->lock, mflags);
 
-            /* refill from global heap */
+            /* добираем из общей кучи */
             struct block_meta *batch[MAG_BATCH];
             int got = 0;
             uint64_t hflags = spin_lock_irqsave(&heap_lock);
@@ -395,7 +395,7 @@ void free(void *ptr) {
                 return;
             }
 
-            /* flush half back to global heap */
+            /* половину сливаем обратно */
             struct block_meta *flush[MAG_BATCH];
             int nflush = 0;
             while (nflush < MAG_BATCH && mag->count[cls] > 0) {
@@ -453,7 +453,7 @@ void *realloc(void *ptr, unsigned long new_size) {
         return ptr;
     }
 
-    /* try in-place grow into next free block */
+    /* пытаемся расширить на месте в соседний свободный блок */
     uint64_t flags = spin_lock_irqsave(&heap_lock);
     if (block->phys_next && block->phys_next->state == BLK_MAGIC_FREE) {
         unsigned long combined = block->size + sizeof(struct block_meta) + block->phys_next->size;

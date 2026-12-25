@@ -520,7 +520,7 @@ exception_common:
     hlt
     jmp .hang
 
-; AP trampoline (copied to 0x8000)
+; трамплин AP (кладётся в 0x8000)
 global ap_trampoline_start
 global ap_trampoline_end
 global ap_trampoline_data
@@ -569,7 +569,7 @@ ap_pm32:
     or eax, (1 << 8)
     wrmsr
 
-    ; paging + FPU/SSE, cache on
+    ; пейджинг + FPU/SSE + кэш
     mov eax, cr0
     and eax, 0x9FFFFFFB
     or eax, 0x80000023

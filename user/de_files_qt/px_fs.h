@@ -39,4 +39,4 @@ QString formatPermissions(uint32_t mode, bool isDir);
 QString fileTypeLabel(const PxFsEntry& entry);
 QIcon   iconForEntry(const PxFsEntry& entry);
 
-} // namespace PxFs
+} // PxFs

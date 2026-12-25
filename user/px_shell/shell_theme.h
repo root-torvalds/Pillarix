@@ -124,4 +124,4 @@ inline void drawVectorIcon(QPainter& p, const QString& iconId, const QRect& r) {
     p.restore();
 }
 
-} // namespace ShellTheme
+} // ShellTheme

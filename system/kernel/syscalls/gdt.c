@@ -56,7 +56,7 @@ static void init_syscall_msr_cpu(int cpu_id) {
     efer |= 1ULL; /* Бит EFER.SCE */
     wrmsr(MSR_EFER, efer);
 
-    /* STAR[47:32] = KERNEL_CS (0x08), STAR[63:48] = 0x10 -> sysretq CS=0x23, SS=0x1B */
+    /* STAR[47:32]=KERNEL_CS (0x08), STAR[63:48]=0x10 -> sysretq CS=0x23, SS=0x1B */
     uint64_t star = ((uint64_t)0x0010ULL << 48) | ((uint64_t)KERNEL_CS << 32);
     wrmsr(MSR_STAR, star);
     wrmsr(MSR_LSTAR, (uint64_t)linux_syscall_entry_asm);

@@ -1,6 +1,6 @@
 #include "virtio_virgl.h"
 
-/* VirGL stub — everything falls back to the CPU framebuffer. */
+/* TODO: заглушка virgl, сейчас всё рисуется через CPU */
 
 void virgl_cmd_reset(virgl_cmd_buf_t *cb) {
     if (cb) cb->count = 0;

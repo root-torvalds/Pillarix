@@ -7,7 +7,7 @@ struct AppEntry {
     QString name;
     QString execPath;
     QString iconId;
-    int appMode = 0; /* 0 = default, 1 = :mon, 2 = :info */
+    int appMode = 0; /* 0 обычн, 1 :mon, 2 :info */
 };
 
 class AppCatalog {

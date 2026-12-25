@@ -241,7 +241,7 @@ int amdgpu_pci_probe(amdgpu_device_t *adev) {
 int amdgpu_pci_map_bars(amdgpu_device_t *adev) {
     if (!adev || !adev->present) return -1;
 
-    /* disable decoding while sizing BARs */
+    /* гасим декодинг пока меряем BAR */
     uint16_t cmd_orig = pci_read_config_word(adev->bus, adev->slot, adev->func, PCI_REG_COMMAND);
     uint16_t cmd_probe = (uint16_t)(cmd_orig & ~(PCI_CMD_MEM_SPACE | PCI_CMD_IO_SPACE));
     pci_write_config_dword(adev->bus, adev->slot, adev->func, PCI_REG_COMMAND, cmd_probe);
@@ -249,7 +249,7 @@ int amdgpu_pci_map_bars(amdgpu_device_t *adev) {
     for (int i = 0; i < 6; ) {
         probe_single_bar(adev->bus, adev->slot, adev->func, i, &adev->bars[i]);
         if (adev->bars[i].is_64bit) {
-            /* skip high half of 64-bit BAR */
+            /* старшая половина 64-битного BAR */
             if (i + 1 < 6) {
                 memset(&adev->bars[i + 1], 0, sizeof(adev->bars[i + 1]));
             }
@@ -259,7 +259,7 @@ int amdgpu_pci_map_bars(amdgpu_device_t *adev) {
         }
     }
 
-    /* MEM + bus master for DMA/GART */
+    /* MEM + bus master под DMA */
     uint16_t cmd_new = (uint16_t)(cmd_orig | PCI_CMD_MEM_SPACE | PCI_CMD_BUS_MASTER);
     pci_write_config_dword(adev->bus, adev->slot, adev->func, PCI_REG_COMMAND, cmd_new);
 
@@ -311,7 +311,7 @@ int amdgpu_pci_map_bars(amdgpu_device_t *adev) {
         return -1;
     }
 
-    /* MB */
+    /* МБ */
     uint32_t memsize_reg = (adev->family >= AMDGPU_FAMILY_AI)
         ? AMDGPU_MM_RCC_CONFIG_MEMSIZE
         : AMDGPU_MM_CONFIG_MEMSIZE;
@@ -336,7 +336,7 @@ uint32_t amdgpu_rreg32(const amdgpu_device_t *adev, uint32_t reg_idx) {
     if (byte_off + 4ULL <= adev->mmio_size) {
         return adev->mmio[reg_idx];
     }
-    /* fall back to MM_INDEX/MM_DATA past BAR5 */
+    /* за BAR5 лезем через MM_INDEX/MM_DATA */
     return amdgpu_rreg32_pcie(adev, (uint32_t)byte_off);
 }
 

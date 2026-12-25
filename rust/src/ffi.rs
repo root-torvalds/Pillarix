@@ -36,7 +36,7 @@ unsafe extern "C" {
         x: i32, y: i32, w: i32, h: i32, start: i32, span: i32, r: u8, g: u8, b: u8, a: u8,
     );
 
-    // VirtIO GPU VirGL 2D/compositor acceleration
+    // virgl 2d / композитор
     pub fn virgl_is_pipeline_ready() -> i32;
     pub fn virgl_surface_upload(
         surface_id: u32,

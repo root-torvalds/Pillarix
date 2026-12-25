@@ -6,7 +6,7 @@
 extern "C" {
 #endif
 
-/* AMD firmware headers (LE, linux-firmware layout) */
+/* хедеры прошивок AMD (LE) */
 
 #pragma pack(push, 1)
 
@@ -20,7 +20,7 @@ typedef struct {
     uint32_t ucode_version;
     uint32_t ucode_size_bytes;
     uint32_t ucode_array_offset_bytes;
-    uint32_t crc32;                     /* 0 = unchecked */
+    uint32_t crc32;                     /* 0 не проверяли */
 } amdgpu_common_fw_header_t;
 
 typedef struct {
@@ -70,7 +70,7 @@ typedef enum {
     AMDGPU_UCODE_ID_MAX
 } amdgpu_ucode_id_t;
 
-/* 1M */
+/* 1М */
 #define AMDGPU_UCODE_MAX_FILE_SIZE  (1024U * 1024U)
 
 typedef struct {

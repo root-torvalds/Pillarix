@@ -17,7 +17,7 @@ typedef struct {
     AuthDB      db;
     int         selected_user;
 
-    int         focus_field; /* 0..2 depending on mode */
+    int         focus_field; /* 0..2 по режиму */
     char        field_a[AUTH_PASS_MAX];
     char        field_b[AUTH_PASS_MAX];
     char        field_c[AUTH_PASS_MAX];

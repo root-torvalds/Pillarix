@@ -91,7 +91,7 @@ typedef struct {
     bool   ctx_open;
     int32_t ctx_x;
     int32_t ctx_y;
-    int    ctx_item; /* index in filtered[] or -1 */
+    int    ctx_item; /* индекс в filtered[] или -1 */
 
     FmModalKind modal;
     char        modal_input[FM_INPUT_MAX];

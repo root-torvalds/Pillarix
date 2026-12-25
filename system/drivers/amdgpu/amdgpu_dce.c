@@ -17,7 +17,7 @@ static void dce_log_byte_hex(uint8_t b) {
     amdgpu_log_str(s);
 }
 
-/* Read-only dump of GMC 8.1 / DCE 11.2 state, touches no regs. */
+/* дамп GMC 8.1 / DCE 11.2, регистры не трогаем */
 int amdgpu_dce_probe_readonly(amdgpu_device_t *adev) {
     if (!adev || !adev->present || !adev->mmio) {
         amdgpu_log_str("[AMDGPU-DCE] Probe skipped: device not ready.\r\n");
@@ -31,7 +31,7 @@ int amdgpu_dce_probe_readonly(amdgpu_device_t *adev) {
 
     amdgpu_log_str("[AMDGPU-DCE] === Stage 1a: Read-Only DCE 11.2 / GMC 8.1 Probe ===\r\n");
 
-    /* GMC VRAM window */
+    /* окно VRAM */
     uint32_t fb_loc = amdgpu_rreg32(adev, mmMC_VM_FB_LOCATION);
     uint32_t fb_base_mb = (fb_loc & MC_VM_FB_LOCATION__FB_BASE_MASK) >> MC_VM_FB_LOCATION__FB_BASE__SHIFT;
     uint32_t fb_top_mb  = (fb_loc & MC_VM_FB_LOCATION__FB_TOP_MASK) >> MC_VM_FB_LOCATION__FB_TOP__SHIFT;
@@ -165,7 +165,7 @@ int amdgpu_dce_probe_readonly(amdgpu_device_t *adev) {
     return 0;
 }
 
-/* DDC1..DDC6 EDID probe (0x50). Leaves clocks/PLL/CRTC alone. */
+/* дёргаем EDID на DDC1..6 (0x50). частоты/PLL/CRTC не трогаем */
 
 static int dce_i2c_acquire(const amdgpu_device_t *adev) {
     uint32_t arb = amdgpu_rreg32(adev, mmDC_I2C_ARBITRATION);
@@ -176,7 +176,7 @@ static int dce_i2c_acquire(const amdgpu_device_t *adev) {
         uint32_t cur = amdgpu_rreg32(adev, mmDC_I2C_ARBITRATION);
         uint32_t st = (cur & DC_I2C_ARBITRATION__DC_I2C_REG_RW_CNTL_STATUS_MASK) >>
                       DC_I2C_ARBITRATION__DC_I2C_REG_RW_CNTL_STATUS__SHIFT;
-        /* 1 = SW owns bus (seen 0x100005 on RX 580) */
+        /* 1 = шину держит софт (на моей RX 580 было 0x100005) */
         if (st == 0x1U) {
             amdgpu_log_kv_hex("I2C acquired, ARBITRATION", cur);
             return 0;
@@ -205,7 +205,7 @@ static const uint32_t g_ddc_setup_regs[6] = {
     mmDC_I2C_DDC4_SETUP, mmDC_I2C_DDC5_SETUP, mmDC_I2C_DDC6_SETUP
 };
 
-/* ~28-50 kHz I2C, open-drain (DRIVE_EN=0) */
+/* ~28-50 кГц, open-drain (DRIVE_EN=0) */
 static void dce_i2c_enable_ddc(const amdgpu_device_t *adev, uint32_t ddc_idx,
                                uint32_t *saved_speed, uint32_t *saved_setup) {
     if (ddc_idx >= 6U) return;
@@ -251,21 +251,21 @@ static int dce_i2c_read_chunk(const amdgpu_device_t *adev, uint32_t ddc_idx,
                               uint32_t *out_status) {
     if (!out || len == 0 || len > 16U) return -1;
 
-    /* reset engine and select DDC line */
+    /* ресет движка и выбор линии DDC */
     dce_i2c_reset_engine(adev, ddc_idx);
     uint32_t ctrl = ((ddc_idx << DC_I2C_CONTROL__DC_I2C_DDC_SELECT__SHIFT) &
                      DC_I2C_CONTROL__DC_I2C_DDC_SELECT_MASK) |
                     DC_I2C_CONTROL__DC_I2C_SW_STATUS_RESET_MASK;
     amdgpu_wreg32(adev, mmDC_I2C_CONTROL, ctrl);
 
-    /* tx0: write offset, repeated START */
+    /* tx0: смещение + repeated START */
     uint32_t t0 = DC_I2C_TRANSACTION0__DC_I2C_STOP_ON_NACK0_MASK |
                   DC_I2C_TRANSACTION0__DC_I2C_START0_MASK |
                   ((1U << DC_I2C_TRANSACTION0__DC_I2C_COUNT0__SHIFT) &
                    DC_I2C_TRANSACTION0__DC_I2C_COUNT0_MASK);
     amdgpu_wreg32(adev, mmDC_I2C_TRANSACTION0, t0);
 
-    /* tx1: read len bytes */
+    /* tx1: читаем len байт */
     uint32_t t1 = DC_I2C_TRANSACTION1__DC_I2C_RW1_MASK |
                   DC_I2C_TRANSACTION1__DC_I2C_STOP_ON_NACK1_MASK |
                   DC_I2C_TRANSACTION1__DC_I2C_START1_MASK |
@@ -286,7 +286,7 @@ static int dce_i2c_read_chunk(const amdgpu_device_t *adev, uint32_t ddc_idx,
     amdgpu_wreg32(adev, mmDC_I2C_DATA,
                   (addr_rd << DC_I2C_DATA__DC_I2C_DATA__SHIFT) & DC_I2C_DATA__DC_I2C_DATA_MASK);
 
-    /* count is 0-based: 1 means 2 tx */
+    /* count с нуля (1 = две транзакции) */
     ctrl = ((ddc_idx << DC_I2C_CONTROL__DC_I2C_DDC_SELECT__SHIFT) &
             DC_I2C_CONTROL__DC_I2C_DDC_SELECT_MASK) |
            ((1U << DC_I2C_CONTROL__DC_I2C_TRANSACTION_COUNT__SHIFT) &
@@ -328,7 +328,7 @@ static int dce_i2c_read_chunk(const amdgpu_device_t *adev, uint32_t ddc_idx,
         return -2;
     }
 
-    /* skip echoed TX bytes at 0..2 */
+    /* пропускаем эхо TX на 0..2 */
     amdgpu_wreg32(adev, mmDC_I2C_DATA,
                   DC_I2C_DATA__DC_I2C_INDEX_WRITE_MASK |
                   ((3U << DC_I2C_DATA__DC_I2C_INDEX__SHIFT) & DC_I2C_DATA__DC_I2C_INDEX_MASK) |
@@ -343,7 +343,7 @@ static int dce_i2c_read_chunk(const amdgpu_device_t *adev, uint32_t ddc_idx,
 }
 
 static void dce_log_edid_dtd(const uint8_t *edid) {
-    /* PNP vendor ID */
+    /* вендор PNP */
     uint16_t mfg = ((uint16_t)edid[8] << 8) | (uint16_t)edid[9];
     char mfg_str[4];
     mfg_str[0] = (char)('A' + ((mfg >> 10) & 0x1FU) - 1U);
@@ -356,7 +356,7 @@ static void dce_log_edid_dtd(const uint8_t *edid) {
     amdgpu_log_hex((uint32_t)edid[10] | ((uint32_t)edid[11] << 8));
     amdgpu_log_str("\r\n");
 
-    /* first DTD at 0x36 */
+    /* первый DTD с 0x36 */
     const uint8_t *d = edid + 54;
     uint32_t pclk_10khz = (uint32_t)d[0] | ((uint32_t)d[1] << 8);
     if (pclk_10khz == 0) {
@@ -496,7 +496,7 @@ int amdgpu_dce_i2c_probe_edid(amdgpu_device_t *adev) {
     return (found >= 0) ? 0 : -2;
 }
 
-/* Scanout / flip / HW cursor on top of live GOP CRTC0. */
+/* scanout / flip / HW-курсор поверх живого GOP CRTC0 */
 
 #define AMDGPU_DCE_FLIP_TIMEOUT_ITERS   2000000U
 
@@ -531,7 +531,7 @@ int amdgpu_dce_wait_vblank(const amdgpu_device_t *adev, uint32_t timeout_iters) 
     if (!adev || !adev->present || !adev->mmio) return -1;
     if (timeout_iters == 0U) timeout_iters = 5000000U;
 
-    /* wait for Y wrap (low 16 bits of CRTC_STATUS_POSITION) */
+    /* ждём перенос Y */
     uint32_t prev_y = amdgpu_rreg32(adev, mmCRTC_STATUS_POSITION) & 0xFFFFU;
     for (uint32_t i = 0; i < timeout_iters; i++) {
         uint32_t cur_y = amdgpu_rreg32(adev, mmCRTC_STATUS_POSITION) & 0xFFFFU;
@@ -607,14 +607,14 @@ static void dce_fill_test_pattern(volatile uint32_t *fb, uint32_t width, uint32_
         for (uint32_t x = 0; x < width; x++) {
             uint32_t color;
             if (variant == 0) {
-                /* fb0: dark blue with white border */
+                /* fb0: синий с белой рамкой */
                 if (x < 12 || y < 12 || x >= width - 12 || y >= height - 12) {
                     color = 0xFFFFFFFFU;
                 } else {
                     color = 0xFF103080U;
                 }
             } else {
-                /* fb1: RGBW bars */
+                /* fb1: полосы RGBW */
                 uint32_t band = (x * 4U) / width;
                 if (band == 0U)      color = 0xFFFF2020U;
                 else if (band == 1U) color = 0xFF20FF20U;
@@ -635,7 +635,7 @@ static void dce_fill_cursor_cross(volatile uint32_t *cur, uint32_t size) {
             int on_v = (x >= c - 1U && x <= c) && (y >= c - 31U && y <= c + 31U);
             int on_box = (x >= c - 3U && x <= c + 2U && y >= c - 3U && y <= c + 2U);
             if (on_h || on_v || on_box) {
-                px = 0xFFFF2020U; /* red ARGB test cursor */
+                px = 0xFFFF2020U; /* красный тестовый курсор */
             }
             cur[(uint64_t)y * size + x] = px;
         }
@@ -693,7 +693,7 @@ int amdgpu_dce_test_gop_display(amdgpu_device_t *adev) {
         return -3;
     }
 
-    /* reuse orig_mc 256M base if MMIO looks valid */
+    /* HACK: пока оставляем orig_mc (256M), если MMIO живой */
     uint64_t mc_fb_base = (orig_mc & ~((256ULL * 1024ULL * 1024ULL) - 1ULL));
     uint64_t fb0_mc = mc_fb_base + fb0.offset;
     uint64_t fb1_mc = mc_fb_base + fb1.offset;

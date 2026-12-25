@@ -85,7 +85,7 @@ __attribute__((aligned(256)))  uint8_t         my_received_fis[256];
 __attribute__((aligned(1024))) AHCI_CommandTable my_command_table[32];
 __attribute__((aligned(512)))  static uint8_t  ahci_bounce_buf[512];
 
-/* guards port 0, slot 0, bounce buf */
+/* лок на порт 0, слот 0 и bounce buf */
 static ticket_lock_t ahci_lock = TICKET_LOCK_INIT;
 extern uint64_t kernel_virtual_to_physical(void *virtual_addr);
 
@@ -117,7 +117,7 @@ void init_ahci(void) {
                     uint32_t bar5 = pci_read_dword(bus, slot, 0, 0x24);
                     if (bar5 != 0 && !(bar5 & 1)) {
                         uint64_t bar = bar5 & 0xFFFFFFF0;
-                        // 64-bit BAR
+                        // 64-битный BAR
                         if ((bar5 & 0x6) == 4) {
                             uint32_t bar6 = pci_read_dword(bus, slot, 0, 0x28);
                             bar |= ((uint64_t)bar6 << 32);
@@ -147,7 +147,7 @@ void init_ahci(void) {
     printf("[AHCI] GHC before AE:", 30, 190, 255, 255, 255, 255);
     print_hex(ahci->ghc, 200, 190);
 
-    // enable AHCI (AE)
+    // включаем AHCI (бит AE)
     ahci->ghc |= (1 << 31);
 
     printf("[AHCI] GHC after AE: ", 30, 210, 255, 255, 255, 255);
@@ -170,7 +170,7 @@ void init_ahci(void) {
     if ((port->ssts & 0x0F) != 3) {
         printf("[AHCI] WARNING: No device detected on Port 0 (SSTS != 3)", 30, 270, 255, 255, 0, 255);
         swapBuffers(0);
-        // keep going, might come up later
+        // HACK: пофиг, идём дальше — вдруг поднимется позже
     }
 
     port->cmd &= ~(1 << 0);

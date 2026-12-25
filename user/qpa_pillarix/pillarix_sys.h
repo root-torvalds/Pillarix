@@ -119,4 +119,4 @@ inline void virglDrawText(const char* text, uint32_t x, uint32_t y,
     syscall3(SYS_DRAW_TEXT, reinterpret_cast<uint64_t>(&args), 0, 0);
 }
 
-} // namespace PillarixSys
+} // PillarixSys

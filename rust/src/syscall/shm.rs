@@ -8,7 +8,7 @@ const SHM_SLOTS: usize = 64;
 const SHM_MAX_SIZE: usize = 16 * 1024 * 1024;
 const SHM_MAX_ATTACHED: usize = 16;
 
-// user VA range for SHM
+// диапазон VA под SHM в юзерспейсе
 const SHM_USER_VA_BASE: u64 = 0x0000_4000_0000_0000;
 const SHM_USER_VA_STRIDE: u64 = SHM_MAX_SIZE as u64;
 
@@ -270,7 +270,7 @@ pub(crate) fn shm_alloc(size: u64, flags: u64) -> i64 {
     };
 
     let user_va = shm_slot_user_va(slot_idx);
-    // map outside SHM_LOCK
+    // мапим уже без SHM_LOCK
     if unsafe { vm_map_va_to_pa_user(user_va, aligned as u64, sz as u64, 0) } != 0 {
         let should_free = {
             let mut shm = SHM_LOCK.lock();
@@ -312,14 +312,14 @@ pub(crate) fn shm_map(id: u64) -> i64 {
         if !is_root && !slot.world_shared && slot.owner_uid != uid && slot.owner_tgid != tgid {
             return -EACCES;
         }
-        // block new mappers once owner exits
+        // владелец вышел — новых не пускаем
         if !slot.owner_alive && !slot_has_attached_tgid(slot, tgid) {
             return -ENOENT;
         }
         let Some(new_rc) = slot.refcount.checked_add(1) else {
             return -ENOMEM;
         };
-        // keep backing alive while mapping
+        // держим backing пока жив маппинг
         slot.refcount = new_rc;
         (slot.generation, slot.aligned_ptr as u64, slot.size)
     };

@@ -454,7 +454,7 @@ private:
     QTimer* m_pollTimer = nullptr;
 };
 
-} // namespace
+} // пространство имён
 
 int main(int argc, char* argv[]) {
     QApplication app(argc, argv);
