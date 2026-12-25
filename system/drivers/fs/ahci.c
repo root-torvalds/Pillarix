@@ -83,6 +83,11 @@ typedef struct {
 __attribute__((aligned(1024))) AHCI_CmdHeader my_cmd_list[32];
 __attribute__((aligned(256)))  uint8_t         my_received_fis[256];
 __attribute__((aligned(1024))) AHCI_CommandTable my_command_table[32];
+__attribute__((aligned(512)))  static uint8_t  ahci_bounce_buf[512];
+
+/* guards port 0, slot 0, bounce buf */
+static ticket_lock_t ahci_lock = TICKET_LOCK_INIT;
+extern uint64_t kernel_virtual_to_physical(void *virtual_addr);
 
 volatile AHCI_MemoryMap* ahci = 0;
 
@@ -112,14 +117,13 @@ void init_ahci(void) {
                     uint32_t bar5 = pci_read_dword(bus, slot, 0, 0x24);
                     if (bar5 != 0 && !(bar5 & 1)) {
                         uint64_t bar = bar5 & 0xFFFFFFF0;
-                        // Проверка на 64-битный BAR (биты 1-2 равны 2, то есть значение 4)
+                        // 64-bit BAR
                         if ((bar5 & 0x6) == 4) {
                             uint32_t bar6 = pci_read_dword(bus, slot, 0, 0x28);
                             bar |= ((uint64_t)bar6 << 32);
                         }
                         ahci_abar_address = bar;
 
-                        // Дамп найденного PCI устройства
                         printf("[AHCI] Found PCI SATA controller", 30, 150, 0, 255, 0, 255);
                         print_hex(bus, 250, 150);
                         print_hex(ahci_abar_address & 0xFFFFFFFF, 350, 150);
@@ -140,18 +144,16 @@ void init_ahci(void) {
 
     ahci = (volatile AHCI_MemoryMap*)((uint64_t)ahci_abar_address);
 
-    // Дамп регистра GHC (Global Host Control)
     printf("[AHCI] GHC before AE:", 30, 190, 255, 255, 255, 255);
     print_hex(ahci->ghc, 200, 190);
 
-    // Включаем AHCI режим (AE = bit 31)
+    // enable AHCI (AE)
     ahci->ghc |= (1 << 31);
 
     printf("[AHCI] GHC after AE: ", 30, 210, 255, 255, 255, 255);
     print_hex(ahci->ghc, 200, 210);
     swapBuffers(0);
 
-    // Проверяем порт 0 (PI - Ports Implemented)
     if (!(ahci->pi & 1)) {
         printf("[AHCI] Port 0 not implemented in PI!", 30, 230, 255, 0, 0, 255);
         swapBuffers(0);
@@ -164,14 +166,13 @@ void init_ahci(void) {
     print_hex(port->ssts, 200, 250);
     swapBuffers(0);
 
-    // Проверка статуса подключения устройства (Device Detection = 3)
+    // DET == 3
     if ((port->ssts & 0x0F) != 3) {
         printf("[AHCI] WARNING: No device detected on Port 0 (SSTS != 3)", 30, 270, 255, 255, 0, 255);
         swapBuffers(0);
-        // Не возвращаем ошибку сразу, дадим шанс инициализироваться или посмотрим в дамп
+        // keep going, might come up later
     }
 
-    // Сброс командного движка (ST = 0)
     port->cmd &= ~(1 << 0);
     uint32_t timeout = 1000000;
     while ((port->cmd & (1 << 15)) && --timeout);
@@ -179,7 +180,6 @@ void init_ahci(void) {
         printf("[AHCI] Timeout waiting for CR to clear!", 30, 290, 255, 0, 0, 255);
     }
 
-    // Сброс приема FIS (FRE = 0)
     port->cmd &= ~(1 << 4);
     timeout = 1000000;
     while ((port->cmd & (1 << 14)) && --timeout);
@@ -187,7 +187,6 @@ void init_ahci(void) {
         printf("[AHCI] Timeout waiting for FR to clear!", 30, 310, 255, 0, 0, 255);
     }
 
-    // Установка физических адресов командного списка и FIS
     uint64_t clb_phys = (uint64_t)&my_cmd_list;
     port->clb = (uint32_t)clb_phys;
     port->clbu = (uint32_t)(clb_phys >> 32);
@@ -203,9 +202,8 @@ void init_ahci(void) {
         my_cmd_list[i].ctbau = (uint32_t)(ctba_phys >> 32);
     }
 
-    port->serr = 0xFFFFFFFF; // Очистка ошибок
+    port->serr = 0xFFFFFFFF;
 
-    // Включаем FRE и ST
     port->cmd |= (1 << 4);
     port->cmd |= (1 << 0);
 
@@ -214,12 +212,17 @@ void init_ahci(void) {
 }
 
 bool ahci_read_sector(uint64_t lba, void* target_buffer) {
-    if (!ahci) return false;
+    if (!ahci || !target_buffer) return false;
+    ticket_lock(&ahci_lock);
+
     volatile AHCI_Port* port = &ahci->ports[0];
     int slot = 0;
-    if (port->ci & (1 << slot)) return false;
+    if (port->ci & (1 << slot)) {
+        ticket_unlock(&ahci_lock);
+        return false;
+    }
 
-    port->is = (uint32_t)-1; // Сброс прерываний порта перед чтением
+    port->is = (uint32_t)-1;
 
     volatile AHCI_CmdHeader* cmd_hdr = &my_cmd_list[slot];
     cmd_hdr->cfl = 5;
@@ -229,7 +232,8 @@ bool ahci_read_sector(uint64_t lba, void* target_buffer) {
     volatile AHCI_CommandTable* cmd_tbl = &my_command_table[slot];
     for (int i = 0; i < 64; i++) cmd_tbl->cfis[i] = 0;
 
-    uintptr_t buf_phys = (uintptr_t)target_buffer;
+    uint64_t buf_phys = kernel_virtual_to_physical(ahci_bounce_buf);
+    if (!buf_phys) buf_phys = (uintptr_t)ahci_bounce_buf;
     cmd_tbl->prdt_entry.dba = (uint32_t)buf_phys;
     cmd_tbl->prdt_entry.dbau = (uint32_t)(buf_phys >> 32);
     cmd_tbl->prdt_entry.dbc = 511;
@@ -252,26 +256,48 @@ bool ahci_read_sector(uint64_t lba, void* target_buffer) {
 
     uint32_t timeout = 1000000;
     while ((port->tfd & (0x80 | 0x08)) && --timeout);
-    if (timeout == 0) return false;
+    if (timeout == 0) {
+        ticket_unlock(&ahci_lock);
+        return false;
+    }
 
+    flush_cache_line(ahci_bounce_buf, 512);
     port->ci = (1 << slot);
 
     timeout = 5000000;
     while (--timeout) {
         if ((port->ci & (1 << slot)) == 0) break;
-        if (port->is & (1 << 30)) return false; // Проверка Task File Error
+        if (port->is & (1 << 30)) {
+            ticket_unlock(&ahci_lock);
+            return false;
+        }
     }
 
-    if (timeout == 0 || (port->is & (1 << 30))) return false;
+    if (timeout == 0 || (port->is & (1 << 30))) {
+        ticket_unlock(&ahci_lock);
+        return false;
+    }
 
+    uint8_t* dst = (uint8_t*)target_buffer;
+    for (int i = 0; i < 512; i++) dst[i] = ahci_bounce_buf[i];
+
+    ticket_unlock(&ahci_lock);
     return true;
 }
 
 bool ahci_write_sector(uint64_t lba, const void* source_buffer) {
-    if (!ahci) return false;
+    if (!ahci || !source_buffer) return false;
+    ticket_lock(&ahci_lock);
+
     volatile AHCI_Port* port = &ahci->ports[0];
     int slot = 0;
-    if (port->ci & (1 << slot)) return false;
+    if (port->ci & (1 << slot)) {
+        ticket_unlock(&ahci_lock);
+        return false;
+    }
+
+    const uint8_t* src = (const uint8_t*)source_buffer;
+    for (int i = 0; i < 512; i++) ahci_bounce_buf[i] = src[i];
 
     port->is = (uint32_t)-1;
 
@@ -283,7 +309,8 @@ bool ahci_write_sector(uint64_t lba, const void* source_buffer) {
     volatile AHCI_CommandTable* cmd_tbl = &my_command_table[slot];
     for (int i = 0; i < 64; i++) cmd_tbl->cfis[i] = 0;
 
-    uintptr_t buf_phys = (uintptr_t)source_buffer;
+    uint64_t buf_phys = kernel_virtual_to_physical(ahci_bounce_buf);
+    if (!buf_phys) buf_phys = (uintptr_t)ahci_bounce_buf;
     cmd_tbl->prdt_entry.dba = (uint32_t)buf_phys;
     cmd_tbl->prdt_entry.dbau = (uint32_t)(buf_phys >> 32);
     cmd_tbl->prdt_entry.dbc = 511;
@@ -306,19 +333,30 @@ bool ahci_write_sector(uint64_t lba, const void* source_buffer) {
 
     uint32_t timeout = 1000000;
     while ((port->tfd & (0x80 | 0x08)) && --timeout);
-    if (timeout == 0) return false;
+    if (timeout == 0) {
+        ticket_unlock(&ahci_lock);
+        return false;
+    }
 
-    flush_cache_line((void*)source_buffer, 512);
+    flush_cache_line(ahci_bounce_buf, 512);
 
     port->ci = (1 << slot);
 
     timeout = 5000000;
     while (--timeout) {
         if ((port->ci & (1 << slot)) == 0) break;
-        if (port->is & (1 << 30)) return false;
+        if (port->is & (1 << 30)) {
+            ticket_unlock(&ahci_lock);
+            return false;
+        }
     }
 
-    if (timeout == 0 || (port->is & (1 << 30))) return false;
+    if (timeout == 0 || (port->is & (1 << 30))) {
+        ticket_unlock(&ahci_lock);
+        return false;
+    }
+
+    ticket_unlock(&ahci_lock);
     return true;
 }
 

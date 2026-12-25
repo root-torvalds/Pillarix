@@ -15,6 +15,7 @@
 #define VIRTIO_GPU_RESP_OK_NONE  0x1100
 #define VIRTIO_GPU_FLAG_FENCE    1U
 #define VIRTIO_GPU_MAX_SCANOUTS  16
+#define SVC_Q_CAP                16
 #define SVC_SLOT_STRIDE          262144
 
 
@@ -253,7 +254,7 @@ int main(int argc, char** argv) {
     probe_virtio();
     if (blk_dev < 0 && gpu_dev < 0) return 0;
 
-    int shm_id = sys_shm_alloc(8 * SVC_SLOT_STRIDE);
+    int shm_id = sys_shm_alloc(SVC_Q_CAP * SVC_SLOT_STRIDE);
     if (shm_id < 0) return -1;
     uint8_t* shm = (uint8_t*)sys_shm_map(shm_id);
     if (!shm) return -2;
@@ -267,7 +268,7 @@ int main(int argc, char** argv) {
             sys_sleep_ms(1);
             continue;
         }
-        if (req.shm_off > 7 * SVC_SLOT_STRIDE) {
+        if (req.shm_off > (SVC_Q_CAP - 1) * SVC_SLOT_STRIDE) {
             sys_svc_reply(svc, req.req_id, -22, 0);
             continue;
         }

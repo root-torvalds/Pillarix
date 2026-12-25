@@ -181,7 +181,7 @@ fn write_inode_table() {
     }
 }
 
-fn write_directories() {
+fn write_directories() -> Result<(), i32> {
     dir_format(
         EXT4_ROOT_DIR_BLOCK,
         EXT4_ROOT_INO,
@@ -189,18 +189,19 @@ fn write_directories() {
         &[b"boot", b"system", b"apps", b"config", b"home"],
         &[12, 15, 19, 22, 33],
         &[2, 2, 2, 2, 2],
-    );
-    dir_format(1126, 11, 2, &[], &[], &[]);
-    dir_format(1127, 12, 2, &[b"kernel.elf", b"initrd.img"], &[13, 14], &[1, 1]);
-    dir_format(1130, 15, 2, &[b"bin", b"lib"], &[16, 17], &[2, 2]);
-    dir_format(1131, 16, 15, &[], &[], &[]);
-    dir_format(1132, 17, 15, &[], &[], &[]);
-    dir_format(1134, 19, 2, &[b"core", b"GUI"], &[20, 21], &[2, 2]);
-    dir_format(1135, 20, 19, &[], &[], &[]);
-    dir_format(1136, 21, 19, &[], &[], &[]);
-    dir_format(1137, 22, 2, &[b"network.conf"], &[23], &[1]);
-    dir_format(1148, 33, 2, &[b"user"], &[34], &[2]);
-    dir_format(1149, 34, 33, &[], &[], &[]);
+    )?;
+    dir_format(1126, 11, 2, &[], &[], &[])?;
+    dir_format(1127, 12, 2, &[b"kernel.elf", b"initrd.img"], &[13, 14], &[1, 1])?;
+    dir_format(1130, 15, 2, &[b"bin", b"lib"], &[16, 17], &[2, 2])?;
+    dir_format(1131, 16, 15, &[], &[], &[])?;
+    dir_format(1132, 17, 15, &[], &[], &[])?;
+    dir_format(1134, 19, 2, &[b"core", b"GUI"], &[20, 21], &[2, 2])?;
+    dir_format(1135, 20, 19, &[], &[], &[])?;
+    dir_format(1136, 21, 19, &[], &[], &[])?;
+    dir_format(1137, 22, 2, &[b"network.conf"], &[23], &[1])?;
+    dir_format(1148, 33, 2, &[b"user"], &[34], &[2])?;
+    dir_format(1149, 34, 33, &[], &[], &[])?;
+    Ok(())
 }
 
 pub fn mkfs_ext4() {
@@ -210,5 +211,5 @@ pub fn mkfs_ext4() {
     write_bitmaps();
     write_inode_table();
     journal_format();
-    write_directories();
+    let _ = write_directories();
 }

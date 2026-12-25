@@ -44,6 +44,12 @@ void init_local_apic(void) {
     lapic[0x80 / 4] = 0;
 }
 
+static inline uint8_t inb_apic(uint16_t port) {
+    uint8_t ret;
+    __asm__ volatile("inb %1, %0" : "=a"(ret) : "Nd"(port));
+    return ret;
+}
+
 static inline void outb_apic(uint16_t port, uint8_t val) {
     __asm__ volatile("outb %0, %1" : : "a"(val), "Nd"(port));
 }
@@ -53,10 +59,63 @@ void disable_pic(void) {
     outb_apic(0xA1, 0xFF);
 }
 
+#define LAPIC_TARGET_HZ   1000U
+#define PIT_FREQ_HZ       1193182U
+#define PIT_CALIB_MS      10U
+#define PIT_CALIB_DIVISOR (PIT_FREQ_HZ / (1000U / PIT_CALIB_MS)) /* ~10ms */
+
+static volatile uint32_t g_lapic_ticks_per_ms = 0;
+
+uint32_t calibrate_lapic_timer(uint32_t target_hz) {
+    if (target_hz == 0) target_hz = LAPIC_TARGET_HZ;
+    volatile uint32_t* lapic = (volatile uint32_t*)get_lapic_base();
+
+    /* mask timer, div 16 */
+    lapic[0x320 / 4] = (1U << 16);
+    lapic[0x3E0 / 4] = 0x3U;
+    lapic[0x380 / 4] = 0;
+
+    /* calibrate against PIT ch2 (10ms) */
+    uint8_t gate_orig = inb_apic(0x61);
+    outb_apic(0x61, (uint8_t)(gate_orig & ~0x03U));
+    outb_apic(0x43, 0xB0U);
+    outb_apic(0x42, (uint8_t)(PIT_CALIB_DIVISOR & 0xFFU));
+    outb_apic(0x42, (uint8_t)((PIT_CALIB_DIVISOR >> 8) & 0xFFU));
+
+    lapic[0x380 / 4] = 0xFFFFFFFFU;
+    outb_apic(0x61, (uint8_t)((gate_orig & ~0x02U) | 0x01U));
+
+    uint32_t guard = 50000000U;
+    while (((inb_apic(0x61) & 0x20U) == 0) && --guard) {
+        __asm__ volatile("pause");
+    }
+
+    uint32_t cur_count = lapic[0x390 / 4];
+    lapic[0x380 / 4] = 0;
+    outb_apic(0x61, (uint8_t)(gate_orig & ~0x03U));
+
+    uint64_t elapsed = (uint64_t)(0xFFFFFFFFU - cur_count);
+    uint64_t initial_count64 = (elapsed * 1000ULL) / ((uint64_t)PIT_CALIB_MS * (uint64_t)target_hz);
+    uint32_t initial_count = (uint32_t)initial_count64;
+    if (guard == 0 || initial_count < 100U) {
+        /* fallback: ~1GHz bus / 16 */
+        initial_count = (62500U * 1000U) / target_hz;
+    }
+    return initial_count;
+}
+
 void init_lapic_timer(uint32_t initial_count) {
     volatile uint32_t* lapic = (volatile uint32_t*)get_lapic_base();
-    lapic[0x3E0 / 4] = 0x3;               // Делитель на 16
-    lapic[0x320 / 4] = (1 << 17) | 32;    // Периодический режим, вектор 32
+    if (initial_count == 0) {
+        uint32_t cached = __atomic_load_n(&g_lapic_ticks_per_ms, __ATOMIC_ACQUIRE);
+        if (cached == 0) {
+            cached = calibrate_lapic_timer(LAPIC_TARGET_HZ);
+            __atomic_store_n(&g_lapic_ticks_per_ms, cached, __ATOMIC_RELEASE);
+        }
+        initial_count = cached;
+    }
+    lapic[0x3E0 / 4] = 0x3;               // div 16
+    lapic[0x320 / 4] = (1 << 17) | 32;    // periodic, vec 32
     lapic[0x380 / 4] = initial_count;
 }
 
@@ -103,22 +162,28 @@ void lapic_send_ipi(uint8_t apic_id, uint32_t icr_low) {
 }
 
 void lapic_send_fixed_ipi(uint8_t apic_id, uint8_t vector) {
-    // Режим доставки Fixed (0b000 << 8), Edge-triggered, Assert (1 << 14)
+    // Fixed, edge, assert
     lapic_send_ipi(apic_id, 0x00004000U | (uint32_t)vector);
 }
 
 void lapic_send_init(uint8_t apic_id) {
-    // Режим доставки INIT (0b101 << 8 = 0x500), Level = Assert (1 << 14 = 0x4000)
+    // INIT, assert
     lapic_send_ipi(apic_id, 0x00004500);
 }
 
 void lapic_send_sipi(uint8_t apic_id, uint8_t vector) {
-    // Режим доставки StartUp (0b110 << 8 = 0x600), вектор = физ. страница (0x08 -> 0x8000)
+    // SIPI, vec 0x08 -> 0x8000
     lapic_send_ipi(apic_id, 0x00004600 | vector);
 }
 
 uint64_t timer_handler_c(uint64_t current_rsp) {
     uint64_t next_rsp = sched_tick(current_rsp);
+    send_apic_eoi();
+    return next_rsp;
+}
+
+uint64_t resched_ipi_handler_c(uint64_t current_rsp) {
+    uint64_t next_rsp = sched_resched_ipi(current_rsp);
     send_apic_eoi();
     return next_rsp;
 }

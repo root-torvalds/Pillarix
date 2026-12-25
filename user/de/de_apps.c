@@ -8,7 +8,7 @@ static uint32_t g_session_uid = 1000;
 static uint32_t g_session_gid = 1000;
 
 static void dbg_s(const char* s) {
-    while (s && *s) syscall3(44, 0x3F8, 1, (uint64_t)(uint8_t)*s++);
+    while (s && *s) syscall3(SYS_IO_OUT, 0x3F8, 1, (uint64_t)(uint8_t)*s++);
 }
 static void dbg_i(int64_t v) {
     char b[24]; int i = 0;

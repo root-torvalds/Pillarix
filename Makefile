@@ -125,6 +125,8 @@ GPU_RAM    ?= 2048M
 GPU_TIMEOUT ?= 60
 VIRTIO_GL  ?= 1
 ALLOW_SINGLE_GPU_VFIO ?= 0
+EVDEV_MOUSE ?=
+EVDEV_KBD ?=
 
 run-gpu:
 ifeq ($(VIRTIO_GL),1)
@@ -168,7 +170,7 @@ else
 endif
 
 run-gpu-vfio:
-	@sudo ALLOW_SINGLE_GPU_VFIO=$(ALLOW_SINGLE_GPU_VFIO) bash utils/single_gpu_passthrough.sh "$(GPU_PCI)" "$(GPU_AUDIO)" "$(GPU_ROM)" "$(GPU_RAM)" "pillarix.iso" "disk.img" "./OVMF.fd" "$(GPU_TIMEOUT)"
+	@sudo ALLOW_SINGLE_GPU_VFIO=$(ALLOW_SINGLE_GPU_VFIO) EVDEV_MOUSE="$(EVDEV_MOUSE)" EVDEV_KBD="$(EVDEV_KBD)" bash utils/single_gpu_passthrough.sh "$(GPU_PCI)" "$(GPU_AUDIO)" "$(GPU_ROM)" "$(GPU_RAM)" "pillarix.iso" "disk.img" "./OVMF.fd" "$(GPU_TIMEOUT)"
 
 # Пространство пользователя (freestanding PLX и AetherDE)
 

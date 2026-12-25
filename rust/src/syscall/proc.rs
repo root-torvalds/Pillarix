@@ -3,7 +3,7 @@ use core::mem::size_of;
 use crate::ffi::{
     px_spawn, px_spawn_args, px_spawn_async, px_spawn_async_as, px_wait, sched_block_current_until,
     sched_get_cpu_task_count, sched_get_cpu_ticks, sched_get_total_ticks,
-    sched_prepare_block_current, sched_snapshot_tasks_user, sched_yield, smp_cpu_count, sys_reset,
+    sched_prepare_block_current, sched_set_task_prio, sched_snapshot_tasks_user, sched_yield, smp_cpu_count, sys_reset,
     sys_shutdown, user_ptr_ok_write,
 };
 
@@ -73,8 +73,12 @@ pub(crate) fn wait(tid: u64) -> i64 {
     unsafe { px_wait(tid as i32) as i64 }
 }
 
+pub(crate) fn set_priority(tid: i64, prio: u64) -> i64 {
+    unsafe { sched_set_task_prio(tid as i32, prio as i32) as i64 }
+}
+
 pub(crate) fn sleep_ms(ms: u64) -> i64 {
-    let ticks = (ms + 9) / 10;
+    let ticks = ms;
     if ticks == 0 {
         unsafe { sched_yield() };
     } else {

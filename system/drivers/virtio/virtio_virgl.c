@@ -1,10 +1,6 @@
 #include "virtio_virgl.h"
 
-/*
- * Заглушка VirGL на случай, если исходный virtio_virgl.c отсутствует в дереве.
- * Все проверки готовности возвращают 0, поэтому screen/print/qt и syscall_dispatch
- * корректно работают через обычный CPU framebuffer.
- */
+/* VirGL stub — everything falls back to the CPU framebuffer. */
 
 void virgl_cmd_reset(virgl_cmd_buf_t *cb) {
     if (cb) cb->count = 0;

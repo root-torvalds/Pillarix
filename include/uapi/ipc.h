@@ -9,7 +9,7 @@ extern "C" {
 /* Параметры сервисного IPC */
 #define PX_SVC_MAX_SERVICES 16u
 #define PX_SVC_NAME_LEN     32u
-#define PX_SVC_Q_CAP        8u
+#define PX_SVC_Q_CAP        16u
 #define PX_SVC_SLOT_STRIDE  262144u /* 256 КиБ на слот запроса */
 
 /* Состояния слота запроса SVC */
@@ -17,6 +17,9 @@ extern "C" {
 #define PX_SVC_REQ_PENDING     1u
 #define PX_SVC_REQ_IN_PROGRESS 2u
 #define PX_SVC_REQ_DONE        3u
+#define PX_SVC_REQ_DEAD        4u
+#define PX_SVC_REQ_RESERVED    5u
+#define PX_SVC_REQ_READING     6u
 
 typedef struct {
     uint32_t op;

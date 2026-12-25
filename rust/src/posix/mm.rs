@@ -1,4 +1,30 @@
-use crate::ffi::{sched_current_heap_bounds, user_ptr_ok, vm_map_user, vm_unmap_range};
+use crate::ffi::{outb, sched_current_heap_bounds, user_ptr_ok, vm_map_user, vm_unmap_range};
+
+fn mm_dbg_str(s: &str) {
+    for b in s.bytes() {
+        unsafe { outb(0x3F8, b) };
+    }
+}
+
+fn mm_dbg_hex(mut v: u64) {
+    mm_dbg_str("0x");
+    for i in (0..16).rev() {
+        let d = ((v >> (i * 4)) & 0xF) as u8;
+        let c = if d < 10 { b'0' + d } else { b'a' + (d - 10) };
+        unsafe { outb(0x3F8, c) };
+    }
+    let _ = &mut v;
+}
+
+fn mm_oom_log(reason: &str, len: u64, floor: u64, hend: u64, cand: u64) {
+    mm_dbg_str("[mm] OOM ");
+    mm_dbg_str(reason);
+    mm_dbg_str(" len="); mm_dbg_hex(len);
+    mm_dbg_str(" floor="); mm_dbg_hex(floor);
+    mm_dbg_str(" hend="); mm_dbg_hex(hend);
+    mm_dbg_str(" cand="); mm_dbg_hex(cand);
+    mm_dbg_str("\n");
+}
 use crate::uaccess::is_user_range;
 use super::constants::*;
 use super::types::*;
@@ -29,6 +55,7 @@ pub(in crate::posix) fn vm_alloc_region(t: &mut TaskPosix, hint: u64, len: u64, 
     }
     let floor = t.brk_max.max(hstart);
     if hend <= floor || len > (hend - floor) {
+        mm_oom_log("bounds", len, floor, hend, 0);
         return Err(-ENOMEM);
     }
 
@@ -63,9 +90,11 @@ pub(in crate::posix) fn vm_alloc_region(t: &mut TaskPosix, hint: u64, len: u64, 
             }
         }
         if unsafe { vm_map_user(hint as *mut u8, len, if exec { 1 } else { 0 }) } != 0 {
+            mm_oom_log("fixed-map", len, floor, hend, hint);
             return Err(-ENOMEM);
         }
         if !vm_insert_region(t, hint, len) {
+            mm_oom_log("fixed-ins", len, floor, hend, hint);
             return Err(-ENOMEM);
         }
         { let _smap = SmapGuard::new(); unsafe { core::ptr::write_bytes(hint as *mut u8, 0, len as usize); } }
@@ -75,6 +104,7 @@ pub(in crate::posix) fn vm_alloc_region(t: &mut TaskPosix, hint: u64, len: u64, 
     let mut cand = floor;
     loop {
         if cand.saturating_add(len) > hend {
+            mm_oom_log("no-space", len, floor, hend, cand);
             return Err(-ENOMEM);
         }
         let mut conflict_end = 0u64;
@@ -87,9 +117,11 @@ pub(in crate::posix) fn vm_alloc_region(t: &mut TaskPosix, hint: u64, len: u64, 
         }
         if conflict_end == 0 {
             if unsafe { vm_map_user(cand as *mut u8, len, if exec { 1 } else { 0 }) } != 0 {
+                mm_oom_log("map-fail", len, floor, hend, cand);
                 return Err(-ENOMEM);
             }
             if !vm_insert_region(t, cand, len) {
+                mm_oom_log("ins-fail", len, floor, hend, cand);
                 return Err(-ENOMEM);
             }
             { let _smap = SmapGuard::new(); unsafe { core::ptr::write_bytes(cand as *mut u8, 0, len as usize); } }

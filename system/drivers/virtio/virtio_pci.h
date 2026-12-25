@@ -266,7 +266,6 @@ int virtio_pci_init_device(virtio_pci_device_t *vdev, uint8_t bus, uint8_t slot,
 int virtio_gpu_negotiate_features(virtio_pci_device_t *vdev);
 int virtio_queue_setup(virtio_pci_device_t *vdev, uint16_t queue_index);
 int virtio_dev_send_command(virtio_pci_device_t *vdev, uint16_t queue_index, void *cmd_buf, uint32_t cmd_len, void *resp_buf, uint32_t resp_len);
-int virtio_dev_send_cursor_command(void *cmd_buf, uint32_t cmd_len, void *resp_buf, uint32_t resp_len);
 
 #ifdef __cplusplus
 }

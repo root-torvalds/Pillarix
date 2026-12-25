@@ -12,7 +12,7 @@ mod tty;
 pub(crate) use tty::sys_write_inner;
 pub(crate) mod uaccess;
 
-pub(crate) use shm::{shm_acquire_owned, shm_cleanup_tgid, shm_release, ShmHandle};
+pub(crate) use shm::{shm_acquire_handle, shm_acquire_owned, shm_cleanup_tgid, shm_release, ShmHandle};
 pub(crate) use tty::{tty_capture_active, tty_in_read_byte};
 pub use tty::{sys_out_begin, sys_out_lines};
 
@@ -90,7 +90,9 @@ pub mod num {
     pub const SYS_VIRGL_UPLOAD: u64 = 64;
     pub const SYS_VIRGL_BLIT: u64 = 65;
     pub const SYS_VIRGL_FLUSH: u64 = 66;
-    pub const PX_SYSCALL_COUNT: u64 = 67;
+    pub const SYS_WAIT_INPUT: u64 = 67;
+    pub const SYS_SET_PRIORITY: u64 = 68;
+    pub const PX_SYSCALL_COUNT: u64 = 69;
 }
 
 const _: () = {
@@ -101,7 +103,9 @@ const _: () = {
     assert!(num::SYS_VIRGL_UPLOAD == 64);
     assert!(num::SYS_VIRGL_BLIT == 65);
     assert!(num::SYS_VIRGL_FLUSH == 66);
-    assert!(num::PX_SYSCALL_COUNT == num::SYS_VIRGL_FLUSH + 1);
+    assert!(num::SYS_WAIT_INPUT == 67);
+    assert!(num::SYS_SET_PRIORITY == 68);
+    assert!(num::PX_SYSCALL_COUNT == num::SYS_SET_PRIORITY + 1);
 };
 
 #[unsafe(no_mangle)]
@@ -190,6 +194,8 @@ pub extern "C" fn syscall_dispatch(num_id: u64, a1: u64, a2: u64, a3: u64) -> i6
         num::SYS_VIRGL_UPLOAD => gfx::virgl_upload(a1),
         num::SYS_VIRGL_BLIT => gfx::virgl_blit(a1),
         num::SYS_VIRGL_FLUSH => gfx::virgl_flush(a1, a2),
+        num::SYS_WAIT_INPUT => io::wait_input(a1),
+        num::SYS_SET_PRIORITY => proc::set_priority(a1 as i64, a2),
         _ => -1,
     }
 }

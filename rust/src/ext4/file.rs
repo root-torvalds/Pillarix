@@ -41,7 +41,10 @@ pub fn cat_impl(path: &str, x: i32, y: i32) -> i32 {
     };
 
     let mut data = [0u8; EXT4_BLOCK_SIZE];
-    let _ = read_block(block, &mut data);
+    if !read_block(block, &mut data) {
+        kprint_str("cat: Failed to read block", x, y, 255, 80, 80, 255);
+        return EXT4_E_IO;
+    }
     let size = file_size_in_block(&inode, &data);
     if size == 0 {
         kprint_str("cat: File is empty", x, y, 255, 255, 0, 255);
@@ -153,7 +156,9 @@ fn overwrite_file(ino: u32, mode: u16, data: &[u8]) -> i32 {
 
     if let Some((_, exts, count)) = parse_extents(&inode) {
         for ext in exts.iter().take(count) {
-            free_blocks(ext.e_ee_start_lo, ext.e_ee_len as u32);
+            if let Err(e) = free_blocks(ext.e_ee_start_lo, ext.e_ee_len as u32) {
+                return e;
+            }
         }
     }
 
@@ -264,7 +269,9 @@ pub fn ext4_create_dir(path: &str, name: &str) -> i32 {
         return Ext4Error::NoBlock.code();
     };
 
-    dir_format(block, ino, dir_ino, &[], &[], &[]);
+    if let Err(e) = dir_format(block, ino, dir_ino, &[], &[], &[]) {
+        return e;
+    }
 
     let mut inode = Ext4Inode::zeroed();
     inode.i_mode = EXT4_MODE_DIR;
@@ -361,7 +368,9 @@ pub fn ext4_remove(path: &str) -> i32 {
 
     if is_dir && dir_inode.i_links_count > 0 {
         dir_inode.i_links_count -= 1;
-        let _ = write_inode(dir_ino, &dir_inode);
+        if !write_inode(dir_ino, &dir_inode) {
+            return Ext4Error::InodeWrite.code();
+        }
     }
 
     if let Some((_, exts, count)) = parse_extents(&target) {
@@ -369,16 +378,22 @@ pub fn ext4_remove(path: &str) -> i32 {
             for b in 0..ext.e_ee_len as u32 {
                 let blk = ext.e_ee_start_lo + b;
                 if blk >= EXT4_ALLOC_START_BLOCK {
-                    bitmap_clear_bit(EXT4_BLOCK_BITMAP_BLOCK, blk);
+                    if let Err(e) = bitmap_clear_bit(EXT4_BLOCK_BITMAP_BLOCK, blk) {
+                        return e;
+                    }
                 }
             }
         }
     }
 
     let zero_inode = Ext4Inode::zeroed();
-    let _ = write_inode(target_ino, &zero_inode);
+    if !write_inode(target_ino, &zero_inode) {
+        return Ext4Error::InodeWrite.code();
+    }
     if target_ino > 0 {
-        bitmap_clear_bit(EXT4_INODE_BITMAP_BLOCK, target_ino - 1);
+        if let Err(e) = bitmap_clear_bit(EXT4_INODE_BITMAP_BLOCK, target_ino - 1) {
+            return e;
+        }
     }
     0
 }

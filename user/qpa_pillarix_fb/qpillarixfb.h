@@ -7,9 +7,11 @@
 #include <qpa/qplatformwindow.h>
 
 #include <QImage>
-#include <QTimer>
+#include <QObject>
+#include <atomic>
 #include <cstdint>
 #include <functional>
+#include <thread>
 
 #include "../proto/px_keymap.h"
 
@@ -85,7 +87,9 @@ private:
 
     QPillarixFbScreen* m_screen = nullptr;
     QPlatformFontDatabase* m_fontDb = nullptr;
-    QTimer* m_inputTimer = nullptr;
+    QObject* m_inputProxy = nullptr;
+    std::atomic<bool> m_inputRunning{false};
+    std::thread m_inputThread;
     mutable QWindow* m_rootWindow = nullptr;
     PxKeymapDecoder m_keymap;
     RawScancodeHandler m_rawKey;

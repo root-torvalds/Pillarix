@@ -170,9 +170,10 @@ QWidget* buildMonitorApp(QWidget* parent) {
         for (int i = 0; i < cnt; i++) {
             int r = table->rowCount();
             table->insertRow(r);
-            const char* st = (list[i].state == 0) ? "RUNNABLE"
-                           : (list[i].state == 1) ? "BLOCKED"
-                           : (list[i].state == 2) ? "ZOMBIE" : "OTHER";
+            const char* st = (list[i].state == 1) ? "RUNNABLE"
+                           : (list[i].state == 2) ? "ZOMBIE"
+                           : (list[i].state == 3) ? "BLOCKED"
+                           : (list[i].state == 4) ? "DYING" : "FREE";
             table->setItem(r, 0, new QTableWidgetItem(QString::number(list[i].id)));
             table->setItem(r, 1, new QTableWidgetItem(QString::fromUtf8(list[i].name)));
             table->setItem(r, 2, new QTableWidgetItem(st));

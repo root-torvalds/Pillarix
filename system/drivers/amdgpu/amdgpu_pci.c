@@ -1,27 +1,25 @@
 #include "../../kernel/kernel/kernel.h"
 #include "amdgpu.h"
 
-/* Внешние функции PCI и трансляции адресов из ядра Pillarix */
 extern uint32_t pci_read_config_dword(uint8_t bus, uint8_t slot, uint8_t func, uint8_t offset);
 extern void     pci_write_config_dword(uint8_t bus, uint8_t slot, uint8_t func, uint8_t offset, uint32_t val);
 extern uint16_t pci_read_config_word(uint8_t bus, uint8_t slot, uint8_t func, uint8_t offset);
 extern uint8_t  pci_read_config_byte(uint8_t bus, uint8_t slot, uint8_t func, uint8_t offset);
 
-/* Таблица наиболее распространённых AMD GPU (GCN / Vega / RDNA) */
 static const amdgpu_chip_info_t g_amdgpu_chip_table[] = {
-    /* Southern Islands (GCN 1.0) */
+    /* GCN 1.0 */
     { 0x6798, AMDGPU_FAMILY_SI,  "Tahiti XT (HD 7970)",         "tahiti"     },
     { 0x679A, AMDGPU_FAMILY_SI,  "Tahiti PRO (HD 7950)",        "tahiti"     },
     { 0x6818, AMDGPU_FAMILY_SI,  "Pitcairn XT (HD 7870)",       "pitcairn"   },
     { 0x6819, AMDGPU_FAMILY_SI,  "Pitcairn PRO (HD 7850)",      "pitcairn"   },
     { 0x683D, AMDGPU_FAMILY_SI,  "Cape Verde XT (HD 7770)",     "verde"      },
 
-    /* Sea Islands (GCN 2.0) */
+    /* GCN 2.0 */
     { 0x6658, AMDGPU_FAMILY_CIK, "Bonaire XT (R7 260X)",        "bonaire"    },
     { 0x67B0, AMDGPU_FAMILY_CIK, "Hawaii XT (R9 290X/390X)",    "hawaii"     },
     { 0x67B1, AMDGPU_FAMILY_CIK, "Hawaii PRO (R9 290/390)",     "hawaii"     },
 
-    /* Volcanic Islands / Polaris (GCN 3.0/4.0) */
+    /* Polaris / GCN 3-4 */
     { 0x6939, AMDGPU_FAMILY_VI,  "Tonga PRO (R9 285/380)",      "tonga"      },
     { 0x7300, AMDGPU_FAMILY_VI,  "Fiji (R9 Fury/Nano)",         "fiji"       },
     { 0x67DF, AMDGPU_FAMILY_VI,  "Polaris 10 (RX 470/480/570/580)", "polaris10" },
@@ -29,25 +27,25 @@ static const amdgpu_chip_info_t g_amdgpu_chip_table[] = {
     { 0x699F, AMDGPU_FAMILY_VI,  "Polaris 12 (RX 550)",         "polaris12"  },
     { 0x6FDF, AMDGPU_FAMILY_VI,  "Polaris 20 (RX 580 2048SP)",  "polaris10"  },
 
-    /* Vega (GCN 5.0 / AI) */
+    /* Vega */
     { 0x687F, AMDGPU_FAMILY_AI,  "Vega 10 (RX Vega 56/64)",     "vega10"     },
     { 0x66AF, AMDGPU_FAMILY_AI,  "Vega 20 (Radeon VII)",        "vega20"     },
     { 0x15DD, AMDGPU_FAMILY_AI,  "Raven Ridge (Vega APU)",      "raven"      },
     { 0x15D8, AMDGPU_FAMILY_AI,  "Picasso (Vega APU)",          "picasso"    },
     { 0x1636, AMDGPU_FAMILY_AI,  "Renoir (Vega APU)",           "renoir"     },
 
-    /* RDNA 1 (Navi 1x) */
+    /* RDNA 1 */
     { 0x731F, AMDGPU_FAMILY_NV,  "Navi 10 (RX 5600/5700)",      "navi10"     },
     { 0x7340, AMDGPU_FAMILY_NV,  "Navi 14 (RX 5500)",           "navi14"     },
     { 0x7360, AMDGPU_FAMILY_NV,  "Navi 12 (RX 5600M)",          "navi12"     },
 
-    /* RDNA 2 (Navi 2x) */
+    /* RDNA 2 */
     { 0x73BF, AMDGPU_FAMILY_NV,  "Navi 21 (RX 6800/6900)",      "sienna_cichlid" },
     { 0x73DF, AMDGPU_FAMILY_NV,  "Navi 22 (RX 6700)",           "navy_flounder"  },
     { 0x73FF, AMDGPU_FAMILY_NV,  "Navi 23 (RX 6600)",           "dimgrey_cavefish" },
     { 0x743F, AMDGPU_FAMILY_NV,  "Navi 24 (RX 6400/6500)",      "beige_goby"     },
 
-    /* RDNA 3 (Navi 3x) */
+    /* RDNA 3 */
     { 0x744C, AMDGPU_FAMILY_NV,  "Navi 31 (RX 7900)",           "gc_11_0_0"  },
     { 0x747E, AMDGPU_FAMILY_NV,  "Navi 32 (RX 7700/7800)",      "gc_11_0_2"  },
     { 0x7480, AMDGPU_FAMILY_NV,  "Navi 33 (RX 7600)",           "gc_11_0_1"  },
@@ -55,7 +53,6 @@ static const amdgpu_chip_info_t g_amdgpu_chip_table[] = {
     { 0x0000, AMDGPU_FAMILY_UNKNOWN, "Unknown AMD GPU",         "unknown"    }
 };
 
-/* ---- Логирование в последовательный порт COM1 (0x3F8) ---- */
 static inline void amdgpu_ser_ch(char c) {
     outb(0x3F8, (uint8_t)c);
 }
@@ -121,7 +118,6 @@ const amdgpu_chip_info_t *amdgpu_lookup_chip(uint16_t device_id) {
     return &g_amdgpu_chip_table[sizeof(g_amdgpu_chip_table) / sizeof(g_amdgpu_chip_table[0]) - 1];
 }
 
-/* ---- Чтение/запись одного BAR и вычисление его размера ---- */
 static void probe_single_bar(uint8_t bus, uint8_t slot, uint8_t func, int bar_idx, amdgpu_bar_t *out) {
     memset(out, 0, sizeof(*out));
     uint8_t off = (uint8_t)(PCI_REG_BAR0 + bar_idx * 4);
@@ -132,7 +128,7 @@ static void probe_single_bar(uint8_t bus, uint8_t slot, uint8_t func, int bar_id
     }
 
     if (orig_lo & 1U) {
-        /* I/O BAR */
+
         out->is_io = 1;
         out->phys_addr = (uint64_t)(orig_lo & ~0x3U);
 
@@ -151,12 +147,11 @@ static void probe_single_bar(uint8_t bus, uint8_t slot, uint8_t func, int bar_id
     out->is_prefetch = (orig_lo >> 3) & 0x1U;
 
     if (type == 0x2U && bar_idx < 5) {
-        /* 64-битный MMIO BAR */
+
         out->is_64bit = 1;
         uint32_t orig_hi = pci_read_config_dword(bus, slot, func, (uint8_t)(off + 4));
         out->phys_addr = ((uint64_t)orig_hi << 32) | (uint64_t)(orig_lo & ~0xFU);
 
-        /* Определение размера 64-битного BAR */
         pci_write_config_dword(bus, slot, func, off, 0xFFFFFFFFU);
         pci_write_config_dword(bus, slot, func, (uint8_t)(off + 4), 0xFFFFFFFFU);
         uint32_t mask_lo = pci_read_config_dword(bus, slot, func, off);
@@ -169,7 +164,7 @@ static void probe_single_bar(uint8_t bus, uint8_t slot, uint8_t func, int bar_id
             out->size = (~mask) + 1ULL;
         }
     } else {
-        /* 32-битный MMIO BAR */
+
         out->phys_addr = (uint64_t)(orig_lo & ~0xFU);
 
         pci_write_config_dword(bus, slot, func, off, 0xFFFFFFFFU);
@@ -183,7 +178,6 @@ static void probe_single_bar(uint8_t bus, uint8_t slot, uint8_t func, int bar_id
     }
 }
 
-/* ---- Поиск видеокарты AMD (0x1002) на шине PCIe ---- */
 int amdgpu_pci_probe(amdgpu_device_t *adev) {
     if (!adev) return -1;
     memset(adev, 0, sizeof(*adev));
@@ -244,11 +238,10 @@ int amdgpu_pci_probe(amdgpu_device_t *adev) {
     return -1;
 }
 
-/* ---- Маппинг BAR0 (VRAM), BAR2 (Doorbell), BAR5 (MMIO) ---- */
 int amdgpu_pci_map_bars(amdgpu_device_t *adev) {
     if (!adev || !adev->present) return -1;
 
-    /* Сначала временно отключаем Memory/IO декодирование на время замера размеров BAR */
+    /* disable decoding while sizing BARs */
     uint16_t cmd_orig = pci_read_config_word(adev->bus, adev->slot, adev->func, PCI_REG_COMMAND);
     uint16_t cmd_probe = (uint16_t)(cmd_orig & ~(PCI_CMD_MEM_SPACE | PCI_CMD_IO_SPACE));
     pci_write_config_dword(adev->bus, adev->slot, adev->func, PCI_REG_COMMAND, cmd_probe);
@@ -256,7 +249,7 @@ int amdgpu_pci_map_bars(amdgpu_device_t *adev) {
     for (int i = 0; i < 6; ) {
         probe_single_bar(adev->bus, adev->slot, adev->func, i, &adev->bars[i]);
         if (adev->bars[i].is_64bit) {
-            /* Следующий слот занят старшей половиной 64-битного адреса */
+            /* skip high half of 64-bit BAR */
             if (i + 1 < 6) {
                 memset(&adev->bars[i + 1], 0, sizeof(adev->bars[i + 1]));
             }
@@ -266,7 +259,7 @@ int amdgpu_pci_map_bars(amdgpu_device_t *adev) {
         }
     }
 
-    /* Включаем Memory Space и Bus Mastering (нужен для DMA микрокода и GART) */
+    /* MEM + bus master for DMA/GART */
     uint16_t cmd_new = (uint16_t)(cmd_orig | PCI_CMD_MEM_SPACE | PCI_CMD_BUS_MASTER);
     pci_write_config_dword(adev->bus, adev->slot, adev->func, PCI_REG_COMMAND, cmd_new);
 
@@ -285,7 +278,7 @@ int amdgpu_pci_map_bars(amdgpu_device_t *adev) {
         adev->vram_phys      = bar_vram->phys_addr;
         adev->vram_aper_size = bar_vram->size;
         adev->vram_real_size = bar_vram->size;
-        adev->vram_mc_base   = 0x000000F400000000ULL; /* Стандартное окно GPU MC для современных dGPU */
+        adev->vram_mc_base   = 0x000000F400000000ULL;
 
         amdgpu_log_kv_hex("BAR0 (VRAM) phys", bar_vram->phys_addr);
         amdgpu_log_kv_hex("BAR0 (VRAM) size", bar_vram->size);
@@ -318,7 +311,7 @@ int amdgpu_pci_map_bars(amdgpu_device_t *adev) {
         return -1;
     }
 
-    /* Пробное чтение реального объёма VRAM из регистров GPU (в мегабайтах) */
+    /* MB */
     uint32_t memsize_reg = (adev->family >= AMDGPU_FAMILY_AI)
         ? AMDGPU_MM_RCC_CONFIG_MEMSIZE
         : AMDGPU_MM_CONFIG_MEMSIZE;
@@ -337,14 +330,13 @@ int amdgpu_pci_map_bars(amdgpu_device_t *adev) {
     return 0;
 }
 
-/* ---- Доступ к регистрам MMIO (BAR5) ---- */
 uint32_t amdgpu_rreg32(const amdgpu_device_t *adev, uint32_t reg_idx) {
     if (!adev || !adev->mmio) return 0xFFFFFFFFU;
     uint64_t byte_off = (uint64_t)reg_idx * 4ULL;
     if (byte_off + 4ULL <= adev->mmio_size) {
         return adev->mmio[reg_idx];
     }
-    /* Если смещение выходит за размер BAR5 — используем косвенный доступ MM_INDEX/MM_DATA */
+    /* fall back to MM_INDEX/MM_DATA past BAR5 */
     return amdgpu_rreg32_pcie(adev, (uint32_t)byte_off);
 }
 
@@ -373,7 +365,6 @@ void amdgpu_wreg32_pcie(const amdgpu_device_t *adev, uint32_t reg_addr, uint32_t
     __asm__ volatile("mfence" ::: "memory");
 }
 
-/* ---- Запись в Doorbell (BAR2) ---- */
 void amdgpu_doorbell_write(const amdgpu_device_t *adev, uint32_t dw_offset, uint32_t val) {
     if (!adev || !adev->doorbell) return;
     uint64_t byte_off = (uint64_t)dw_offset * 4ULL;

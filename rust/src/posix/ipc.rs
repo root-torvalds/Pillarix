@@ -123,7 +123,7 @@ pub(in crate::posix) fn sys_posix_poll(fds_ptr: u64, nfds: u64, timeout_ms: i64)
     }
     if nfds == 0 {
         if timeout_ms > 0 {
-            let ticks_wait = (timeout_ms as u64 + 9) / 10;
+            let ticks_wait = timeout_ms as u64;
             let start = unsafe { sched_get_total_ticks() };
             let target = start.saturating_add(ticks_wait);
             loop {
@@ -141,12 +141,15 @@ pub(in crate::posix) fn sys_posix_poll(fds_ptr: u64, nfds: u64, timeout_ms: i64)
     }
 
     let n = nfds as usize;
+    if n.checked_mul(size_of::<PollFd>()).is_none() {
+        return -EINVAL;
+    }
     let tid = current_tid();
     let start_ticks = unsafe { sched_get_total_ticks() };
     let wait_ticks = if timeout_ms < 0 {
         u64::MAX
     } else {
-        (timeout_ms as u64 + 9) / 10
+        timeout_ms as u64
     };
 
     // Быстрый стек для nfds <= 64, динамический DynVec для произвольного nfds > 64.
@@ -177,16 +180,11 @@ pub(in crate::posix) fn sys_posix_poll(fds_ptr: u64, nfds: u64, timeout_ms: i64)
         }
 
         let mut need_global_poll = false;
-        let mut read_ok = true;
-        for i in 0..n {
-            let p_addr = fds_ptr + (i as u64) * size_of::<PollFd>() as u64;
-            let Some(pfd) = read_user::<PollFd>(p_addr) else {
-                read_ok = false;
-                break;
-            };
-            pfds[i] = pfd;
-        }
-        if !read_ok {
+        let total_bytes = n * size_of::<PollFd>();
+        let pfds_bytes_mut = unsafe {
+            core::slice::from_raw_parts_mut(pfds.as_mut_ptr() as *mut u8, total_bytes)
+        };
+        if !copy_bytes_from_user(fds_ptr, pfds_bytes_mut) {
             break -EFAULT;
         }
 
@@ -207,18 +205,16 @@ pub(in crate::posix) fn sys_posix_poll(fds_ptr: u64, nfds: u64, timeout_ms: i64)
         }
 
         unsafe { sched_prepare_block_current() };
+        // Регистрируем глобального ожидающего ДО сканирования fd, чтобы не терять события,
+        // пришедшие во время проверки (lost-wakeup).
+        set_poll_waiter(tid, true);
 
         let mut ready = 0i64;
-        let mut write_ok = true;
         for i in 0..n {
-            let p_addr = fds_ptr + (i as u64) * size_of::<PollFd>() as u64;
             let mut pfd = pfds[i];
             pfd.revents = 0;
             if pfd.fd < 0 {
-                if !write_user(p_addr, &pfd) {
-                    write_ok = false;
-                    break;
-                }
+                pfds[i] = pfd;
                 continue;
             }
             let (ent_kind, ent_aux) = ents[i];
@@ -373,12 +369,12 @@ pub(in crate::posix) fn sys_posix_poll(fds_ptr: u64, nfds: u64, timeout_ms: i64)
             if pfd.revents != 0 {
                 ready += 1;
             }
-            if !write_user(p_addr, &pfd) {
-                write_ok = false;
-                break;
-            }
+            pfds[i] = pfd;
         }
-        if !write_ok {
+        let pfds_bytes = unsafe {
+            core::slice::from_raw_parts(pfds.as_ptr() as *const u8, total_bytes)
+        };
+        if !copy_bytes_to_user(fds_ptr, pfds_bytes) {
             unregister_poll_targets(tid, ents);
             break -EFAULT;
         }
@@ -392,8 +388,8 @@ pub(in crate::posix) fn sys_posix_poll(fds_ptr: u64, nfds: u64, timeout_ms: i64)
             unregister_poll_targets(tid, ents);
             break 0;
         }
-        if need_global_poll {
-            set_poll_waiter(tid, true);
+        if !need_global_poll {
+            set_poll_waiter(tid, false);
         }
         if timeout_ms < 0 {
             unsafe { sched_block_current() };

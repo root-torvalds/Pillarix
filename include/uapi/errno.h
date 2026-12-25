@@ -60,6 +60,9 @@ extern "C" {
 #ifndef ENOTTY
 #define ENOTTY       25
 #endif
+#ifndef ENOSPC
+#define ENOSPC       28
+#endif
 #ifndef EPIPE
 #define EPIPE        32
 #endif

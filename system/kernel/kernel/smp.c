@@ -40,7 +40,7 @@ void ap_main(uint32_t cpu_id) {
     init_gdt_cpu((int)cpu_id);
     load_idt_ap();
     init_local_apic();
-    init_lapic_timer(10000000);
+    init_lapic_timer(0);
 
     __asm__ volatile("mfence" ::: "memory");
     cpu_online[cpu_id] = 1;
@@ -80,20 +80,20 @@ void init_smp(void) {
         tdata->cpu_id = (uint32_t)cpu;
         __asm__ volatile("mfence" ::: "memory");
 
-        // 1. Отправка INIT IPI
+        // INIT IPI
         lapic_send_init(apic_id);
         smp_delay(1000000);
 
-        // 2. SIPI #1 (вектор 0x08 -> адрес 0x8000)
+        // SIPI #1 (0x08 -> 0x8000)
         lapic_send_sipi(apic_id, (uint8_t)(TRAMPOLINE_ADDR >> 12));
         smp_delay(200000);
 
-        // 3. SIPI #2 (по стандарту Intel, если ещё не проснулось)
+        // SIPI #2 if AP isn't up yet
         if (!cpu_online[cpu]) {
             lapic_send_sipi(apic_id, (uint8_t)(TRAMPOLINE_ADDR >> 12));
         }
 
-        // Ждём подтверждения запуска ядра
+        // wait for AP ack
         for (volatile uint32_t w = 0; w < 5000000; w++) {
             if (cpu_online[cpu]) break;
             __asm__ volatile("pause");
@@ -123,10 +123,11 @@ int smp_is_cpu_online(int cpu_id) {
 #define TLB_FULL_PAGES  32ULL
 
 static spinlock_t tlb_shootdown_lock = SPINLOCK_INIT;
+static volatile uint64_t tlb_req_gen = 0;
 static volatile uint64_t tlb_req_cr3 = 0;
 static volatile uint64_t tlb_req_va = 0;
 static volatile uint64_t tlb_req_len = 0;
-static volatile int tlb_ack_pending = 0;
+static volatile uint64_t tlb_ack_gen[MAX_CPUS];
 
 static void tlb_flush_local(uint64_t target_cr3, uint64_t start_va, uint64_t len) {
     uint64_t cur_cr3 = read_cr3();
@@ -144,9 +145,24 @@ static void tlb_flush_local(uint64_t target_cr3, uint64_t start_va, uint64_t len
     }
 }
 
+/* Обслуживает активный shootdown по счётчику поколений.
+ * Безопасно вызывать как из обработчика IPI, так и из polling-ожидания под cli:
+ * повторный вызов для уже подтверждённого поколения — безопасный no-op. */
+static void tlb_service_pending(int me) {
+    if (me < 0 || me >= MAX_CPUS) return;
+    uint64_t req_gen = __atomic_load_n(&tlb_req_gen, __ATOMIC_ACQUIRE);
+    uint64_t my_ack  = __atomic_load_n(&tlb_ack_gen[me], __ATOMIC_RELAXED);
+    if (req_gen > my_ack) {
+        uint64_t cr3 = __atomic_load_n(&tlb_req_cr3, __ATOMIC_RELAXED);
+        uint64_t va  = __atomic_load_n(&tlb_req_va,  __ATOMIC_RELAXED);
+        uint64_t len = __atomic_load_n(&tlb_req_len, __ATOMIC_RELAXED);
+        tlb_flush_local(cr3, va, len);
+        __atomic_store_n(&tlb_ack_gen[me], req_gen, __ATOMIC_RELEASE);
+    }
+}
+
 void tlb_shootdown_handler_c(void) {
-    tlb_flush_local(tlb_req_cr3, tlb_req_va, tlb_req_len);
-    __sync_sub_and_fetch(&tlb_ack_pending, 1);
+    tlb_service_pending(smp_current_cpu());
     send_apic_eoi();
 }
 
@@ -157,34 +173,61 @@ void smp_tlb_shootdown(uint64_t target_cr3, uint64_t start_va, uint64_t len) {
     }
 
     int me = smp_current_cpu();
-    uint64_t flags = spin_lock_irqsave(&tlb_shootdown_lock);
-    tlb_req_cr3 = target_cr3;
-    tlb_req_va = start_va;
-    tlb_req_len = len;
-    __atomic_store_n(&tlb_ack_pending, 0, __ATOMIC_RELEASE);
+    if (me < 0 || me >= MAX_CPUS) {
+        tlb_flush_local(target_cr3, start_va, len);
+        return;
+    }
 
+    /* service incoming shootdown while spinning so two CPUs under cli don't deadlock */
+    uint64_t flags = irq_save_disable();
+    while (__sync_lock_test_and_set(&tlb_shootdown_lock.locked, 1)) {
+        tlb_service_pending(me);
+        __asm__ volatile("pause" ::: "memory");
+    }
+
+    /* drain prior gens before publishing */
+    tlb_service_pending(me);
+
+    uint64_t gen = __atomic_load_n(&tlb_req_gen, __ATOMIC_RELAXED) + 1;
+    __atomic_store_n(&tlb_req_cr3, target_cr3, __ATOMIC_RELAXED);
+    __atomic_store_n(&tlb_req_va,  start_va,   __ATOMIC_RELAXED);
+    __atomic_store_n(&tlb_req_len, len,        __ATOMIC_RELAXED);
+
+    uint8_t targets[MAX_CPUS];
     int sent = 0;
     for (int cpu = 0; cpu < MAX_CPUS; cpu++) {
-        if (cpu == me || !cpu_online[cpu]) continue;
-        __sync_add_and_fetch(&tlb_ack_pending, 1);
+        if (cpu == me || !cpu_online[cpu]) {
+            targets[cpu] = 0;
+            continue;
+        }
+        targets[cpu] = 1;
         sent++;
     }
 
+    __atomic_store_n(&tlb_req_gen, gen, __ATOMIC_RELEASE);
+    __asm__ volatile("mfence" ::: "memory");
+
     if (sent > 0) {
-        __asm__ volatile("mfence" ::: "memory");
         for (int cpu = 0; cpu < MAX_CPUS; cpu++) {
-            if (cpu == me || !cpu_online[cpu]) continue;
+            if (!targets[cpu]) continue;
             uint8_t apic_id = acpi_get_apic_id(cpu);
             lapic_send_fixed_ipi(apic_id, TLB_SHOOTDOWN_VECTOR);
         }
     }
 
     tlb_flush_local(target_cr3, start_va, len);
+    __atomic_store_n(&tlb_ack_gen[me], gen, __ATOMIC_RELEASE);
 
-    for (volatile uint32_t w = 0; w < 2000000; w++) {
-        if (__atomic_load_n(&tlb_ack_pending, __ATOMIC_ACQUIRE) <= 0) break;
-        __asm__ volatile("pause" ::: "memory");
+    if (sent > 0) {
+        for (int cpu = 0; cpu < MAX_CPUS; cpu++) {
+            if (!targets[cpu]) continue;
+            for (volatile uint64_t w = 0; w < 50000000ULL; w++) {
+                if (__atomic_load_n(&tlb_ack_gen[cpu], __ATOMIC_ACQUIRE) >= gen) break;
+                __asm__ volatile("pause" ::: "memory");
+            }
+        }
     }
 
-    spin_unlock_irqrestore(&tlb_shootdown_lock, flags);
+    spin_unlock(&tlb_shootdown_lock);
+    irq_restore(flags);
 }

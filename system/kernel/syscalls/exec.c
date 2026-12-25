@@ -5,15 +5,15 @@ extern int sched_current_tid(void);
 extern void posix_inherit_creds(int parent_tid, int child_tid);
 extern void posix_set_task_creds(int tid, uint32_t uid, uint32_t gid, int parent_tid);
 
-/* Динамический загрузчик (PLX0 + ELF64): ET_EXEC, ET_DYN (static-pie), PT_TLS, auxv */
+/* PLX0 / ELF64 loader (ET_EXEC, static-pie ET_DYN, PT_TLS) */
 
-#define PX_MAX_LOAD_PROBE (32 * 1024 * 1024) /* Макс. размер бинарника 32 МБ */
-#define USER_HEAP_RESERVE (64 * 1024 * 1024) /* 64 МБ под brk/mmap */
-#define USER_STACK        (512 * 1024)       /* Стек пользователя 512 КБ (нужен для C++ / Qt 6) */
+#define PX_MAX_LOAD_PROBE (32 * 1024 * 1024) /* 32M */
+#define USER_HEAP_RESERVE (64 * 1024 * 1024) /* 64M */
+#define USER_STACK        (512 * 1024)       /* 512K, Qt needs this much */
 #define USER_SLOTS        MAX_TASKS
 #define MAX_CMD_ARGS      16
 
-#define ELF_MAGIC 0x464C457Fu /* Магик "\x7FELF" */
+#define ELF_MAGIC 0x464C457Fu
 #define ET_EXEC   2
 #define ET_DYN    3
 #define EM_X86_64 62
@@ -22,7 +22,7 @@ extern void posix_set_task_creds(int tid, uint32_t uid, uint32_t gid, int parent
 #define PT_PHDR   6
 #define PT_TLS    7
 
-/* Теги auxiliary vector (ABI Linux x86-64 / musl) */
+/* auxv tags */
 #define AT_NULL   0
 #define AT_PHDR   3
 #define AT_PHENT  4
@@ -89,9 +89,24 @@ static uint64_t slot_mem_size[USER_SLOTS];
 static uint8_t  user_slot_used[USER_SLOTS];
 static uint64_t slot_elf_va_base[USER_SLOTS];
 static uint64_t slot_elf_va_size[USER_SLOTS];
-static uint64_t slot_cr3[USER_SLOTS];
+static uint64_t slot_code_size[USER_SLOTS];
+
+#ifndef PF_X
+#define PF_X 0x1u
+#define PF_W 0x2u
+#define PF_R 0x4u
+#endif
+static volatile uint64_t slot_cr3[USER_SLOTS];
 static void*    slot_interp_raw[USER_SLOTS];
-static spinlock_t vm_lock = SPINLOCK_INIT;
+static int      tid_to_slot_plus1[MAX_TASKS];
+
+/* По-процессный writer-preferring RW-спинлок (исключает starvation писателей).
+ * Иерархия: task_table_lock -> runqueue_lock[cpu] -> mm_rwlock[slot] -> pt_pool_lock / slot_meta_lock.
+ */
+static rwlock_t   mm_rwlock[USER_SLOTS];
+static rwlock_t   kernel_mm_rwlock = RWLOCK_INIT;
+static spinlock_t pt_pool_lock = SPINLOCK_INIT;
+static spinlock_t slot_meta_lock = SPINLOCK_INIT;
 
 static void* alloc_aligned_4k(uint64_t size, void** out_raw) {
     uint8_t* raw = (uint8_t*)malloc((unsigned long)(size + 4096));
@@ -108,17 +123,53 @@ static void* alloc_aligned_4k(uint64_t size, void** out_raw) {
 #define PTE_RW        2ULL
 #define PTE_US        4ULL
 #define PTE_PS        0x80ULL
-#define PTE_PROT_NONE (1ULL << 9) /* AVL-бит: пользовательская страница с PROT_NONE */
+#define PTE_PROT_NONE (1ULL << 9) /* AVL bit for PROT_NONE */
 #define PTE_NX        (1ULL << 63)
 #define PTE_ADDR      0x000FFFFFFFFFF000ULL
 #define USER_VA_LIMIT 0x0000800000000000ULL
 #define CR4_SMAP_BIT  (1ULL << 21)
 #define PX_EFAULT     (-14)
 
-static inline int uaccess_smap_enabled(void) {
+static uint64_t g_kernel_cr3 = 0;
+static int g_smap_enabled = -1; /* -1 unset, 0 off, 1 on */
+
+void uaccess_cpu_init(void) {
     uint64_t cr4 = 0;
     __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
-    return (cr4 & CR4_SMAP_BIT) != 0;
+    int on = (cr4 & CR4_SMAP_BIT) != 0;
+    __atomic_store_n(&g_smap_enabled, on, __ATOMIC_RELEASE);
+}
+
+static inline int uaccess_smap_enabled(void) {
+    int cached = __atomic_load_n(&g_smap_enabled, __ATOMIC_ACQUIRE);
+    if (__builtin_expect(cached >= 0, 1)) return cached;
+    uaccess_cpu_init();
+    return __atomic_load_n(&g_smap_enabled, __ATOMIC_RELAXED);
+}
+
+static rwlock_t* mm_lock_for_cr3(uint64_t cr3) {
+    uint64_t masked = cr3 & PTE_ADDR;
+    uint64_t kcr3 = __atomic_load_n(&g_kernel_cr3, __ATOMIC_ACQUIRE);
+    if (!masked || (kcr3 != 0 && masked == (kcr3 & PTE_ADDR))) {
+        return &kernel_mm_rwlock;
+    }
+    int tid = sched_current_tid();
+    if (tid >= 0 && tid < MAX_TASKS) {
+        int sp1 = __atomic_load_n(&tid_to_slot_plus1[tid], __ATOMIC_ACQUIRE);
+        if (sp1 > 0 && sp1 <= USER_SLOTS) {
+            int s = sp1 - 1;
+            if ((__atomic_load_n(&slot_cr3[s], __ATOMIC_ACQUIRE) & PTE_ADDR) == masked) {
+                return &mm_rwlock[s];
+            }
+        }
+    }
+    for (int i = 0; i < USER_SLOTS; i++) {
+        if (__atomic_load_n(&user_slot_used[i], __ATOMIC_ACQUIRE) &&
+            (__atomic_load_n(&slot_cr3[i], __ATOMIC_ACQUIRE) & PTE_ADDR) == masked) {
+            return &mm_rwlock[i];
+        }
+    }
+    return &kernel_mm_rwlock;
 }
 
 static inline void uaccess_stac(int smap) {
@@ -160,22 +211,26 @@ static int user_range_ok_locked(uint64_t cr3, uint64_t ptr, uint64_t len, int wr
 int user_ptr_ok(uint64_t ptr, uint64_t len) {
     if (len == 0) return 1;
     if (ptr == 0 || ptr >= USER_VA_LIMIT || len > USER_VA_LIMIT - ptr) return 0;
-    uint64_t irq_flags = spin_lock_irqsave(&vm_lock);
     uint64_t cur_cr3 = 0;
     __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
+    rwlock_t* mml = mm_lock_for_cr3(cur_cr3);
+    uint64_t irq_flags = rwlock_read_lock_irqsave(mml);
+    __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
     int ok = user_range_ok_locked(cur_cr3, ptr, len, 0);
-    spin_unlock_irqrestore(&vm_lock, irq_flags);
+    rwlock_read_unlock_irqrestore(mml, irq_flags);
     return ok;
 }
 
 int user_ptr_ok_write(uint64_t ptr, uint64_t len) {
     if (len == 0) return 1;
     if (ptr == 0 || ptr >= USER_VA_LIMIT || len > USER_VA_LIMIT - ptr) return 0;
-    uint64_t irq_flags = spin_lock_irqsave(&vm_lock);
     uint64_t cur_cr3 = 0;
     __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
+    rwlock_t* mml = mm_lock_for_cr3(cur_cr3);
+    uint64_t irq_flags = rwlock_read_lock_irqsave(mml);
+    __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
     int ok = user_range_ok_locked(cur_cr3, ptr, len, 1);
-    spin_unlock_irqrestore(&vm_lock, irq_flags);
+    rwlock_read_unlock_irqrestore(mml, irq_flags);
     return ok;
 }
 
@@ -194,24 +249,23 @@ int copy_from_user_cr3_safe(uint64_t expected_cr3, void* kdst, uint64_t uptr, ui
         uint64_t chunk = len - done;
         if (chunk > page_rem) chunk = page_rem;
 
-        uint64_t irq_flags = spin_lock_irqsave(&vm_lock);
         uint64_t cur_cr3 = 0;
         __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
+        rwlock_t* mml = mm_lock_for_cr3(cur_cr3);
+        uint64_t irq_flags = rwlock_read_lock_irqsave(mml);
+        __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
         if (expected_cr3 != 0 && (cur_cr3 & PTE_ADDR) != (expected_cr3 & PTE_ADDR)) {
-            spin_unlock_irqrestore(&vm_lock, irq_flags);
+            rwlock_read_unlock_irqrestore(mml, irq_flags);
             return PX_EFAULT;
         }
         if (!user_range_ok_locked(cur_cr3, va, chunk, 0)) {
-            spin_unlock_irqrestore(&vm_lock, irq_flags);
+            rwlock_read_unlock_irqrestore(mml, irq_flags);
             return PX_EFAULT;
         }
         uaccess_stac(smap);
-        const uint8_t* src = (const uint8_t*)va;
-        for (uint64_t i = 0; i < chunk; i++) {
-            dst[done + i] = src[i];
-        }
+        memcpy(dst + done, (const void*)va, (unsigned long)chunk);
         uaccess_clac(smap);
-        spin_unlock_irqrestore(&vm_lock, irq_flags);
+        rwlock_read_unlock_irqrestore(mml, irq_flags);
         done += chunk;
     }
     return 0;
@@ -236,27 +290,63 @@ int copy_to_user_safe(uint64_t uptr, const void* ksrc, uint64_t len) {
         uint64_t chunk = len - done;
         if (chunk > page_rem) chunk = page_rem;
 
-        uint64_t irq_flags = spin_lock_irqsave(&vm_lock);
         uint64_t cur_cr3 = 0;
         __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
+        rwlock_t* mml = mm_lock_for_cr3(cur_cr3);
+        uint64_t irq_flags = rwlock_read_lock_irqsave(mml);
+        __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
         if (!user_range_ok_locked(cur_cr3, va, chunk, 1)) {
-            spin_unlock_irqrestore(&vm_lock, irq_flags);
+            rwlock_read_unlock_irqrestore(mml, irq_flags);
             return PX_EFAULT;
         }
         uaccess_stac(smap);
-        uint8_t* dst = (uint8_t*)va;
-        for (uint64_t i = 0; i < chunk; i++) {
-            dst[i] = src[done + i];
-        }
+        memcpy((void*)va, src + done, (unsigned long)chunk);
         uaccess_clac(smap);
-        spin_unlock_irqrestore(&vm_lock, irq_flags);
+        rwlock_read_unlock_irqrestore(mml, irq_flags);
         done += chunk;
     }
     return 0;
 }
 
+/* atomic RMW for FUTEX_WAKE_OP under mm_rwlock */
+int futex_wake_op_atomic_user(uint64_t uaddr, uint32_t fop, uint32_t oparg, uint32_t* out_old) {
+    if (!out_old || uaddr == 0 || (uaddr & 3ULL) != 0 ||
+        uaddr >= USER_VA_LIMIT || 4ULL > USER_VA_LIMIT - uaddr) {
+        return PX_EFAULT;
+    }
+    if (fop > 4U) {
+        return -38;
+    }
+    int smap = uaccess_smap_enabled();
+    uint64_t cur_cr3 = 0;
+    __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
+    rwlock_t* mml = mm_lock_for_cr3(cur_cr3);
+    uint64_t irq_flags = rwlock_read_lock_irqsave(mml);
+    __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
+    if (!user_range_ok_locked(cur_cr3, uaddr, 4ULL, 1)) {
+        rwlock_read_unlock_irqrestore(mml, irq_flags);
+        return PX_EFAULT;
+    }
+    uaccess_stac(smap);
+    uint32_t* p = (uint32_t*)uaddr;
+    uint32_t oldval = 0;
+    switch (fop) {
+        case 0: oldval = __atomic_exchange_n(p, oparg, __ATOMIC_SEQ_CST); break;
+        case 1: oldval = __atomic_fetch_add(p, oparg, __ATOMIC_SEQ_CST); break;
+        case 2: oldval = __atomic_fetch_or(p, oparg, __ATOMIC_SEQ_CST); break;
+        case 3: oldval = __atomic_fetch_and(p, ~oparg, __ATOMIC_SEQ_CST); break;
+        case 4: oldval = __atomic_fetch_xor(p, oparg, __ATOMIC_SEQ_CST); break;
+        default: break;
+    }
+    uaccess_clac(smap);
+    rwlock_read_unlock_irqrestore(mml, irq_flags);
+    *out_old = oldval;
+    return 0;
+}
+
 #define PT_BOOTSTRAP_PAGES 512
 #define PT_SLAB_PAGES      64
+#define PT_MAX_SLABS       64
 
 typedef struct PtFreeNode {
     struct PtFreeNode* next;
@@ -265,18 +355,69 @@ typedef struct PtFreeNode {
 static uint64_t pt_bootstrap_pool[PT_BOOTSTRAP_PAGES][512] __attribute__((aligned(4096)));
 static int pt_bootstrap_used = 0;
 static PtFreeNode* pt_free_list = 0;
+static int pt_free_count = 0;
+
+/* keep raw slab ptrs so we can free them on grow */
+static void* pt_slab_raws[PT_MAX_SLABS];
+static int pt_slab_count = 0;
 
 static void free_pt_page(uint64_t* pt) {
     if (!pt) return;
     PtFreeNode* node = (PtFreeNode*)pt;
     node->next = pt_free_list;
     pt_free_list = node;
+    pt_free_count++;
 }
 
-static uint64_t* alloc_pt_page(void) {
+static int estimate_pt_pages(uint64_t len) {
+    uint64_t pages = (len + 4095ULL) / 4096ULL;
+    if (pages == 0) return 4;
+    uint64_t pts = (pages + 511ULL) / 512ULL + 1ULL;
+    uint64_t pds = (pts + 511ULL) / 512ULL + 1ULL;
+    uint64_t pdpts = (pds + 511ULL) / 512ULL + 1ULL;
+    uint64_t total = pts + pds + pdpts + 4ULL;
+    if (total > (uint64_t)(PT_SLAB_PAGES * 2)) total = (uint64_t)(PT_SLAB_PAGES * 2);
+    return (int)total;
+}
+
+/* prealloc PT pages outside mm_rwlock */
+static int ensure_pt_pages_available(int min_pages) {
+    if (min_pages <= 0) return 0;
+    for (;;) {
+        uint64_t irq_flags = spin_lock_irqsave(&pt_pool_lock);
+        int avail = pt_free_count + (pt_bootstrap_used < PT_BOOTSTRAP_PAGES
+                                     ? (PT_BOOTSTRAP_PAGES - pt_bootstrap_used)
+                                     : 0);
+        int full = (pt_slab_count >= PT_MAX_SLABS);
+        spin_unlock_irqrestore(&pt_pool_lock, irq_flags);
+
+        if (avail >= min_pages) return 0;
+        if (full) return -1;
+
+        void* raw = 0;
+        uint8_t* slab = (uint8_t*)alloc_aligned_4k((uint64_t)PT_SLAB_PAGES * 4096ULL, &raw);
+        if (!slab) return -1;
+
+        irq_flags = spin_lock_irqsave(&pt_pool_lock);
+        if (pt_slab_count >= PT_MAX_SLABS) {
+            spin_unlock_irqrestore(&pt_pool_lock, irq_flags);
+            free(raw);
+            return -1;
+        }
+        pt_slab_raws[pt_slab_count++] = raw;
+        for (int p = 0; p < PT_SLAB_PAGES; p++) {
+            free_pt_page((uint64_t*)(slab + (uint64_t)p * 4096ULL));
+        }
+        spin_unlock_irqrestore(&pt_pool_lock, irq_flags);
+    }
+}
+
+/* no malloc here, called under pt_pool_lock */
+static uint64_t* alloc_pt_page_locked(void) {
     if (pt_free_list) {
         uint64_t* t = (uint64_t*)pt_free_list;
         pt_free_list = pt_free_list->next;
+        pt_free_count--;
         for (int i = 0; i < 512; i++) t[i] = 0;
         return t;
     }
@@ -285,15 +426,13 @@ static uint64_t* alloc_pt_page(void) {
         for (int i = 0; i < 512; i++) t[i] = 0;
         return t;
     }
-    /* Динамически расширяем переиспользуемый слэб таблиц страниц из кучи ядра */
-    void* raw = 0;
-    uint8_t* slab = (uint8_t*)alloc_aligned_4k((uint64_t)PT_SLAB_PAGES * 4096ULL, &raw);
-    if (!slab) return 0;
-    for (int p = 1; p < PT_SLAB_PAGES; p++) {
-        free_pt_page((uint64_t*)(slab + (uint64_t)p * 4096ULL));
-    }
-    uint64_t* t = (uint64_t*)slab;
-    for (int i = 0; i < 512; i++) t[i] = 0;
+    return 0;
+}
+
+static uint64_t* alloc_pt_page(void) {
+    uint64_t flags = spin_lock_irqsave(&pt_pool_lock);
+    uint64_t* t = alloc_pt_page_locked();
+    spin_unlock_irqrestore(&pt_pool_lock, flags);
     return t;
 }
 
@@ -310,34 +449,35 @@ static uint64_t* split_large(uint64_t e, int lvl) {
     return t;
 }
 
-static uint64_t g_kernel_cr3 = 0;
-
 static uint64_t vm_create_user_cr3(void) {
-    uint64_t irq_flags = spin_lock_irqsave(&vm_lock);
+    (void)ensure_pt_pages_available(4);
+    uint64_t irq_flags = spin_lock_irqsave(&pt_pool_lock);
     uint64_t cr0, cur_cr3;
     __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
     __asm__ volatile("mov %0, %%cr0" : : "r"(cr0 & ~(1ULL << 16)) : "memory");
     __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
-    if (g_kernel_cr3 == 0) g_kernel_cr3 = cur_cr3;
+    if (g_kernel_cr3 == 0) {
+        __atomic_store_n(&g_kernel_cr3, cur_cr3, __ATOMIC_RELEASE);
+    }
 
     uint64_t* k_pml4 = (uint64_t*)(g_kernel_cr3 & PTE_ADDR);
-    uint64_t* u_pml4 = alloc_pt_page();
+    uint64_t* u_pml4 = alloc_pt_page_locked();
     if (!u_pml4) {
         __asm__ volatile("mov %0, %%cr0" : : "r"(cr0) : "memory");
-        spin_unlock_irqrestore(&vm_lock, irq_flags);
+        spin_unlock_irqrestore(&pt_pool_lock, irq_flags);
         return 0;
     }
     for (int i = 0; i < 512; i++) u_pml4[i] = k_pml4[i];
 
-    /* Приватная копия PDPT[0] и PD[0], чтобы ET_EXEC процессы не пересекались по 0x400000 */
+    /* private PDPT[0]/PD[0] so ET_EXECs don't clash at 0x400000 */
     if (k_pml4[0] & PTE_P) {
         uint64_t* k_pdpt = (uint64_t*)(k_pml4[0] & PTE_ADDR);
-        uint64_t* u_pdpt = alloc_pt_page();
+        uint64_t* u_pdpt = alloc_pt_page_locked();
         if (u_pdpt) {
             for (int i = 0; i < 512; i++) u_pdpt[i] = k_pdpt[i];
             if ((k_pdpt[0] & PTE_P) && !(k_pdpt[0] & PTE_PS)) {
                 uint64_t* k_pd = (uint64_t*)(k_pdpt[0] & PTE_ADDR);
-                uint64_t* u_pd = alloc_pt_page();
+                uint64_t* u_pd = alloc_pt_page_locked();
                 if (u_pd) {
                     for (int i = 0; i < 512; i++) u_pd[i] = k_pd[i];
                     u_pdpt[0] = ((uint64_t)u_pd & PTE_ADDR) | (k_pdpt[0] & 0xFFFULL) | PTE_P | PTE_RW | PTE_US;
@@ -348,7 +488,7 @@ static uint64_t vm_create_user_cr3(void) {
     }
 
     __asm__ volatile("mov %0, %%cr0" : : "r"(cr0) : "memory");
-    spin_unlock_irqrestore(&vm_lock, irq_flags);
+    spin_unlock_irqrestore(&pt_pool_lock, irq_flags);
     return (uint64_t)u_pml4;
 }
 
@@ -372,19 +512,35 @@ static void vm_destroy_level(uint64_t* u_tbl, uint64_t* k_tbl, int lvl) {
     free_pt_page(u_tbl);
 }
 
-static void vm_destroy_user_cr3(uint64_t cr3) {
+static void vm_destroy_user_cr3_with_lock(uint64_t cr3, rwlock_t* mml) {
     if (!cr3 || cr3 == g_kernel_cr3) return;
-    uint64_t irq_flags = spin_lock_irqsave(&vm_lock);
+    uint64_t irq_flags = rwlock_write_lock_irqsave(mml);
     uint64_t cur_cr3 = 0;
+    __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
+    if (cur_cr3 == cr3 && g_kernel_cr3 != 0) {
+        __asm__ volatile("mov %0, %%cr3" : : "r"(g_kernel_cr3) : "memory");
+    }
+    rwlock_write_unlock_irqrestore(mml, irq_flags);
+
+    /* Сбрасываем TLB на всех CPU ДО возврата страниц таблиц в pt_free_list,
+     * чтобы исключить stale-TLB UAF на других ядрах. */
+    smp_tlb_shootdown(cr3, 0, 0);
+
+    irq_flags = rwlock_write_lock_irqsave(mml);
     __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
     if (cur_cr3 == cr3 && g_kernel_cr3 != 0) {
         __asm__ volatile("mov %0, %%cr3" : : "r"(g_kernel_cr3) : "memory");
     }
     uint64_t* u_pml4 = (uint64_t*)(cr3 & PTE_ADDR);
     uint64_t* k_pml4 = g_kernel_cr3 ? (uint64_t*)(g_kernel_cr3 & PTE_ADDR) : 0;
+    uint64_t pt_flags = spin_lock_irqsave(&pt_pool_lock);
     vm_destroy_level(u_pml4, k_pml4, 3);
-    spin_unlock_irqrestore(&vm_lock, irq_flags);
-    smp_tlb_shootdown(cr3, 0, 0);
+    spin_unlock_irqrestore(&pt_pool_lock, pt_flags);
+    rwlock_write_unlock_irqrestore(mml, irq_flags);
+}
+
+static void vm_destroy_user_cr3(uint64_t cr3) {
+    vm_destroy_user_cr3_with_lock(cr3, mm_lock_for_cr3(cr3));
 }
 
 static int is_addr_in_cr3_slot_locked(uint64_t cr3, uint64_t va) {
@@ -435,12 +591,16 @@ static int ensure_private_pt_entry(uint64_t* u_tbl, uint64_t* k_tbl, uint64_t id
 
 static int vm_map_user_in_cr3_ex(uint64_t target_cr3, void* addr, uint64_t len, int exec, int allow_restore_slot) {
     if (len == 0) return 0;
-    uint64_t irq_flags = spin_lock_irqsave(&vm_lock);
+    (void)ensure_pt_pages_available(estimate_pt_pages(len));
     uint64_t cr0, cur_cr3;
+    __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
+    uint64_t cr3 = target_cr3 ? target_cr3 : cur_cr3;
+    rwlock_t* mml = mm_lock_for_cr3(cr3);
+    uint64_t irq_flags = rwlock_write_lock_irqsave(mml);
     __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
     __asm__ volatile("mov %0, %%cr0" : : "r"(cr0 & ~(1ULL << 16)) : "memory");
     __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
-    uint64_t cr3 = target_cr3 ? target_cr3 : cur_cr3;
+    cr3 = target_cr3 ? target_cr3 : cur_cr3;
     int is_user_cr3 = (g_kernel_cr3 != 0 && (cr3 & PTE_ADDR) != (g_kernel_cr3 & PTE_ADDR));
 
     uint64_t a   = (uint64_t)addr & ~0xFFFULL;
@@ -496,7 +656,7 @@ static int vm_map_user_in_cr3_ex(uint64_t target_cr3, void* addr, uint64_t len, 
 
 out:
     __asm__ volatile("mov %0, %%cr0" : : "r"(cr0) : "memory");
-    spin_unlock_irqrestore(&vm_lock, irq_flags);
+    rwlock_write_unlock_irqrestore(mml, irq_flags);
     return err;
 }
 
@@ -514,15 +674,18 @@ int vm_unmap_range(uint64_t addr, uint64_t len) {
     uint64_t aligned_len = (len + 0xFFFULL) & ~0xFFFULL;
     if (aligned_len < len || addr + aligned_len > 0x0000800000000000ULL) return -1;
 
-    uint64_t irq_flags = spin_lock_irqsave(&vm_lock);
+    (void)ensure_pt_pages_available(estimate_pt_pages(aligned_len));
     uint64_t cr0, cur_cr3;
+    __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
+    rwlock_t* mml = mm_lock_for_cr3(cur_cr3);
+    uint64_t irq_flags = rwlock_write_lock_irqsave(mml);
     __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
     __asm__ volatile("mov %0, %%cr0" : : "r"(cr0 & ~(1ULL << 16)) : "memory");
     __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
 
     if (g_kernel_cr3 == 0 || (cur_cr3 & PTE_ADDR) == (g_kernel_cr3 & PTE_ADDR)) {
         __asm__ volatile("mov %0, %%cr0" : : "r"(cr0) : "memory");
-        spin_unlock_irqrestore(&vm_lock, irq_flags);
+        rwlock_write_unlock_irqrestore(mml, irq_flags);
         return -1;
     }
 
@@ -576,7 +739,7 @@ int vm_unmap_range(uint64_t addr, uint64_t len) {
 
 out:
     __asm__ volatile("mov %0, %%cr0" : : "r"(cr0) : "memory");
-    spin_unlock_irqrestore(&vm_lock, irq_flags);
+    rwlock_write_unlock_irqrestore(mml, irq_flags);
     if (err == 0) {
         smp_tlb_shootdown(cur_cr3, addr, aligned_len);
     }
@@ -589,15 +752,18 @@ int vm_protect_user(uint64_t addr, uint64_t len, uint64_t prot) {
     uint64_t aligned_len = (len + 0xFFFULL) & ~0xFFFULL;
     if (aligned_len < len || addr + aligned_len > 0x0000800000000000ULL) return -1;
 
-    uint64_t irq_flags = spin_lock_irqsave(&vm_lock);
+    (void)ensure_pt_pages_available(estimate_pt_pages(aligned_len));
     uint64_t cr0, cur_cr3;
+    __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
+    rwlock_t* mml = mm_lock_for_cr3(cur_cr3);
+    uint64_t irq_flags = rwlock_write_lock_irqsave(mml);
     __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
     __asm__ volatile("mov %0, %%cr0" : : "r"(cr0 & ~(1ULL << 16)) : "memory");
     __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
 
-    int allow_r = (prot & 1ULL) != 0; /* PROT_READ */
-    int allow_w = (prot & 2ULL) != 0; /* PROT_WRITE */
-    int allow_x = (prot & 4ULL) != 0; /* PROT_EXEC */
+    int allow_r = (prot & 1ULL) != 0;
+    int allow_w = (prot & 2ULL) != 0;
+    int allow_x = (prot & 4ULL) != 0;
     int err = 0;
 
     uint64_t a = addr;
@@ -623,7 +789,7 @@ int vm_protect_user(uint64_t addr, uint64_t len, uint64_t prot) {
                 kt = 0;
             } else if (lvl == 0) {
                 if (!(e & PTE_US) && !(e & PTE_PROT_NONE)) {
-                    /* Не разрешаем изменять права ядерных страниц */
+                    /* don't touch kernel pages */
                     err = -1;
                     goto out;
                 }
@@ -662,7 +828,7 @@ int vm_protect_user(uint64_t addr, uint64_t len, uint64_t prot) {
 
 out:
     __asm__ volatile("mov %0, %%cr0" : : "r"(cr0) : "memory");
-    spin_unlock_irqrestore(&vm_lock, irq_flags);
+    rwlock_write_unlock_irqrestore(mml, irq_flags);
     if (err == 0) {
         smp_tlb_shootdown(cur_cr3, addr, aligned_len);
     }
@@ -676,8 +842,11 @@ int vm_map_mmio_user(uint64_t phys_addr, uint64_t len) {
     if (len == 0 || len > (64ULL * 1024 * 1024)) return -1;
     if (phys_addr < 0x80000000ULL) return -1;
     if (phys_addr > 0x0001000000000000ULL - len - 4095ULL) return -1;
-    uint64_t irq_flags = spin_lock_irqsave(&vm_lock);
+    (void)ensure_pt_pages_available(estimate_pt_pages(len));
     uint64_t cr0, cur_cr3;
+    __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
+    rwlock_t* mml = mm_lock_for_cr3(cur_cr3);
+    uint64_t irq_flags = rwlock_write_lock_irqsave(mml);
     __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
     __asm__ volatile("mov %0, %%cr0" : : "r"(cr0 & ~(1ULL << 16)) : "memory");
     __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
@@ -687,23 +856,33 @@ int vm_map_mmio_user(uint64_t phys_addr, uint64_t len) {
     uint64_t end = (phys_addr + len + 4095ULL) & ~0xFFFULL;
     int err = 0;
 
+    int is_user_cr3 = (g_kernel_cr3 != 0 && (cur_cr3 & PTE_ADDR) != (g_kernel_cr3 & PTE_ADDR));
     for (; va < end; va += 4096, pa += 4096) {
         uint64_t* t = (uint64_t*)(cur_cr3 & PTE_ADDR);
+        uint64_t* kt = (is_user_cr3 && g_kernel_cr3) ? (uint64_t*)(g_kernel_cr3 & PTE_ADDR) : 0;
         for (int lvl = 3; lvl >= 1; lvl--) {
             uint64_t idx = (va >> (12 + 9 * lvl)) & 0x1FF;
             uint64_t e = t[idx];
             if (!(e & PTE_P)) {
                 uint64_t* nt = alloc_pt_page();
                 if (!nt) { err = -1; goto mmio_out; }
-                e = (uint64_t)nt | PTE_P | PTE_RW | PTE_US;
-                t[idx] = e;
-            } else if (lvl <= 2 && (e & PTE_PS)) {
-                uint64_t* nt = split_large(e, lvl);
-                if (!nt) { err = -1; goto mmio_out; }
-                e = (uint64_t)nt | PTE_P | PTE_RW | PTE_US;
-                t[idx] = e;
+                t[idx] = (uint64_t)nt | PTE_P | PTE_RW | PTE_US;
+                kt = 0;
             } else {
+                uint64_t* next_kt = 0;
+                if (kt && (kt[idx] & PTE_P) && !(lvl <= 2 && (kt[idx] & PTE_PS))) {
+                    next_kt = (uint64_t*)(kt[idx] & PTE_ADDR);
+                }
+                int was_ps = (lvl <= 2 && (e & PTE_PS)) ? 1 : 0;
+                if (is_user_cr3 || was_ps) {
+                    if (ensure_private_pt_entry(t, kt, idx, lvl, 0) != 0) {
+                        err = -1;
+                        goto mmio_out;
+                    }
+                    e = t[idx];
+                }
                 t[idx] = e | PTE_RW | PTE_US;
+                kt = was_ps ? 0 : next_kt;
             }
             t = (uint64_t*)(t[idx] & PTE_ADDR);
         }
@@ -714,13 +893,15 @@ int vm_map_mmio_user(uint64_t phys_addr, uint64_t len) {
 
 mmio_out:
     __asm__ volatile("mov %0, %%cr0" : : "r"(cr0) : "memory");
-    spin_unlock_irqrestore(&vm_lock, irq_flags);
+    rwlock_write_unlock_irqrestore(mml, irq_flags);
     return err;
 }
 
 uint64_t vm_virt_to_phys(uint64_t va) {
-    uint64_t irq_flags = spin_lock_irqsave(&vm_lock);
     uint64_t cur_cr3 = 0;
+    __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
+    rwlock_t* mml = mm_lock_for_cr3(cur_cr3);
+    uint64_t irq_flags = rwlock_read_lock_irqsave(mml);
     __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
     uint64_t* t = (uint64_t*)(cur_cr3 & PTE_ADDR);
     uint64_t phys = 0;
@@ -739,17 +920,24 @@ uint64_t vm_virt_to_phys(uint64_t va) {
         }
         t = (uint64_t*)(e & PTE_ADDR);
     }
-    spin_unlock_irqrestore(&vm_lock, irq_flags);
+    rwlock_read_unlock_irqrestore(mml, irq_flags);
     return phys;
 }
 
-static int vm_map_va_to_pa_in_cr3(uint64_t target_cr3, uint64_t va_start, uint64_t pa_start, uint64_t len, int exec) {
-    uint64_t irq_flags = spin_lock_irqsave(&vm_lock);
+static int vm_map_va_to_pa_prot_in_cr3(uint64_t target_cr3, uint64_t va_start, uint64_t pa_start,
+                                        uint64_t len, int writable, int exec) {
+    if (len == 0) return 0;
+    (void)ensure_pt_pages_available(estimate_pt_pages(len));
     uint64_t cr0, cur_cr3;
+    __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
+    uint64_t cr3 = target_cr3 ? target_cr3 : cur_cr3;
+    rwlock_t* mml = mm_lock_for_cr3(cr3);
+    uint64_t irq_flags = rwlock_write_lock_irqsave(mml);
     __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
     __asm__ volatile("mov %0, %%cr0" : : "r"(cr0 & ~(1ULL << 16)) : "memory");
     __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
-    uint64_t cr3 = target_cr3 ? target_cr3 : cur_cr3;
+    cr3 = target_cr3 ? target_cr3 : cur_cr3;
+    int is_user_cr3 = (g_kernel_cr3 != 0 && (cr3 & PTE_ADDR) != (g_kernel_cr3 & PTE_ADDR));
 
     uint64_t va = va_start & ~0xFFFULL;
     uint64_t pa = pa_start & ~0xFFFULL;
@@ -758,28 +946,37 @@ static int vm_map_va_to_pa_in_cr3(uint64_t target_cr3, uint64_t va_start, uint64
 
     for (; va < end; va += 4096, pa += 4096) {
         uint64_t* t = (uint64_t*)(cr3 & PTE_ADDR);
+        uint64_t* kt = (is_user_cr3 && g_kernel_cr3) ? (uint64_t*)(g_kernel_cr3 & PTE_ADDR) : 0;
         for (int lvl = 3; lvl >= 1; lvl--) {
             uint64_t idx = (va >> (12 + 9 * lvl)) & 0x1FF;
             uint64_t e = t[idx];
             if (!(e & PTE_P)) {
                 uint64_t* nt = alloc_pt_page();
                 if (!nt) { err = -1; goto out; }
-                e = (uint64_t)nt | PTE_P | PTE_RW | PTE_US;
-                t[idx] = e;
-            } else if (lvl <= 2 && (e & PTE_PS)) {
-                uint64_t* nt = split_large(e, lvl);
-                if (!nt) { err = -1; goto out; }
-                e = (uint64_t)nt | PTE_P | PTE_RW | PTE_US;
-                t[idx] = e;
+                t[idx] = (uint64_t)nt | PTE_P | PTE_RW | PTE_US;
+                kt = 0;
             } else {
+                uint64_t* next_kt = 0;
+                if (kt && (kt[idx] & PTE_P) && !(lvl <= 2 && (kt[idx] & PTE_PS))) {
+                    next_kt = (uint64_t*)(kt[idx] & PTE_ADDR);
+                }
+                int was_ps = (lvl <= 2 && (e & PTE_PS)) ? 1 : 0;
+                if (is_user_cr3 || was_ps) {
+                    if (ensure_private_pt_entry(t, kt, idx, lvl, exec) != 0) {
+                        err = -1;
+                        goto out;
+                    }
+                    e = t[idx];
+                }
                 e |= PTE_RW | PTE_US;
                 if (exec) e &= ~PTE_NX;
                 t[idx] = e;
+                kt = was_ps ? 0 : next_kt;
             }
             t = (uint64_t*)(t[idx] & PTE_ADDR);
         }
         uint64_t idx0 = (va >> 12) & 0x1FF;
-        uint64_t flags = PTE_P | PTE_RW | PTE_US | (exec ? 0ULL : PTE_NX);
+        uint64_t flags = PTE_P | PTE_US | (writable ? PTE_RW : 0ULL) | (exec ? 0ULL : PTE_NX);
         t[idx0] = (pa & PTE_ADDR) | flags;
     }
     if (cr3 == cur_cr3) {
@@ -788,8 +985,16 @@ static int vm_map_va_to_pa_in_cr3(uint64_t target_cr3, uint64_t va_start, uint64
 
 out:
     __asm__ volatile("mov %0, %%cr0" : : "r"(cr0) : "memory");
-    spin_unlock_irqrestore(&vm_lock, irq_flags);
+    rwlock_write_unlock_irqrestore(mml, irq_flags);
     return err;
+}
+
+static int vm_map_va_to_pa_in_cr3(uint64_t target_cr3, uint64_t va_start, uint64_t pa_start, uint64_t len, int exec) {
+    return vm_map_va_to_pa_prot_in_cr3(target_cr3, va_start, pa_start, len, 1, exec);
+}
+
+int vm_map_va_to_pa_user(uint64_t va_start, uint64_t pa_start, uint64_t len, int exec) {
+    return vm_map_va_to_pa_prot_in_cr3(0, va_start, pa_start, len, 1, exec);
 }
 
 static int alloc_user_slot(uint64_t total_size) {
@@ -797,42 +1002,45 @@ static int alloc_user_slot(uint64_t total_size) {
     uint8_t* aligned = (uint8_t*)alloc_aligned_4k(total_size, &raw);
     if (!aligned) return -1;
 
-    uint64_t flags = spin_lock_irqsave(&vm_lock);
+    uint64_t flags = spin_lock_irqsave(&slot_meta_lock);
     for (int i = 0; i < USER_SLOTS; i++) {
         if (!user_slot_used[i]) {
-            user_slot_used[i] = 1;
+            rwlock_init(&mm_rwlock[i]);
             slot_raw_ptr[i] = raw;
             slot_mem_base[i] = aligned;
             slot_mem_size[i] = total_size;
             slot_elf_va_base[i] = 0;
             slot_elf_va_size[i] = 0;
-            slot_cr3[i] = 0;
+            slot_code_size[i] = 0;
+            __atomic_store_n(&slot_cr3[i], 0, __ATOMIC_RELEASE);
             slot_interp_raw[i] = 0;
-            spin_unlock_irqrestore(&vm_lock, flags);
+            __atomic_store_n(&user_slot_used[i], 1, __ATOMIC_RELEASE);
+            spin_unlock_irqrestore(&slot_meta_lock, flags);
             return i;
         }
     }
-    spin_unlock_irqrestore(&vm_lock, flags);
+    spin_unlock_irqrestore(&slot_meta_lock, flags);
     free(raw);
     return -1;
 }
 
 static void free_user_slot(int slot) {
     if (slot < 0 || slot >= USER_SLOTS) return;
-    uint64_t flags = spin_lock_irqsave(&vm_lock);
+    uint64_t flags = spin_lock_irqsave(&slot_meta_lock);
     void* raw = slot_raw_ptr[slot];
     void* iraw = slot_interp_raw[slot];
     uint64_t cr3 = slot_cr3[slot];
-    user_slot_used[slot] = 0;
+    __atomic_store_n(&user_slot_used[slot], 0, __ATOMIC_RELEASE);
     slot_raw_ptr[slot] = 0;
     slot_mem_base[slot] = 0;
     slot_mem_size[slot] = 0;
     slot_elf_va_base[slot] = 0;
     slot_elf_va_size[slot] = 0;
-    slot_cr3[slot] = 0;
+    slot_code_size[slot] = 0;
+    __atomic_store_n(&slot_cr3[slot], 0, __ATOMIC_RELEASE);
     slot_interp_raw[slot] = 0;
-    spin_unlock_irqrestore(&vm_lock, flags);
-    if (cr3) vm_destroy_user_cr3(cr3);
+    spin_unlock_irqrestore(&slot_meta_lock, flags);
+    if (cr3) vm_destroy_user_cr3_with_lock(cr3, &mm_rwlock[slot]);
     if (iraw) free(iraw);
     if (raw) free(raw);
 }
@@ -926,7 +1134,7 @@ static uint64_t setup_user_args_elf(uint8_t* mem, uint64_t total_size, const cha
     }
     env_ptrs[3] = 0;
 
-    /* 16 случайных байт для AT_RANDOM (канарейка стека / arc4random) */
+    /* AT_RANDOM */
     uint8_t* rand_bytes = (uint8_t*)(top - 1040);
     uint64_t s = read_tsc_seed() ^ 0x9E3779B97F4A7C15ULL;
     for (int i = 0; i < 16; i++) {
@@ -1061,8 +1269,23 @@ static int load_elf64_into_slot(int slot, uint64_t target_cr3, const uint8_t* ra
         }
     }
 
+    /* map PT_LOAD with its own p_flags (W^X) */
+    for (uint16_t i = 0; i < eh->e_phnum; i++) {
+        if (phs[i].p_type != PT_LOAD || phs[i].p_memsz == 0) continue;
+        uint64_t seg_va_start = (load_bias + phs[i].p_vaddr) & ~0xFFFULL;
+        uint64_t seg_va_end   = (load_bias + phs[i].p_vaddr + phs[i].p_memsz + 4095ULL) & ~0xFFFULL;
+        uint64_t seg_pa_start = ((eh->e_type == ET_EXEC)
+            ? ((uint64_t)mem + (phs[i].p_vaddr - min_page))
+            : (load_bias + phs[i].p_vaddr)) & ~0xFFFULL;
+        if (seg_va_end <= seg_va_start) continue;
+        int seg_w = (phs[i].p_flags & PF_W) != 0;
+        int seg_x = (phs[i].p_flags & PF_X) != 0;
+        if (vm_map_va_to_pa_prot_in_cr3(target_cr3, seg_va_start, seg_pa_start,
+                                        seg_va_end - seg_va_start, seg_w, seg_x) != 0) {
+            return -8;
+        }
+    }
     if (eh->e_type == ET_EXEC) {
-        if (vm_map_va_to_pa_in_cr3(target_cr3, min_page, (uint64_t)mem, span, 1) != 0) return -8;
         slot_elf_va_base[slot] = min_page;
         slot_elf_va_size[slot] = span;
     }
@@ -1074,7 +1297,7 @@ static int load_elf64_into_slot(int slot, uint64_t target_cr3, const uint8_t* ra
     return 0;
 }
 
-/* Начальный блок TLS (x86-64 Variant II: [tdata/tbss][TCB(self)]) */
+/* x86-64 TLS variant II */
 static uint64_t init_elf_tls_block(const Elf64_TlsInfo* tls, uint64_t* heap_cursor) {
     if (!tls || !tls->has_tls || tls->tls_memsz == 0) return 0;
 
@@ -1089,7 +1312,7 @@ static uint64_t init_elf_tls_block(const Elf64_TlsInfo* tls, uint64_t* heap_curs
 
     uint64_t tcb_addr = base + tls_sz;
     uint64_t* tcb = (uint64_t*)tcb_addr;
-    tcb[0] = tcb_addr; /* %fs:0 -> указатель на себя */
+    tcb[0] = tcb_addr;
     for (int i = 1; i < 8; i++) tcb[i] = 0;
 
     *heap_cursor = ((tcb_addr + 64) + 4095ULL) & ~4095ULL;
@@ -1122,6 +1345,9 @@ static int read_exec_file_dynamic(const char* path, uint8_t** out_buf) {
     return n;
 }
 
+static void exec_dbg_str(const char* s);
+static void exec_dbg_int(int64_t v);
+
 static int spawn_from_raw(const char* name, const char* path, const char* args,
                           const uint8_t* raw, int n, int* out_slot, int parent_tid,
                           int override_creds, uint32_t ov_uid, uint32_t ov_gid) {
@@ -1142,6 +1368,12 @@ static int spawn_from_raw(const char* name, const char* path, const char* args,
 
     image_bytes = (image_bytes + 4095ULL) & ~4095ULL;
     uint64_t heap_res = USER_HEAP_RESERVE;
+    if (!is_elf && path &&
+        path[0] == '/' && path[1] == 'd' && path[2] == 'r' && path[3] == 'i' &&
+        path[4] == 'v' && path[5] == 'e' && path[6] == 'r' && path[7] == 's' &&
+        path[8] == '/') {
+        heap_res = 2 * 1024 * 1024;
+    }
     uint64_t total_size = 0;
     int slot = -1;
     while (heap_res >= 2 * 1024 * 1024) {
@@ -1150,7 +1382,14 @@ static int spawn_from_raw(const char* name, const char* path, const char* args,
         if (slot >= 0) break;
         heap_res -= 2 * 1024 * 1024;
     }
-    if (slot < 0) return -2;
+    if (slot < 0) {
+        exec_dbg_str("[exec] slot OOM "); exec_dbg_str(name ? name : "?"); exec_dbg_str("\n");
+        return -2;
+    }
+    exec_dbg_str("[exec] heap "); exec_dbg_str(name ? name : "?");
+    exec_dbg_str(" slot="); exec_dbg_int((int64_t)slot);
+    exec_dbg_str(" res_mb="); exec_dbg_int((int64_t)(heap_res / (1024 * 1024)));
+    exec_dbg_str("\n");
     uint8_t* mem = slot_mem_base[slot];
     memset(mem, 0, (unsigned long)image_bytes);
     memset(mem + image_bytes + heap_res, 0, (unsigned long)USER_STACK);
@@ -1172,14 +1411,14 @@ static int spawn_from_raw(const char* name, const char* path, const char* args,
         uint16_t phent = 0, phnum = 0;
         Elf64_TlsInfo tls_info;
         char interp_path[128];
-        slot_cr3[slot] = proc_cr3;
+        __atomic_store_n(&slot_cr3[slot], proc_cr3, __ATOMIC_RELEASE);
         if (load_elf64_into_slot(slot, proc_cr3, raw, n, mem, image_bytes, &entry_addr, &phdr_addr, &phent, &phnum, &tls_info, interp_path, sizeof(interp_path)) != 0) {
             free_user_slot(slot);
             return -4;
         }
         uint64_t init_heap_map = (heap_res > 16384) ? 16384 : heap_res;
-        if (vm_map_user_in_cr3(proc_cr3, mem, image_bytes, 1) != 0 ||
-            vm_map_user_in_cr3(proc_cr3, mem + image_bytes, init_heap_map, 0) != 0 ||
+        slot_code_size[slot] = image_bytes;
+        if (vm_map_user_in_cr3(proc_cr3, mem + image_bytes, init_heap_map, 0) != 0 ||
             vm_map_user_in_cr3(proc_cr3, mem + image_bytes + heap_res, USER_STACK, 0) != 0) {
             free_user_slot(slot);
             return -5;
@@ -1198,8 +1437,7 @@ static int spawn_from_raw(const char* name, const char* path, const char* args,
                         memset(imem, 0, (unsigned long)ispan);
                         uint64_t ientry = 0, iphdr = 0;
                         uint16_t iphent = 0, iphnum = 0;
-                        if (load_elf64_into_slot(slot, proc_cr3, iraw, in, imem, ispan, &ientry, &iphdr, &iphent, &iphnum, 0, 0, 0) == 0 &&
-                            vm_map_user_in_cr3(proc_cr3, imem, ispan, 1) == 0) {
+                        if (load_elf64_into_slot(slot, proc_cr3, iraw, in, imem, ispan, &ientry, &iphdr, &iphent, &iphnum, 0, 0, 0) == 0) {
                             slot_interp_raw[slot] = ialloc_raw;
                             ialloc_raw = 0;
                             at_base = (uint64_t)imem;
@@ -1225,7 +1463,8 @@ static int spawn_from_raw(const char* name, const char* path, const char* args,
             free_user_slot(slot);
             return -5;
         }
-        slot_cr3[slot] = proc_cr3;
+        __atomic_store_n(&slot_cr3[slot], proc_cr3, __ATOMIC_RELEASE);
+        slot_code_size[slot] = image_bytes;
         if (vm_map_user_in_cr3(proc_cr3, mem, image_bytes, 1) != 0 ||
             vm_map_user_in_cr3(proc_cr3, mem + image_bytes, heap_res, 0) != 0 ||
             vm_map_user_in_cr3(proc_cr3, mem + image_bytes + heap_res, USER_STACK, 0) != 0) {
@@ -1299,8 +1538,6 @@ int px_run_mode(const char* name, int x, int y, int background) {
 int px_run(const char* name, int x, int y) {
     return px_run_mode(name, x, y, 0);
 }
-
-static int tid_to_slot_plus1[MAX_TASKS];
 
 static void exec_dbg_str(const char* s) {
     while (s && *s) { uint8_t b = (uint8_t)*s++; __asm__ volatile("outb %0, %1" :: "a"(b), "Nd"((uint16_t)0x3F8)); }
@@ -1383,6 +1620,7 @@ int px_spawn_from_memory(const char* name, const uint8_t* raw, int raw_len, cons
     if (!name || !raw || raw_len <= 0) return -1;
     int slot = -1;
     int tid = spawn_from_raw(name, name, args, raw, raw_len, &slot, sched_current_tid(), 0, 0, 0);
+    if (tid < 0) return tid;
     exec_register_task_slot(tid, slot);
     return tid;
 }
@@ -1488,10 +1726,11 @@ int vm_demand_map_page(uint64_t target_cr3, uint64_t fault_va) {
     uint64_t page_va = fault_va & ~0xFFFULL;
     if (page_va < 0x1000) return 0;
 
-    uint64_t irq_flags = spin_lock_irqsave(&vm_lock);
     uint64_t cur_cr3;
     __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
     uint64_t cr3 = target_cr3 ? target_cr3 : cur_cr3;
+    rwlock_t* mml = mm_lock_for_cr3(cr3);
+    uint64_t irq_flags = rwlock_read_lock_irqsave(mml);
     uint64_t* t = (uint64_t*)(cr3 & PTE_ADDR);
     int already_user = 0;
     for (int lvl = 3; lvl >= 0; lvl--) {
@@ -1504,7 +1743,7 @@ int vm_demand_map_page(uint64_t target_cr3, uint64_t fault_va) {
         }
         t = (uint64_t*)(e & PTE_ADDR);
     }
-    spin_unlock_irqrestore(&vm_lock, irq_flags);
+    rwlock_read_unlock_irqrestore(mml, irq_flags);
     if (already_user) return 0;
 
     if (vm_map_user_in_cr3_ex(cr3, (void*)page_va, 4096, 0, 0) != 0) return 0;
@@ -1513,13 +1752,21 @@ int vm_demand_map_page(uint64_t target_cr3, uint64_t fault_va) {
 
 int vm_fork_prepare(int parent_tid, uint64_t* out_cr3, uint64_t* out_mem_base, uint64_t* out_mem_size, int* out_slot) {
     if (parent_tid < 0 || parent_tid >= MAX_TASKS) return -1;
-    int pslot = tid_to_slot_plus1[parent_tid] - 1;
-    if (pslot < 0 || pslot >= USER_SLOTS || !user_slot_used[pslot]) return -1;
 
+    uint64_t irq_flags = spin_lock_irqsave(&slot_meta_lock);
+    int pslot = tid_to_slot_plus1[parent_tid] - 1;
+    if (pslot < 0 || pslot >= USER_SLOTS || !user_slot_used[pslot]) {
+        spin_unlock_irqrestore(&slot_meta_lock, irq_flags);
+        return -1;
+    }
     uint64_t p_base = (uint64_t)slot_mem_base[pslot];
     uint64_t p_size = slot_mem_size[pslot];
     uint64_t p_ebase = slot_elf_va_base[pslot];
     uint64_t p_esize = slot_elf_va_size[pslot];
+    uint64_t p_csize = slot_code_size[pslot];
+    spin_unlock_irqrestore(&slot_meta_lock, irq_flags);
+
+    if (!p_base || !p_size) return -1;
 
     int cslot = alloc_user_slot(p_size);
     if (cslot < 0) return -1;
@@ -1529,29 +1776,42 @@ int vm_fork_prepare(int parent_tid, uint64_t* out_cr3, uint64_t* out_mem_base, u
         free_user_slot(cslot);
         return -1;
     }
-    slot_cr3[cslot] = child_cr3;
 
+    irq_flags = spin_lock_irqsave(&slot_meta_lock);
+    __atomic_store_n(&slot_cr3[cslot], child_cr3, __ATOMIC_RELEASE);
+    slot_elf_va_base[cslot] = p_ebase;
+    slot_elf_va_size[cslot] = p_esize;
+    slot_code_size[cslot] = p_csize;
     uint8_t* cmem = slot_mem_base[cslot];
+    spin_unlock_irqrestore(&slot_meta_lock, irq_flags);
+
     memcpy(cmem, (const void*)p_base, (unsigned long)p_size);
 
     if (p_esize > 0) {
-        slot_elf_va_base[cslot] = p_ebase;
-        slot_elf_va_size[cslot] = p_esize;
         if (vm_map_va_to_pa_in_cr3(child_cr3, p_ebase, (uint64_t)cmem, p_esize, 1) != 0) {
             free_user_slot(cslot);
             return -1;
         }
         uint64_t tail_off = p_esize;
         if (p_size > tail_off) {
-            if (vm_map_va_to_pa_in_cr3(child_cr3, p_base + tail_off, (uint64_t)cmem + tail_off, p_size - tail_off, 1) != 0) {
+            /* NX */
+            if (vm_map_va_to_pa_in_cr3(child_cr3, p_base + tail_off, (uint64_t)cmem + tail_off, p_size - tail_off, 0) != 0) {
                 free_user_slot(cslot);
                 return -1;
             }
         }
     } else {
-        if (vm_map_va_to_pa_in_cr3(child_cr3, p_base, (uint64_t)cmem, p_size, 1) != 0) {
+        uint64_t code_sz = (p_csize > 0 && p_csize <= p_size) ? p_csize : p_size;
+        if (vm_map_va_to_pa_in_cr3(child_cr3, p_base, (uint64_t)cmem, code_sz, 1) != 0) {
             free_user_slot(cslot);
             return -1;
+        }
+        if (p_size > code_sz) {
+            /* NX */
+            if (vm_map_va_to_pa_in_cr3(child_cr3, p_base + code_sz, (uint64_t)cmem + code_sz, p_size - code_sz, 0) != 0) {
+                free_user_slot(cslot);
+                return -1;
+            }
         }
     }
 
@@ -1562,20 +1822,28 @@ int vm_fork_prepare(int parent_tid, uint64_t* out_cr3, uint64_t* out_mem_base, u
     return 0;
 }
 
+void vm_fork_abort(int slot, uint64_t cr3) {
+    if (slot >= 0 && slot < USER_SLOTS) {
+        free_user_slot(slot);
+    } else if (cr3) {
+        vm_destroy_user_cr3(cr3);
+    }
+}
+
 void exec_register_task_slot(int tid, int slot) {
     if (tid >= 0 && tid < MAX_TASKS) {
-        uint64_t flags = spin_lock_irqsave(&vm_lock);
-        tid_to_slot_plus1[tid] = slot + 1;
-        spin_unlock_irqrestore(&vm_lock, flags);
+        uint64_t flags = spin_lock_irqsave(&slot_meta_lock);
+        __atomic_store_n(&tid_to_slot_plus1[tid], slot + 1, __ATOMIC_RELEASE);
+        spin_unlock_irqrestore(&slot_meta_lock, flags);
     }
 }
 
 void exec_release_task_slot(int tid) {
     if (tid < 0 || tid >= MAX_TASKS) return;
-    uint64_t flags = spin_lock_irqsave(&vm_lock);
+    uint64_t flags = spin_lock_irqsave(&slot_meta_lock);
     int slot_p1 = tid_to_slot_plus1[tid];
-    tid_to_slot_plus1[tid] = 0;
-    spin_unlock_irqrestore(&vm_lock, flags);
+    __atomic_store_n(&tid_to_slot_plus1[tid], 0, __ATOMIC_RELEASE);
+    spin_unlock_irqrestore(&slot_meta_lock, flags);
     if (slot_p1 > 0) {
         free_user_slot(slot_p1 - 1);
     }

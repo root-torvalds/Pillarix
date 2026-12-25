@@ -6,7 +6,7 @@
 extern "C" {
 #endif
 
-/* Единая таблица номеров системных вызовов Pillarix OS (0..66).
+/* Единая таблица номеров системных вызовов Pillarix OS (0..68).
  * Используется одновременно в C-ядре, Rust-подсистеме и C++/Qt user-space. */
 
 #define SYS_EXIT            0u
@@ -76,8 +76,15 @@ extern "C" {
 #define SYS_VIRGL_UPLOAD    64u
 #define SYS_VIRGL_BLIT      65u
 #define SYS_VIRGL_FLUSH     66u
+#define SYS_WAIT_INPUT      67u
+#define SYS_SET_PRIORITY    68u
 
-#define PX_SYSCALL_COUNT    67u
+#define PX_SYSCALL_COUNT    69u
+
+/* Linux-совместимые POSIX syscall номера (через musl ::syscall) */
+#ifndef SYS_memfd_create
+#define SYS_memfd_create    319u
+#endif
 #define SYSCALL_VECTOR      0x80u
 #define PLX_MAGIC           0x30584C50u
 

@@ -4,7 +4,6 @@
 #include <stdbool.h>
 #include "px.h"
 
-
 static inline int64_t auth_posix_sc1(uint64_t n, uint64_t a1) {
     int64_t ret;
     __asm__ volatile("syscall" : "=a"(ret) : "a"(n), "D"(a1) : "rcx", "r11", "memory");
@@ -123,7 +122,7 @@ static inline bool auth_valid_username(const char* s) {
     return true;
 }
 
-/* ==================== SHA-256 (FIPS 180-4) ==================== */
+/* SHA-256 */
 
 typedef struct {
     uint32_t state[8];
@@ -236,7 +235,6 @@ static inline void px_sha256_final(PxSha256Ctx* ctx, uint8_t hash[32]) {
     ctx->data[56] = (uint8_t)(ctx->bitlen >> 56);
     px_sha256_transform(ctx, ctx->data);
 
-
     for (int j = 0; j < 8; j++) {
         hash[j * 4 + 0] = (uint8_t)((ctx->state[j] >> 24) & 0xffu);
         hash[j * 4 + 1] = (uint8_t)((ctx->state[j] >> 16) & 0xffu);
@@ -252,7 +250,7 @@ static inline void px_sha256(const uint8_t* data, size_t len, uint8_t out[32]) {
     px_sha256_final(&ctx, out);
 }
 
-/* ==================== Hex & Salted Password Hashing ==================== */
+/* password hashing */
 
 static inline void auth_bytes_to_hex(const uint8_t* bytes, size_t len, char* out_hex) {
     static const char hx[] = "0123456789abcdef";
@@ -391,7 +389,7 @@ static inline bool auth_verify_password(const char* password, const char* salt_h
     return ok;
 }
 
-/* ==================== User Database (/etc/users.db) ==================== */
+/* /etc/users.db */
 
 static inline int auth_append_str(char* buf, int pos, int cap, const char* s) {
     int i = 0;

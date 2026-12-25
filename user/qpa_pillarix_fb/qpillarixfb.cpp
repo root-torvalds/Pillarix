@@ -1,6 +1,7 @@
 #include "qpillarixfb.h"
 #include "../qpa_pillarix/pillarix_sys.h"
 
+#include <QMetaObject>
 #include <QWindow>
 #include <qpa/qwindowsysteminterface.h>
 #include <QtGui/private/qfreetypefontdatabase_p.h>
@@ -11,9 +12,6 @@
 namespace {
 
 static QPillarixFbIntegration* g_fbInstance = nullptr;
-
-static constexpr uint64_t SYS_GET_MOUSE    = 7;
-static constexpr uint64_t SYS_GET_SCANCODE = 19;
 
 struct __attribute__((packed)) RawMouseEv {
     uint32_t type;    /* 1=down, 2=up, 3=move, 5=wheel */
@@ -122,7 +120,11 @@ QPillarixFbIntegration::QPillarixFbIntegration() {
 
 QPillarixFbIntegration::~QPillarixFbIntegration() {
     if (g_fbInstance == this) g_fbInstance = nullptr;
-    delete m_inputTimer;
+    m_inputRunning.store(false, std::memory_order_release);
+    if (m_inputThread.joinable()) {
+        m_inputThread.join();
+    }
+    delete m_inputProxy;
     delete m_fontDb;
 }
 
@@ -132,13 +134,21 @@ QPillarixFbIntegration* QPillarixFbIntegration::instance() {
 
 void QPillarixFbIntegration::initialize() {
     QWindowSystemInterface::handleScreenAdded(m_screen);
+    PillarixSys::setPriority(-1, 0); /* PRIO_INTERACTIVE для композитора/QPA */
 
-    m_inputTimer = new QTimer();
-    m_inputTimer->setInterval(12); /* ~80 Hz отзывчивый опрос ввода */
-    QObject::connect(m_inputTimer, &QTimer::timeout, [this]() {
-        pollInput();
+    m_inputProxy = new QObject();
+    m_inputRunning.store(true, std::memory_order_release);
+    m_inputThread = std::thread([this]() {
+        while (m_inputRunning.load(std::memory_order_acquire)) {
+            int ready = PillarixSys::waitInput(250);
+            if (!m_inputRunning.load(std::memory_order_acquire)) break;
+            if (ready > 0 && m_inputProxy) {
+                QMetaObject::invokeMethod(m_inputProxy, [this]() {
+                    pollInput();
+                }, Qt::QueuedConnection);
+            }
+        }
     });
-    m_inputTimer->start();
 }
 
 bool QPillarixFbIntegration::hasCapability(QPlatformIntegration::Capability cap) const {

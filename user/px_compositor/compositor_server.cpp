@@ -27,7 +27,7 @@ static constexpr int kMaxShellRestarts = 3;
 
 static void comp_log(const char* s) {
     while (s && *s) {
-        syscall3(44, 0x3F8, 1, static_cast<uint64_t>(static_cast<uint8_t>(*s++)));
+        syscall3(SYS_IO_OUT, 0x3F8, 1, static_cast<uint64_t>(static_cast<uint8_t>(*s++)));
     }
 }
 

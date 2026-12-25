@@ -16,6 +16,17 @@ inline int64_t syscall3(uint64_t n, uint64_t a1, uint64_t a2, uint64_t a3) {
     return px_syscall3(n, a1, a2, a3);
 }
 
+inline int waitInput(uint64_t timeoutMs) {
+    return static_cast<int>(syscall3(SYS_WAIT_INPUT, timeoutMs, 0, 0));
+}
+
+inline int setPriority(int tid, int prio) {
+    return static_cast<int>(syscall3(SYS_SET_PRIORITY,
+                                     static_cast<uint64_t>(tid),
+                                     static_cast<uint64_t>(prio),
+                                     0));
+}
+
 inline int shmAlloc(uint64_t size) {
     return static_cast<int>(syscall3(SYS_SHM_ALLOC, size, 0, 0));
 }

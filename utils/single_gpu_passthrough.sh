@@ -284,6 +284,55 @@ VFIO_GPU="vfio-pci,host=${GPU_PCI},bus=gpu_port,addr=0x0,multifunction=on,x-vga=
 EXTRA_AUD=()
 [[ -n "$GPU_AUDIO" ]] && EXTRA_AUD=(-device "vfio-pci,host=${GPU_AUDIO},bus=gpu_port,addr=0x0.1")
 
+# Опциональный проброс реальной мыши/клавиатуры через QEMU input-linux (evdev -> PS/2 гостя).
+# USB-контроллер хоста НЕ отвязывается; при завершении QEMU (или нажатии обоих Ctrl) ввод возвращается хосту.
+EXTRA_INPUT=()
+EVDEV_MOUSE_LIST=()
+EVDEV_KBD_PATH="${EVDEV_KBD:-}"
+
+if [[ -n "${EVDEV_MOUSE:-}" ]]; then
+    IFS=':' read -r -a _raw_mice <<< "$EVDEV_MOUSE"
+    for dev in "${_raw_mice[@]}"; do
+        [[ -n "$dev" ]] && EVDEV_MOUSE_LIST+=("$(readlink -f "$dev" 2>/dev/null || echo "$dev")")
+    done
+else
+    # Пробрасываем ВСЕ найденные мыши (без дубликатов по realpath)
+    declare -A _seen_mice=()
+    for dev in /dev/input/by-id/*-event-mouse; do
+        if [[ -e "$dev" && -r "$dev" ]]; then
+            real_dev="$(readlink -f "$dev")"
+            if [[ -z "${_seen_mice[$real_dev]:-}" ]]; then
+                _seen_mice["$real_dev"]=1
+                EVDEV_MOUSE_LIST+=("$real_dev")
+                log "Найдена мышь: ${dev} -> ${real_dev}"
+            fi
+        fi
+    done
+fi
+
+_m_idx=0
+for dev in "${EVDEV_MOUSE_LIST[@]}"; do
+    if [[ -e "$dev" && -r "$dev" ]]; then
+        log "Проброс мыши #${_m_idx} (input-linux): ${dev}"
+        EXTRA_INPUT+=(-object "input-linux,id=px_mouse_${_m_idx},evdev=${dev}")
+        _m_idx=$((_m_idx + 1))
+    else
+        log "WARNING: мышь недоступна: ${dev}"
+    fi
+done
+if [[ "$_m_idx" -eq 0 ]]; then
+    log "INFO: ни одной доступной мыши не найдено; проброс мыши пропущен."
+fi
+
+if [[ -n "$EVDEV_KBD_PATH" ]]; then
+    if [[ -e "$EVDEV_KBD_PATH" && -r "$EVDEV_KBD_PATH" ]]; then
+        log "Проброс клавиатуры (input-linux): ${EVDEV_KBD_PATH}"
+        EXTRA_INPUT+=(-object "input-linux,id=px_kbd,evdev=${EVDEV_KBD_PATH},grab_all=on,repeat=on")
+    else
+        log "WARNING: EVDEV_KBD не найден или недоступен: ${EVDEV_KBD_PATH}"
+    fi
+fi
+
 QEMU_CMD=(
     qemu-system-x86_64
     -machine q35,accel=kvm
@@ -296,6 +345,7 @@ QEMU_CMD=(
     -device pcie-root-port,id=gpu_port,slot=1,chassis=1,pref64-reserve=16G
     -device "$VFIO_GPU"
     "${EXTRA_AUD[@]}"
+    "${EXTRA_INPUT[@]}"
     -net none
     -serial file:qemu_serial.log
     -cdrom "$ISO_PATH"

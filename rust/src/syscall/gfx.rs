@@ -1,11 +1,14 @@
 use crate::ffi::{
     drawArc, drawChord, drawEllipse, drawLine, drawPie, drawRect, drawRoundedRect, fillEllipse,
     fillRoundedRect, g_screen_h, g_screen_w, measure_text, printf, swapBuffers, swapBuffersRect,
-    user_ptr_ok, virgl_is_pipeline_ready, virgl_present, virgl_surface_blit,
-    virgl_surface_destroy, virgl_surface_upload, virtual_framebuffer, vm_map_user,
+    virgl_is_pipeline_ready, virgl_present, virgl_surface_blit, virgl_surface_destroy,
+    virgl_surface_upload, virtual_framebuffer, vm_map_user,
 };
 
-use super::uaccess::{copy_from_user, copy_user_cstr_truncate, write_to_user};
+use super::uaccess::{
+    copy_bytes_from_user, copy_from_user, copy_user_cstr_truncate, write_to_user, KernelBuf,
+    USER_BOUNCE_STACK_LEN,
+};
 
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -257,21 +260,52 @@ pub(crate) fn virgl_upload(arg: u64) -> i64 {
     let byte_len = last_row
         .saturating_mul(p.stride_px as u64)
         .saturating_mul(4);
-    if byte_len == 0 || unsafe { user_ptr_ok(p.pixels, byte_len) } == 0 {
+    let Ok(len_usize) = usize::try_from(byte_len) else {
+        return -14;
+    };
+    if len_usize == 0 {
         return -14;
     }
-    unsafe {
-        virgl_surface_upload(
-            p.surface_id,
-            p.tex_w,
-            p.tex_h,
-            p.dx,
-            p.dy,
-            p.dw,
-            p.dh,
-            p.pixels as *const u32,
-            p.stride_px,
-        ) as i64
+    if len_usize <= USER_BOUNCE_STACK_LEN {
+        #[repr(C, align(4))]
+        struct AlignedBounce([u8; USER_BOUNCE_STACK_LEN]);
+        let mut sbuf = AlignedBounce([0u8; USER_BOUNCE_STACK_LEN]);
+        if !copy_bytes_from_user(p.pixels, &mut sbuf.0[..len_usize]) {
+            return -14;
+        }
+        unsafe {
+            virgl_surface_upload(
+                p.surface_id,
+                p.tex_w,
+                p.tex_h,
+                p.dx,
+                p.dy,
+                p.dw,
+                p.dh,
+                sbuf.0.as_ptr() as *const u32,
+                p.stride_px,
+            ) as i64
+        }
+    } else {
+        let Some(mut kbuf) = KernelBuf::new_zeroed(len_usize) else {
+            return -12; // -ENOMEM
+        };
+        if !copy_bytes_from_user(p.pixels, kbuf.as_mut_slice()) {
+            return -14;
+        }
+        unsafe {
+            virgl_surface_upload(
+                p.surface_id,
+                p.tex_w,
+                p.tex_h,
+                p.dx,
+                p.dy,
+                p.dw,
+                p.dh,
+                kbuf.as_slice().as_ptr() as *const u32,
+                p.stride_px,
+            ) as i64
+        }
     }
 }
 

@@ -127,7 +127,7 @@ pub fn dir_format(
     names: &[&[u8]],
     inodes: &[u32],
     types: &[u8],
-) {
+) -> Result<(), i32> {
     let mut buf = [0u8; EXT4_BLOCK_SIZE];
     let mut offset = 0usize;
 
@@ -155,7 +155,10 @@ pub fn dir_format(
         offset = put_entry(&mut buf, offset, inodes[i], types[i], names[i], rec_len);
     }
 
-    let _ = write_block(block, &buf);
+    if !write_block(block, &buf) {
+        return Err(EXT4_E_IO);
+    }
+    Ok(())
 }
 
 pub fn ext4_ls(path: &str, x: i32, y: i32) -> i32 {

@@ -1,7 +1,7 @@
 use super::io::{read_block, write_block};
 use super::{
     EXT4_ALLOC_START_BLOCK, EXT4_BLOCKS_TOTAL, EXT4_BLOCK_BITMAP_BLOCK, EXT4_BLOCK_SIZE,
-    EXT4_FIRST_FREE_INO, EXT4_INODE_BITMAP_BLOCK, EXT4_INODE_COUNT,
+    EXT4_E_IO, EXT4_FIRST_FREE_INO, EXT4_INODE_BITMAP_BLOCK, EXT4_INODE_COUNT,
 };
 
 pub fn alloc_block() -> Option<u32> {
@@ -48,14 +48,14 @@ pub fn alloc_blocks(count: u32) -> Option<u32> {
 }
 
 /// Освобождает `count` непрерывных блоков данных.
-pub fn free_blocks(start: u32, count: u32) {
+pub fn free_blocks(start: u32, count: u32) -> Result<(), i32> {
     if count == 0 {
-        return;
+        return Ok(());
     }
 
     let mut bitmap = [0u8; EXT4_BLOCK_SIZE];
     if !read_block(EXT4_BLOCK_BITMAP_BLOCK, &mut bitmap) {
-        return;
+        return Err(EXT4_E_IO);
     }
 
     for k in 0..count {
@@ -64,7 +64,10 @@ pub fn free_blocks(start: u32, count: u32) {
             bitmap[(blk / 8) as usize] &= !(1u8 << (blk % 8));
         }
     }
-    let _ = write_block(EXT4_BLOCK_BITMAP_BLOCK, &bitmap);
+    if !write_block(EXT4_BLOCK_BITMAP_BLOCK, &bitmap) {
+        return Err(EXT4_E_IO);
+    }
+    Ok(())
 }
 
 /// Выделяет свободный inode из битовой карты.
@@ -91,15 +94,18 @@ pub fn alloc_inode() -> Option<u32> {
 }
 
 /// Сбрасывает бит в блоке битовой карты.
-pub fn bitmap_clear_bit(bitmap_block: u32, bit_index: u32) {
+pub fn bitmap_clear_bit(bitmap_block: u32, bit_index: u32) -> Result<(), i32> {
     let byte_idx = (bit_index / 8) as usize;
     if byte_idx >= EXT4_BLOCK_SIZE {
-        return;
+        return Err(EXT4_E_IO);
     }
     let mut bm = [0u8; EXT4_BLOCK_SIZE];
     if !read_block(bitmap_block, &mut bm) {
-        return;
+        return Err(EXT4_E_IO);
     }
     bm[byte_idx] &= !(1u8 << (bit_index % 8));
-    let _ = write_block(bitmap_block, &bm);
+    if !write_block(bitmap_block, &bm) {
+        return Err(EXT4_E_IO);
+    }
+    Ok(())
 }

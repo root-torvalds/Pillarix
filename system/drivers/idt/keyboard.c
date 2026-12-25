@@ -18,6 +18,12 @@ spinlock_t kbd_lock = SPINLOCK_INIT;
 
 void keyboard_handler_c(void) {
     uint64_t flags = spin_lock_irqsave(&kbd_lock);
+    uint8_t status = inb(0x64);
+    if ((status & 0x21U) != 0x01U) {
+        spin_unlock_irqrestore(&kbd_lock, flags);
+        send_apic_eoi();
+        return;
+    }
     uint8_t scancode = inb(0x60);
 
     int next_head = (kbd_head + 1) % KBD_BUFFER_SIZE;
@@ -28,4 +34,5 @@ void keyboard_handler_c(void) {
     spin_unlock_irqrestore(&kbd_lock, flags);
 
     send_apic_eoi();
+    input_wake_all();
 }

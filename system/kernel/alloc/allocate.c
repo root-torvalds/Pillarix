@@ -50,13 +50,12 @@ static struct block_meta *free_bins[NUM_BINS];
 static uint64_t bin_bitmap = 0;
 static CpuMagazine cpu_mags[MAX_CPUS];
 
-/* Отображает выровненный размер (>= 16) в индекс корзины [0 .. NUM_BINS - 1] */
 static inline int size_to_bin(unsigned long sz) {
     if (sz <= 256UL) {
-        /* 16, 32, 48, ..., 256 -> корзины 0..15 */
+        /* 16..256 -> 0..15 */
         return (int)((sz - 16UL) >> 4);
     }
-    /* Степени двойки + полушаги начиная с 256 -> корзины 16..43 */
+    /* pow2 + half-steps from 256 -> 16..43 */
     unsigned int msb = 63U - (unsigned int)__builtin_clzll((unsigned long long)sz);
     unsigned long half = 1UL << (msb - 1U);
     int sub = (sz & half) ? 1 : 0;
@@ -131,7 +130,7 @@ static inline void bin_remove(struct block_meta *b) {
     }
 }
 
-/* Вызывать только с удержанным heap_lock */
+/* holds heap_lock */
 static struct block_meta *coalesce_and_insert_locked(struct block_meta *block) {
     if (block->phys_next && block->phys_next->state == BLK_MAGIC_FREE) {
         struct block_meta *next = block->phys_next;
@@ -158,7 +157,7 @@ static struct block_meta *coalesce_and_insert_locked(struct block_meta *block) {
     return block;
 }
 
-/* Вызывать только с удержанным heap_lock */
+/* holds heap_lock */
 static struct block_meta *global_alloc_locked(unsigned long req) {
     int min_bin = size_to_bin(req);
     uint64_t mask = bin_bitmap & (~0ULL << min_bin);
@@ -170,7 +169,7 @@ static struct block_meta *global_alloc_locked(unsigned long req) {
     int first_bin = __builtin_ctzll(mask);
 
     if (first_bin == min_bin) {
-        /* Просматриваем точную корзину на небольшую глубину, иначе переходим к следующей */
+
         struct block_meta *cur = free_bins[first_bin];
         int steps = 0;
         while (cur && steps < 16) {
@@ -184,7 +183,7 @@ static struct block_meta *global_alloc_locked(unsigned long req) {
         if (!chosen) {
             uint64_t higher = mask & ~(1ULL << first_bin);
             if (!higher) {
-                /* Досматриваем остаток first_bin, если более крупной корзины нет */
+
                 while (cur) {
                     if (cur->size >= req) {
                         chosen = cur;
@@ -332,7 +331,7 @@ void *malloc(unsigned long size) {
             }
             spin_unlock_irqrestore(&mag->lock, mflags);
 
-            /* Пакетное пополнение из глобальной раздельной кучи */
+            /* refill from global heap */
             struct block_meta *batch[MAG_BATCH];
             int got = 0;
             uint64_t hflags = spin_lock_irqsave(&heap_lock);
@@ -396,7 +395,7 @@ void free(void *ptr) {
                 return;
             }
 
-            /* Сбрасываем половину кэш-магазина обратно в глобальную кучу */
+            /* flush half back to global heap */
             struct block_meta *flush[MAG_BATCH];
             int nflush = 0;
             while (nflush < MAG_BATCH && mag->count[cls] > 0) {
@@ -454,7 +453,7 @@ void *realloc(void *ptr, unsigned long new_size) {
         return ptr;
     }
 
-    /* Пробуем расширение на месте за счет следующего свободного физического соседа */
+    /* try in-place grow into next free block */
     uint64_t flags = spin_lock_irqsave(&heap_lock);
     if (block->phys_next && block->phys_next->state == BLK_MAGIC_FREE) {
         unsigned long combined = block->size + sizeof(struct block_meta) + block->phys_next->size;

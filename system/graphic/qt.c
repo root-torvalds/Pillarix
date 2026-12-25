@@ -2,6 +2,29 @@
 #include "../kernel/kernel/kernel.h"
 
 static spinlock_t gfx_swap_lock = SPINLOCK_INIT;
+static ticket_lock_t gfx_copy_lock = TICKET_LOCK_INIT;
+
+static inline void fb_copy_row_masked(uint32_t* dst, const uint32_t* src, uint32_t count) {
+    const uint64_t mask64 = 0x00FFFFFF00FFFFFFULL;
+    uint32_t i = 0;
+
+    if ((((uintptr_t)dst ^ (uintptr_t)src) & 7u) == 0) {
+        if (((uintptr_t)dst & 7u) != 0 && count > 0) {
+            dst[0] = src[0] & 0x00FFFFFFu;
+            i = 1;
+        }
+        uint64_t* dst64 = (uint64_t*)(dst + i);
+        const uint64_t* src64 = (const uint64_t*)(src + i);
+        uint32_t pairs = (count - i) >> 1;
+        for (uint32_t p = 0; p < pairs; p++) {
+            dst64[p] = src64[p] & mask64;
+        }
+        i += pairs << 1;
+    }
+    for (; i < count; i++) {
+        dst[i] = src[i] & 0x00FFFFFFu;
+    }
+}
 
 #define QT_ABSOLUTE_SIZE 0
 #define QT_RELATIVE_SIZE 1
@@ -47,14 +70,14 @@ EFIAPI void swapBuffers(EFI_GRAPHICS_OUTPUT_PROTOCOL *gop) {
     (void)gop;
     if (!virtual_framebuffer) return;
 
-    /* Быстрый 3D-путь: если кадр растеризован на VirtIO GPU (VirGL), делаем RESOURCE_FLUSH */
+    /* VirGL path */
     if (virgl_consume_gpu_dirty()) {
         if (virgl_present(0, 0, g_screen_w, g_screen_h) == 0) {
             return;
         }
     }
 
-    /* Быстрый 2D-путь: вывод кадра px_compositor/Qt6 из virtual_framebuffer через VirtIO GPU DMA */
+    /* 2D DMA path */
     if (virtio_gpu_hw_scanout_active()) {
         virgl_notify_cpu_scanout();
         if (display_manager_update_region(0, 0, g_screen_w, g_screen_h) == 0) {
@@ -62,20 +85,18 @@ EFIAPI void swapBuffers(EFI_GRAPHICS_OUTPUT_PROTOCOL *gop) {
         }
     }
 
-    /* Резервный путь для ранней загрузки (до запуска virtio_drv) */
-    if (!real_framebuffer) return;
+    /* early boot fallback */
     uint64_t flags = spin_lock_irqsave(&gfx_swap_lock);
-
-    UINT32* src = (UINT32*)virtual_framebuffer;
-    for (UINT32 i = 0; i < g_screen_w * g_screen_h; i++) {
-        UINT32 color = src[i];
-        UINT8 r = (color >> 16) & 0xFF;
-        UINT8 g = (color >> 8) & 0xFF;
-        UINT8 b = color & 0xFF;
-
-        real_framebuffer[i] = (r << 16) | (g << 8) | b;
-    }
+    uint32_t* dst = real_framebuffer;
+    const uint32_t* src = (const uint32_t*)virtual_framebuffer;
+    uint32_t w = g_screen_w;
+    uint32_t h = g_screen_h;
     spin_unlock_irqrestore(&gfx_swap_lock, flags);
+    if (!dst || !src || w == 0 || h == 0) return;
+
+    ticket_lock(&gfx_copy_lock);
+    fb_copy_row_masked(dst, src, w * h);
+    ticket_unlock(&gfx_copy_lock);
 }
 
 EFIAPI void swapBuffersRect(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
@@ -84,14 +105,14 @@ EFIAPI void swapBuffersRect(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
     if (x + w > g_screen_w) w = g_screen_w - x;
     if (y + h > g_screen_h) h = g_screen_h - y;
 
-    /* Быстрый 3D-путь: частичный flush области, если были VirGL-вызовы */
+    /* VirGL partial flush */
     if (virgl_consume_gpu_dirty()) {
         if (virgl_present(x, y, w, h) == 0) {
             return;
         }
     }
 
-    /* Быстрый 2D-путь: частичный перенос области px_compositor/Qt6 (zero-copy DMA) */
+    /* 2D partial DMA */
     if (virtio_gpu_hw_scanout_active()) {
         virgl_notify_cpu_scanout();
         if (display_manager_update_region(x, y, w, h) == 0) {
@@ -99,18 +120,20 @@ EFIAPI void swapBuffersRect(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
         }
     }
 
-    /* Резервный путь для ранней загрузки (до запуска virtio_drv) */
-    if (!real_framebuffer) return;
+    /* early boot fallback */
     uint64_t flags = spin_lock_irqsave(&gfx_swap_lock);
-
-    UINT32* src = (UINT32*)virtual_framebuffer;
-    for (uint32_t py = y; py < y + h; py++) {
-        uint32_t row_off = py * g_screen_w + x;
-        for (uint32_t px = 0; px < w; px++) {
-            real_framebuffer[row_off + px] = src[row_off + px] & 0x00FFFFFFu;
-        }
-    }
+    uint32_t* dst = real_framebuffer;
+    const uint32_t* src = (const uint32_t*)virtual_framebuffer;
+    uint32_t screen_w = g_screen_w;
     spin_unlock_irqrestore(&gfx_swap_lock, flags);
+    if (!dst || !src || screen_w == 0) return;
+
+    ticket_lock(&gfx_copy_lock);
+    for (uint32_t py = y; py < y + h; py++) {
+        uint32_t row_off = py * screen_w + x;
+        fb_copy_row_masked(dst + row_off, src + row_off, w);
+    }
+    ticket_unlock(&gfx_copy_lock);
 }
 
 EFIAPI void drawPoint(uint32_t x, uint32_t y, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
@@ -163,13 +186,13 @@ void drawLine(int x0, int y0, int x1, int y1,
         return;
     }
 
-    /* Фиксированная точка 16.16 */
+    /* 16.16 fixed */
     int32_t gradient = (dy << 16) / dx;
     int32_t intery = (y0 << 16);
 
     for (int x = x0; x <= x1; x++) {
         int y = intery >> 16;
-        uint8_t frac = (intery >> 8) & 0xFF; /* дробная часть 0..255 */
+        uint8_t frac = (intery >> 8) & 0xFF;
 
         uint8_t a1 = ((uint32_t)(255 - frac) * a) / 255;
         uint8_t a2 = ((uint32_t)frac * a) / 255;
@@ -241,16 +264,16 @@ void drawEllipse(int x, int y, int width, int height,
         if (virgl_draw_ellipse(x, y, width, height, r, g, b, a, 0) == 0) return;
     }
 
-    /* Работаем в удвоенных координатах, чтобы избежать половинок для четных размеров */
-    int64_t rx = width;   /* 2 * полуось A */
-    int64_t ry = height;  /* 2 * полуось B */
+    /* 2x coords to avoid half-pixels */
+    int64_t rx = width;
+    int64_t ry = height;
     int64_t cx = 2 * x + width - 1;
     int64_t cy = 2 * y + height - 1;
 
     int64_t rx2 = rx * rx;
     int64_t ry2 = ry * ry;
     int64_t target = rx2 * ry2;
-    /* Градиент на границе эллипса для толщины ~1px */
+
     int64_t norm = 2 * isqrt64((uint64_t)(rx2 * ry2 * (rx2 + ry2)));
     if (norm == 0) norm = 1;
 
@@ -263,7 +286,6 @@ void drawEllipse(int x, int y, int width, int height,
             int64_t diff = val - target;
             if (diff < 0) diff = -diff;
 
-            /* Расстояние в субпикселях (0..256) от идеальной кривой */
             int64_t dist = (diff * 256) / norm;
             if (dist < 256) {
                 uint8_t alpha = (uint8_t)(((256 - dist) * a) / 256);
@@ -275,7 +297,6 @@ void drawEllipse(int x, int y, int width, int height,
     }
 }
 
-/* Залитый эллипс (и круг) со сглаживанием границы через альфа-канал */
 void fillEllipse(int x, int y, int width, int height,
                  uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
     if (width <= 0 || height <= 0 || a == 0) return;
@@ -312,7 +333,7 @@ void fillEllipse(int x, int y, int width, int height,
     }
 }
 
-/* Таблица sin(deg) * 65536 для углов 0..90 градусов */
+/* sin * 65536, 0..90 deg */
 static const int32_t sin_table_90[91] = {
         0,  1144,  2287,  3430,  4572,  5712,  6850,  7987,  9121, 10252,
     11380, 12505, 13626, 14742, 15855, 16962, 18064, 19161, 20252, 21336,
@@ -326,7 +347,6 @@ static const int32_t sin_table_90[91] = {
     65536
 };
 
-/* Угол передаётся в 1/16 градуса, возвращает sin * 65536 */
 static int32_t isin16(int angle16) {
     angle16 %= 5760;
     if (angle16 < 0) angle16 += 5760;
@@ -353,9 +373,8 @@ static int32_t icos16(int angle16) {
     return isin16(angle16 + 1440);
 }
 
-/* Возвращает математический угол точки (dx, -dy) в 1/16 градуса [0..5759] */
 static int iatan2_16(int64_t dx, int64_t dy_screen) {
-    int64_t dy = -dy_screen; /* В Qt 0 град. справа, 90 град. сверху */
+    int64_t dy = -dy_screen;
     if (dx == 0 && dy == 0) return 0;
 
     int64_t ax = dx < 0 ? -dx : dx;
@@ -377,7 +396,6 @@ static int iatan2_16(int64_t dx, int64_t dy_screen) {
     return angle < 0 ? angle + 5760 : angle;
 }
 
-/* Проверка попадания угла в диапазон [startAngle, startAngle + spanAngle] */
 static int angle_in_span(int ang, int start, int span) {
     if (span >= 5760 || span <= -5760) return 1;
     if (span == 0) return 0;
@@ -393,7 +411,6 @@ static int angle_in_span(int ang, int start, int span) {
     }
 }
 
-/* Прямоугольник со скруглёнными углами (контур со сглаживанием) */
 void drawRoundedRect(int x, int y, int width, int height,
                      int xRadius, int yRadius, int mode,
                      uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
@@ -421,7 +438,6 @@ void drawRoundedRect(int x, int y, int width, int height,
         return;
     }
 
-    /* Прямые участки сторон */
     if (width - 2 * rx > 0) {
         drawRect(x + rx, y, width - 2 * rx, 1, r, g, b, a);
         drawRect(x + rx, y + height - 1, width - 2 * rx, 1, r, g, b, a);
@@ -431,7 +447,6 @@ void drawRoundedRect(int x, int y, int width, int height,
         drawRect(x + width - 1, y + ry, 1, height - 2 * ry, r, g, b, a);
     }
 
-    /* 4 сглаженные четверти эллипса для углов */
     int64_t rx2 = (int64_t)(2 * rx) * (2 * rx);
     int64_t ry2 = (int64_t)(2 * ry) * (2 * ry);
     int64_t target = rx2 * ry2;
@@ -470,7 +485,6 @@ void drawRoundedRect(int x, int y, int width, int height,
     }
 }
 
-/* Залитый прямоугольник со скруглёнными углами со сглаживанием */
 void fillRoundedRect(int x, int y, int width, int height,
                      int xRadius, int yRadius, int mode,
                      uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
@@ -495,17 +509,15 @@ void fillRoundedRect(int x, int y, int width, int height,
         return;
     }
 
-    /* Центральная горизонтальная полоса */
     if (height - 2 * ry > 0) {
         drawRect(x, y + ry, width, height - 2 * ry, r, g, b, a);
     }
-    /* Верхний и нижний центральные прямоугольники между углами */
+
     if (width - 2 * rx > 0) {
         drawRect(x + rx, y, width - 2 * rx, ry, r, g, b, a);
         drawRect(x + rx, y + height - ry, width - 2 * rx, ry, r, g, b, a);
     }
 
-    /* 4 залитых сглаженных сектора для углов */
     int64_t rx2 = (int64_t)(2 * rx) * (2 * rx);
     int64_t ry2 = (int64_t)(2 * ry) * (2 * ry);
     int64_t target = rx2 * ry2;
@@ -544,7 +556,6 @@ void fillRoundedRect(int x, int y, int width, int height,
     }
 }
 
-/* Дуга (контур со сглаживанием) */
 void drawArc(int x, int y, int width, int height,
              int startAngle, int spanAngle,
              uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
@@ -585,7 +596,6 @@ void drawArc(int x, int y, int width, int height,
     }
 }
 
-/* Залитый сглаженный сектор круга */
 void drawPie(int x, int y, int width, int height,
              int startAngle, int spanAngle,
              uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
@@ -626,7 +636,6 @@ void drawPie(int x, int y, int width, int height,
         }
     }
 
-    /* Сглаживаем прямые радиальные стороны сектора */
     if (spanAngle < 5760 && spanAngle > -5760) {
         int endAngle = startAngle + spanAngle;
         int x0 = (int)(cx >> 1);
@@ -641,7 +650,6 @@ void drawPie(int x, int y, int width, int height,
     }
 }
 
-/* Хорда (сегмент эллипса с заливкой и сглаживанием) */
 void drawChord(int x, int y, int width, int height,
                int startAngle, int spanAngle,
                uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
@@ -661,20 +669,17 @@ void drawChord(int x, int y, int width, int height,
     int64_t norm = 2 * isqrt64((uint64_t)(rx2 * ry2 * (rx2 + ry2)));
     if (norm == 0) norm = 1;
 
-    /* Вычисляем концы хорды в удвоенных координатах */
     int endAngle = startAngle + spanAngle;
     int64_t px1 = cx + (((int64_t)width * icos16(startAngle)) >> 16);
     int64_t py1 = cy - (((int64_t)height * isin16(startAngle)) >> 16);
     int64_t px2 = cx + (((int64_t)width * icos16(endAngle)) >> 16);
     int64_t py2 = cy - (((int64_t)height * isin16(endAngle)) >> 16);
 
-    /* Вектор секущей линии и её длина для субпиксельного сглаживания */
     int64_t ldx = px2 - px1;
     int64_t ldy = py2 - py1;
     int64_t line_len = (int64_t)isqrt64((uint64_t)(ldx * ldx + ldy * ldy));
     if (line_len == 0) line_len = 1;
 
-    /* Определяем знак полуплоскости для средней точки дуги */
     int midAngle = startAngle + spanAngle / 2;
     int64_t mx = cx + (((int64_t)width * icos16(midAngle)) >> 16);
     int64_t my = cy - (((int64_t)height * isin16(midAngle)) >> 16);
@@ -689,17 +694,16 @@ void drawChord(int x, int y, int width, int height,
             int64_t val = dx * dx * ry2 + dy2_rx2;
 
             if (val <= target + norm) {
-                /* Знаковое расстояние до хорды (в удвоенных пикселях, 2 ед. = 1 px) */
+
                 int64_t cross = sign * (ldx * (2 * py - py1) - ldy * (2 * px - px1));
                 if (cross >= -2 * line_len) {
                     uint8_t alpha = a;
 
-                    /* Сглаживание вдоль дуги */
                     if (val > target) {
                         int64_t dist = ((val - target) * 256) / norm;
                         alpha = (uint8_t)(((256 - dist) * alpha) / 256);
                     }
-                    /* Сглаживание вдоль прямой хорды */
+
                     if (cross < 0) {
                         int64_t ldist = (-cross * 256) / (2 * line_len);
                         if (ldist >= 256) alpha = 0;

@@ -4,5 +4,6 @@
 
 iso_root/
 busybox/
+tests/
 
 ARCHITECTURE.md

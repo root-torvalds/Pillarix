@@ -8,6 +8,7 @@
 #include <QPaintEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QRegion>
 #include <QtMath>
 #include <cmath>
 
@@ -17,28 +18,45 @@ constexpr int SC_LALT_MAKE  = 0x38;
 constexpr int SC_LALT_BREAK = 0xB8;
 constexpr int SC_F4         = 0x3E;
 
+constexpr int kMaxDirtyRects = 8;
+
 struct GpuSurfCacheEntry {
     const uint8_t* ptr = nullptr;
     int w = 0;
     int h = 0;
-    QRect dirty;
+    QRegion dirty;
     bool uploaded = false;
 };
 
 static QHash<uint32_t, GpuSurfCacheEntry> g_gpuSurfs;
 
-static void gpuMarkWindowDamage(CompositorServer* server, const QRect& screenRect) {
-    if (!server) return;
+static void gpuAddDirtyRect(GpuSurfCacheEntry& e, const QRect& r) {
+    if (r.isEmpty()) return;
+    e.dirty += r;
+    if (e.dirty.rectCount() > kMaxDirtyRects) {
+        e.dirty = QRegion(e.dirty.boundingRect());
+    }
+}
+
+static void gpuMarkWindowDamage(CompositorServer* server, const QRegion& screenRegion) {
+    if (!server || screenRegion.isEmpty()) return;
+    QRegion work = (screenRegion.rectCount() > kMaxDirtyRects)
+                       ? QRegion(screenRegion.boundingRect())
+                       : screenRegion;
     auto markIfHit = [&](ClientWindow* w) {
         if (!w || w->surface.isNull()) return;
-        QRect cr = w->clientRect();
-        QRect hit = cr.intersected(screenRect);
-        if (hit.isEmpty()) return;
-        QRect local(hit.x() - cr.x(), hit.y() - cr.y(), hit.width(), hit.height());
-        local = local.intersected(QRect(0, 0, w->surface.width(), w->surface.height()));
-        if (local.isEmpty()) return;
-        GpuSurfCacheEntry& e = g_gpuSurfs[w->serverWinId];
-        e.dirty = e.dirty.isEmpty() ? local : e.dirty.united(local);
+        const QRect cr = w->clientRect();
+        const QRect bounds(0, 0, w->surface.width(), w->surface.height());
+        GpuSurfCacheEntry* entry = nullptr;
+        for (const QRect& sr : work) {
+            QRect hit = cr.intersected(sr);
+            if (hit.isEmpty()) continue;
+            QRect local(hit.x() - cr.x(), hit.y() - cr.y(), hit.width(), hit.height());
+            local = local.intersected(bounds);
+            if (local.isEmpty()) continue;
+            if (!entry) entry = &g_gpuSurfs[w->serverWinId];
+            gpuAddDirtyRect(*entry, local);
+        }
     };
     markIfHit(server->desktopWindow());
     markIfHit(server->panelWindow());
@@ -63,27 +81,33 @@ static bool gpuSyncAndBlit(ClientWindow* win, const QPoint& dstPos, int maxW, in
         e.ptr = img.constBits();
         e.w = sw;
         e.h = sh;
-        e.dirty = QRect(0, 0, sw, sh);
+        e.dirty = QRegion(QRect(0, 0, sw, sh));
         e.uploaded = true;
     }
 
     if (!e.dirty.isEmpty()) {
-        QRect d = e.dirty.intersected(QRect(0, 0, sw, sh));
-        if (!d.isEmpty()) {
-            if (PillarixSys::virglUploadSurface(
-                    win->serverWinId,
-                    static_cast<uint32_t>(sw),
-                    static_cast<uint32_t>(sh),
-                    static_cast<uint32_t>(d.x()),
-                    static_cast<uint32_t>(d.y()),
-                    static_cast<uint32_t>(d.width()),
-                    static_cast<uint32_t>(d.height()),
-                    img.constBits(),
-                    stridePx) != 0) {
-                return false;
+        QRegion clipped = e.dirty.intersected(QRect(0, 0, sw, sh));
+        auto uploadRect = [&](const QRect& d) -> bool {
+            if (d.isEmpty()) return true;
+            return PillarixSys::virglUploadSurface(
+                       win->serverWinId,
+                       static_cast<uint32_t>(sw),
+                       static_cast<uint32_t>(sh),
+                       static_cast<uint32_t>(d.x()),
+                       static_cast<uint32_t>(d.y()),
+                       static_cast<uint32_t>(d.width()),
+                       static_cast<uint32_t>(d.height()),
+                       img.constBits(),
+                       stridePx) == 0;
+        };
+        if (clipped.rectCount() > kMaxDirtyRects) {
+            if (!uploadRect(clipped.boundingRect())) return false;
+        } else {
+            for (const QRect& d : clipped) {
+                if (!uploadRect(d)) return false;
             }
         }
-        e.dirty = QRect();
+        e.dirty = QRegion();
     }
 
     int bw = (maxW > 0 && maxW < sw) ? maxW : sw;
@@ -141,12 +165,71 @@ static void gpuDrawLineColor(int x1, int y1, int x2, int y2, const QColor& c) {
         static_cast<uint8_t>(c.blue()),
         static_cast<uint8_t>(c.alpha()));
 }
+static void drawSoftwareCursorGpu(const QPoint& pos) {
+    static const char kCursor[16][16] = {
+        {1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0}, {1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0},
+        {1,2,1,0,0,0,0,0,0,0,0,0,0,0,0,0}, {1,2,2,1,0,0,0,0,0,0,0,0,0,0,0,0},
+        {1,2,2,2,1,0,0,0,0,0,0,0,0,0,0,0}, {1,2,2,2,2,1,0,0,0,0,0,0,0,0,0,0},
+        {1,2,2,2,2,2,1,0,0,0,0,0,0,0,0,0}, {1,2,2,2,2,2,2,1,0,0,0,0,0,0,0,0},
+        {1,2,2,2,2,2,2,2,1,0,0,0,0,0,0,0}, {1,2,2,2,2,2,1,1,1,1,0,0,0,0,0,0},
+        {1,2,2,1,2,2,1,0,0,0,0,0,0,0,0,0}, {1,2,1,0,1,2,2,1,0,0,0,0,0,0,0,0},
+        {1,1,0,0,1,2,2,1,0,0,0,0,0,0,0,0}, {0,0,0,0,0,1,2,2,1,0,0,0,0,0,0,0},
+        {0,0,0,0,0,1,2,2,1,0,0,0,0,0,0,0}, {0,0,0,0,0,0,1,1,0,0,0,0,0,0,0,0}
+    };
+    const QColor cOut(0, 0, 0, 255);
+    const QColor cFill(255, 255, 255, 255);
+    const int bx = pos.x();
+    const int by = pos.y();
+    for (int y = 0; y < 16; ++y) {
+        int x = 0;
+        while (x < 16) {
+            char v = kCursor[y][x];
+            if (v == 0) { ++x; continue; }
+            int x0 = x;
+            while (x < 16 && kCursor[y][x] == v) ++x;
+            gpuFillColorRect(QRect(bx + x0, by + y, x - x0, 1), v == 1 ? cOut : cFill);
+        }
+    }
+}
+
+static void drawSoftwareCursorCpu(QPainter& p, const QPoint& pos) {
+    static const char kCursor[16][16] = {
+        {1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0}, {1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0},
+        {1,2,1,0,0,0,0,0,0,0,0,0,0,0,0,0}, {1,2,2,1,0,0,0,0,0,0,0,0,0,0,0,0},
+        {1,2,2,2,1,0,0,0,0,0,0,0,0,0,0,0}, {1,2,2,2,2,1,0,0,0,0,0,0,0,0,0,0},
+        {1,2,2,2,2,2,1,0,0,0,0,0,0,0,0,0}, {1,2,2,2,2,2,2,1,0,0,0,0,0,0,0,0},
+        {1,2,2,2,2,2,2,2,1,0,0,0,0,0,0,0}, {1,2,2,2,2,2,1,1,1,1,0,0,0,0,0,0},
+        {1,2,2,1,2,2,1,0,0,0,0,0,0,0,0,0}, {1,2,1,0,1,2,2,1,0,0,0,0,0,0,0,0},
+        {1,1,0,0,1,2,2,1,0,0,0,0,0,0,0,0}, {0,0,0,0,0,1,2,2,1,0,0,0,0,0,0,0},
+        {0,0,0,0,0,1,2,2,1,0,0,0,0,0,0,0}, {0,0,0,0,0,0,1,1,0,0,0,0,0,0,0,0}
+    };
+    const int bx = pos.x();
+    const int by = pos.y();
+    p.save();
+    p.setRenderHint(QPainter::Antialiasing, false);
+    for (int y = 0; y < 16; ++y) {
+        int x = 0;
+        while (x < 16) {
+            char v = kCursor[y][x];
+            if (v == 0) { ++x; continue; }
+            int x0 = x;
+            while (x < 16 && kCursor[y][x] == v) ++x;
+            p.fillRect(bx + x0, by + y, x - x0, 1, v == 1 ? Qt::black : Qt::white);
+        }
+    }
+    p.restore();
+}
+
 } // namespace
 
 CompositorView::CompositorView(CompositorServer* server, QWidget* parent)
     : QWidget(parent), m_server(server) {
     setAttribute(Qt::WA_OpaquePaintEvent, true);
     setAttribute(Qt::WA_NoSystemBackground, true);
+    m_virglActive = PillarixSys::virglActive();
+    for (const char* msg = "[px_comp] sw_cursor=1\n"; *msg; ++msg) {
+        PillarixSys::syscall3(SYS_IO_OUT, 0x3F8, 1, static_cast<uint64_t>(static_cast<uint8_t>(*msg)));
+    }
     resize(m_server->screenSize());
 
     connect(m_server, &CompositorServer::damage, this, [this](const QRect& r) {
@@ -199,7 +282,6 @@ void CompositorView::drawLoadingIndicator(QPainter& p) {
 
     const QPointF c = QRectF(rect()).center();
 
-    /* Чистый заголовок ОС */
     QFont f = p.font();
     f.setPixelSize(30);
     f.setWeight(QFont::Medium);
@@ -209,7 +291,7 @@ void CompositorView::drawLoadingIndicator(QPainter& p) {
     p.drawText(QRectF(c.x() - 170.0, c.y() - 62.0, 340.0, 44.0), Qt::AlignCenter,
                QStringLiteral("PILLARIX"));
 
-    /* Сглаженный белый спиннер в стиле Windows 11 (непрерывное время, 60 FPS) */
+    /* boot spinner */
     const qreal rad = 18.0;
     const QRectF arcRect(c.x() - rad, c.y() + 14.0, rad * 2.0, rad * 2.0);
     const qreal penW = 3.0;
@@ -218,7 +300,6 @@ void CompositorView::drawLoadingIndicator(QPainter& p) {
     p.setPen(QPen(QColor(255, 255, 255, 24), penW, Qt::SolidLine, Qt::RoundCap));
     p.drawEllipse(arcRect);
 
-    /* Плавное вращение + дыхание дуги, как в загрузочном кольце Windows 11 */
     const qreal rotDeg = std::fmod(m_spinTimeSec * 290.0, 360.0);
     const qreal breath = 0.5 - 0.5 * qCos(m_spinTimeSec * 3.1);
     const qreal spanDeg = 55.0 + 180.0 * breath;
@@ -296,7 +377,7 @@ void CompositorView::drawManagedWindow(QPainter& p, ClientWindow* win, bool focu
     p.save();
     p.setRenderHint(QPainter::Antialiasing, true);
 
-    /* Мягкая тень (3 прохода, быстро на CPU) */
+    /* 3-pass shadow */
     if (!win->maximized) {
         int layers = focused ? 3 : 2;
         for (int i = layers; i >= 1; --i) {
@@ -308,7 +389,6 @@ void CompositorView::drawManagedWindow(QPainter& p, ClientWindow* win, bool focu
         }
     }
 
-    /* Тело окна */
     QPainterPath framePath;
     framePath.addRoundedRect(QRectF(g), rad, rad);
     p.setClipPath(framePath);
@@ -320,7 +400,6 @@ void CompositorView::drawManagedWindow(QPainter& p, ClientWindow* win, bool focu
                    focused ? PxTheme::titleActive() : PxTheme::titleInactive());
         p.fillRect(QRect(g.x(), g.y() + th - 1, g.width(), 1), PxTheme::panelBorder());
 
-        /* Заголовок */
         QFont f = p.font();
         f.setPixelSize(13);
         f.setWeight(focused ? QFont::DemiBold : QFont::Normal);
@@ -330,7 +409,6 @@ void CompositorView::drawManagedWindow(QPainter& p, ClientWindow* win, bool focu
         p.drawText(titleRect, Qt::AlignVCenter | Qt::AlignLeft,
                    win->title.isEmpty() ? QStringLiteral("Application") : win->title);
 
-        /* Кнопки - □ × */
         auto drawBtn = [&](TitleBtn b) {
             QRect br = titleButtonRect(win, b);
             bool hov = (m_hoverWin == win && m_hoverBtn == b);
@@ -361,7 +439,6 @@ void CompositorView::drawManagedWindow(QPainter& p, ClientWindow* win, bool focu
         drawBtn(BtnClose);
     }
 
-    /* Клиентский буфер */
     QRect cr = win->clientRect();
     if (!win->surface.isNull()) {
         p.setRenderHint(QPainter::Antialiasing, false);
@@ -370,7 +447,6 @@ void CompositorView::drawManagedWindow(QPainter& p, ClientWindow* win, bool focu
         p.setRenderHint(QPainter::Antialiasing, true);
     }
 
-    /* Обводка окна */
     p.setClipping(false);
     p.setBrush(Qt::NoBrush);
     p.setPen(QPen(focused ? PxTheme::borderActive() : PxTheme::borderInactive(), 1.0));
@@ -381,8 +457,8 @@ void CompositorView::drawManagedWindow(QPainter& p, ClientWindow* win, bool focu
 void CompositorView::paintEvent(QPaintEvent* ev) {
     const QRect clip = ev->rect();
 
-    /* Путь VirtIO GPU (VirGL): композитинг слоёв и декораций окон выполняется на GPU */
-    if (isShellReady() && PillarixSys::virglActive()) {
+    /* VirGL path */
+    if (isShellReady() && m_virglActive) {
         bool gpuOk = true;
         ClientWindow* desk = m_server->desktopWindow();
         if (desk && !desk->surface.isNull()) {
@@ -484,18 +560,23 @@ void CompositorView::paintEvent(QPaintEvent* ev) {
         }
 
         if (gpuOk) {
-            PillarixSys::virglFlushRect(0, 0,
-                                        static_cast<uint32_t>(width()),
-                                        static_cast<uint32_t>(height()));
+            drawSoftwareCursorGpu(m_mousePos);
+            QRect flushRect = clip.intersected(rect());
+            if (!flushRect.isEmpty()) {
+                PillarixSys::virglFlushRect(
+                    static_cast<uint32_t>(flushRect.x()),
+                    static_cast<uint32_t>(flushRect.y()),
+                    static_cast<uint32_t>(flushRect.width()),
+                    static_cast<uint32_t>(flushRect.height()));
+            }
             return;
         }
     }
 
-    /* Резервный CPU-композитор (QPainter) */
+    /* CPU fallback */
     QPainter p(this);
     p.setClipRect(clip);
 
-    /* Слой 1: DESKTOP (или резервный градиент до подключения shell) */
     ClientWindow* desk = m_server->desktopWindow();
     if (desk && !desk->surface.isNull() && desk->geom.intersects(clip)) {
         p.drawImage(desk->geom.topLeft(), desk->surface);
@@ -503,7 +584,6 @@ void CompositorView::paintEvent(QPaintEvent* ev) {
         drawFallbackWallpaper(p, clip);
     }
 
-    /* Слой 2: управляемые окна (если сессия авторизована) */
     if (m_server->isAuthenticated()) {
         for (ClientWindow* w : m_server->zOrder()) {
             if (!w->isManaged() || !w->visible || w->minimized) continue;
@@ -511,24 +591,23 @@ void CompositorView::paintEvent(QPaintEvent* ev) {
             drawManagedWindow(p, w, w == m_server->focusedWindow());
         }
 
-        /* Слой 3: PANEL (таскбар) */
         ClientWindow* panel = m_server->panelWindow();
         if (panel && !panel->surface.isNull() && panel->geom.intersects(clip)) {
             p.drawImage(panel->geom.topLeft(), panel->surface);
         }
     }
 
-    /* Слой 4: OVERLAY (экран входа или меню «Пуск») */
     for (ClientWindow* w : m_server->zOrder()) {
         if (!w->isOverlay() || !w->visible || w->surface.isNull()) continue;
         if (!w->geom.intersects(clip)) continue;
         p.drawImage(w->geom.topLeft(), w->surface);
     }
 
-    /* Индикатор загрузки, пока оболочка ещё не показала первый кадр */
     if (!isShellReady()) {
         drawLoadingIndicator(p);
     }
+
+    drawSoftwareCursorCpu(p, m_mousePos);
 }
 
 void CompositorView::updateHover(const QPoint& pt, ClientWindow* hit) {
@@ -552,9 +631,15 @@ void CompositorView::updateHover(const QPoint& pt, ClientWindow* hit) {
 
 void CompositorView::onRawMouse(uint32_t type, uint32_t buttons, uint32_t changedMask,
                                 int32_t x, int32_t y, int32_t wheel) {
-    m_mousePos = QPoint(x, y);
+    const QPoint newPos(x, y);
+    if (newPos != m_mousePos) {
+        const QRect oldCur = QRect(m_mousePos.x() - 2, m_mousePos.y() - 2, 22, 22).intersected(rect());
+        const QRect newCur = QRect(newPos.x() - 2, newPos.y() - 2, 22, 22).intersected(rect());
+        m_mousePos = newPos;
+        if (!oldCur.isEmpty()) update(oldCur);
+        if (!newCur.isEmpty()) update(newCur);
+    }
 
-    /* Активное перетаскивание / изменение размера */
     if (m_dragWin) {
         if (type == 2 && (changedMask & 1u)) {
             m_dragWin = nullptr;
@@ -583,7 +668,7 @@ void CompositorView::onRawMouse(uint32_t type, uint32_t buttons, uint32_t change
     ClientWindow* hit = hitTestWindow(m_mousePos);
     updateHover(m_mousePos, hit);
 
-    if (type == 1) { /* ButtonPress */
+    if (type == 1) {
         if (hit && !hit->isOverlay()) {
             m_server->dismissOverlays();
         } else if (!hit) {
@@ -641,14 +726,14 @@ void CompositorView::onRawMouse(uint32_t type, uint32_t buttons, uint32_t change
             m_server->sendMouse(hit, 1, m_mousePos.x() - cr.x(), m_mousePos.y() - cr.y(),
                                 static_cast<uint8_t>(buttons & 0x07u), static_cast<int32_t>(changedMask));
         }
-    } else if (type == 2) { /* ButtonRelease */
+    } else if (type == 2) {
         ClientWindow* target = hit ? hit : m_server->focusedWindow();
         if (target) {
             QRect cr = target->clientRect();
             m_server->sendMouse(target, 2, m_mousePos.x() - cr.x(), m_mousePos.y() - cr.y(),
                                 static_cast<uint8_t>(buttons & 0x07u), static_cast<int32_t>(changedMask));
         }
-    } else if (type == 3) { /* Move */
+    } else if (type == 3) {
         if (hit) {
             QRect cr = hit->clientRect();
             if (cr.contains(m_mousePos)) {
@@ -656,7 +741,7 @@ void CompositorView::onRawMouse(uint32_t type, uint32_t buttons, uint32_t change
                                     static_cast<uint8_t>(buttons & 0x07u), 0);
             }
         }
-    } else if (type == 5) { /* Wheel */
+    } else if (type == 5) {
         if (hit) {
             QRect cr = hit->clientRect();
             m_server->sendMouse(hit, 5, m_mousePos.x() - cr.x(), m_mousePos.y() - cr.y(),

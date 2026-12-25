@@ -8,6 +8,7 @@
 #include "uapi/mm.h"
 #include "uapi/proc.h"
 #include "uapi/proto/compositor.h"
+#include "uapi/proto/keymap.h"
 #include "uapi/syscall.h"
 #include "uapi/types.h"
 
@@ -67,6 +68,12 @@ static_assert(sizeof(px_virgl_blit_args_t) == 36, "px_virgl_blit_args_t size");
 static_assert(sizeof(PxProtoMsg) == 96, "PxProtoMsg size");
 static_assert(offsetof(PxProtoMsg, param) == 28, "PxProtoMsg.param");
 static_assert(offsetof(PxProtoMsg, text) == 32, "PxProtoMsg.text");
+
+/* proto/keymap.h */
+static_assert(sizeof(px_key_event_t) == 16, "px_key_event_t size");
+static_assert(offsetof(px_key_event_t, mods) == 4, "px_key_event_t.mods");
+static_assert(offsetof(px_key_event_t, flags) == 8, "px_key_event_t.flags");
+static_assert(offsetof(px_key_event_t, _pad0) == 12, "px_key_event_t._pad0");
 
 int main() {
     return 0;

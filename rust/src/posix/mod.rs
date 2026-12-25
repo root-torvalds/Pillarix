@@ -395,13 +395,7 @@ fn posix_syscall_dispatch_inner(
                             if total > 0 && file_off < (total as usize) {
                                 let avail = (total as usize) - file_off;
                                 let copy_n = avail.min(a2 as usize).min(len as usize);
-                                if unsafe { crate::ffi::user_ptr_ok_write(addr, copy_n as u64) } != 0 {
-                                    let _smap = SmapGuard::new();
-                                    unsafe {
-                                        let dst = core::slice::from_raw_parts_mut(addr as *mut u8, copy_n);
-                                        dst.copy_from_slice(&buf[file_off..file_off + copy_n]);
-                                    }
-                                }
+                                let _ = copy_bytes_to_user(addr, &buf[file_off..file_off + copy_n]);
                             }
                         }
                     } else if ent.kind == FdKind::MemFd {
@@ -410,14 +404,10 @@ fn posix_syscall_dispatch_inner(
                             if m.used && m.aligned_ptr != 0 && file_off < m.size {
                                 let avail = m.size - file_off;
                                 let copy_n = avail.min(a2 as usize).min(len as usize);
-                                if unsafe { crate::ffi::user_ptr_ok_write(addr, copy_n as u64) } != 0 {
-                                    let _smap = SmapGuard::new();
-                                    unsafe {
-                                        let src = core::slice::from_raw_parts((m.aligned_ptr + file_off) as *const u8, copy_n);
-                                        let dst = core::slice::from_raw_parts_mut(addr as *mut u8, copy_n);
-                                        dst.copy_from_slice(src);
-                                    }
-                                }
+                                let src = unsafe {
+                                    core::slice::from_raw_parts((m.aligned_ptr + file_off) as *const u8, copy_n)
+                                };
+                                let _ = copy_bytes_to_user(addr, src);
                             }
                         }
                     }
@@ -738,7 +728,7 @@ fn posix_syscall_dispatch_inner(
         35 => {                                                                        // nanosleep
             let Some(ts) = read_user::<Timespec>(a1) else { return -EFAULT; };
             let ms = (ts.tv_sec.max(0) as u64) * 1000 + (ts.tv_nsec.max(0) as u64) / 1_000_000;
-            let ticks_wait = (ms + 9) / 10;
+            let ticks_wait = ms;
             if ticks_wait == 0 {
                 unsafe { sched_yield() };
             } else {
@@ -1135,8 +1125,8 @@ fn posix_syscall_dispatch_inner(
         96 => {                                                                        // gettimeofday
             let ticks = unsafe { sched_get_total_ticks() };
             let tv = Timeval {
-                tv_sec: (ticks / 100) as i64,
-                tv_usec: ((ticks % 100) * 10_000) as i64,
+                tv_sec: (ticks / 1000) as i64,
+                tv_usec: ((ticks % 1000) * 1_000) as i64,
             };
             if a1 != 0 && !write_user(a1, &tv) { return -EFAULT; }
             0
@@ -1160,7 +1150,7 @@ fn posix_syscall_dispatch_inner(
         99 => {                                                                        // sysinfo
             let ticks = unsafe { sched_get_total_ticks() };
             let info = SysInfo {
-                uptime: (ticks / 100) as i64,
+                uptime: (ticks / 1000) as i64,
                 loads: [0, 0, 0],
                 totalram: 512 * 1024 * 1024,
                 freeram: 384 * 1024 * 1024,
@@ -1322,7 +1312,7 @@ fn posix_syscall_dispatch_inner(
             _ => -EINVAL,
         },
         201 => {                                                                       // time
-            let secs = (unsafe { sched_get_total_ticks() } / 100) as i64;
+            let secs = (unsafe { sched_get_total_ticks() } / 1000) as i64;
             if a1 != 0 { let _ = write_user(a1, &secs); }
             secs
         }
@@ -1338,7 +1328,7 @@ fn posix_syscall_dispatch_inner(
                 let timeout_ticks = if a4 != 0 {
                     let Some(ts) = read_user::<Timespec>(a4) else { return -EFAULT; };
                     let ms = (ts.tv_sec.max(0) as u64) * 1000 + (ts.tv_nsec.max(0) as u64) / 1_000_000;
-                    Some((ms + 9) / 10)
+                    Some(ms)
                 } else {
                     None
                 };
@@ -1347,7 +1337,9 @@ fn posix_syscall_dispatch_inner(
                     // Сначала сбрасываем wake_pending, затем регистрируем ожидающего:
                     // исключает lost-wakeup между futex_wake_key и sched_block_current.
                     unsafe { sched_prepare_block_current() };
-                    futex_register_waiter(tid, key);
+                    if let Err(e) = futex_register_waiter(tid, key) {
+                        return e;
+                    }
                     let Some(cur) = read_user::<u32>(a1) else {
                         futex_unregister_waiter(tid, key);
                         return -EFAULT;
@@ -1392,7 +1384,7 @@ fn posix_syscall_dispatch_inner(
                 }
                 futex_requeue_key(key1, key2, a3 as usize, a4 as usize)
             } else if op == FUTEX_WAKE_OP {
-                if a5 == 0 || (a5 & 3) != 0 || unsafe { crate::ffi::user_ptr_ok_write(a5, 4) } == 0 {
+                if a5 == 0 || (a5 & 3) != 0 {
                     return -EFAULT;
                 }
                 let Some(key1) = futex_resolve_key(a1, tgid, is_private) else {
@@ -1410,19 +1402,11 @@ fn posix_syscall_dispatch_inner(
                     oparg = 1i32 << (oparg & 31);
                 }
                 let oparg_u = oparg as u32;
-                let oldval = {
-                    let _smap = SmapGuard::new();
-                    let atom = unsafe { &*(a5 as *const core::sync::atomic::AtomicU32) };
-                    let ord = core::sync::atomic::Ordering::SeqCst;
-                    match fop {
-                        0 => atom.swap(oparg_u, ord),
-                        1 => atom.fetch_add(oparg_u, ord),
-                        2 => atom.fetch_or(oparg_u, ord),
-                        3 => atom.fetch_and(!oparg_u, ord),
-                        4 => atom.fetch_xor(oparg_u, ord),
-                        _ => return -ENOSYS,
-                    }
-                };
+                let mut oldval = 0u32;
+                let rc = unsafe { crate::ffi::futex_wake_op_atomic_user(a5, fop, oparg_u, &mut oldval) };
+                if rc != 0 {
+                    return rc as i64;
+                }
                 let old_i = oldval as i32;
                 let woken1 = futex_wake_key(key1, a3 as usize);
                 let do_wake2 = match fcmp {
@@ -1511,20 +1495,20 @@ fn posix_syscall_dispatch_inner(
         228 => {                                                                       // clock_gettime
             let ticks = unsafe { sched_get_total_ticks() };
             let ts = Timespec {
-                tv_sec: (ticks / 100) as i64,
-                tv_nsec: ((ticks % 100) * 10_000_000) as i64,
+                tv_sec: (ticks / 1000) as i64,
+                tv_nsec: ((ticks % 1000) * 1_000_000) as i64,
             };
             if write_user(a2, &ts) { 0 } else { -EFAULT }
         }
         229 => {                                                                       // clock_getres
-            let ts = Timespec { tv_sec: 0, tv_nsec: 10_000_000 };
+            let ts = Timespec { tv_sec: 0, tv_nsec: 1_000_000 };
             if a2 != 0 && !write_user(a2, &ts) { return -EFAULT; }
             0
         }
         230 => {                                                                       // clock_nanosleep
             let Some(ts) = read_user::<Timespec>(a3) else { return -EFAULT; };
             let ms = (ts.tv_sec.max(0) as u64) * 1000 + (ts.tv_nsec.max(0) as u64) / 1_000_000;
-            let ticks_wait = (ms + 9) / 10;
+            let ticks_wait = ms;
             if ticks_wait == 0 {
                 unsafe { sched_yield() };
             } else {

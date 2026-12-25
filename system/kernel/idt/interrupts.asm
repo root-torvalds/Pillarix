@@ -91,6 +91,51 @@ mouse_handler_asm:
     pop rax
     iretq
 
+global virtio_gpu_irq_handler_asm
+extern virtio_gpu_irq_handler_c
+
+virtio_gpu_irq_handler_asm:
+    push rax
+    push rbx
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push rbp
+    push r8
+    push r9
+    push r10
+    push r11
+    push r12
+    push r13
+    push r14
+    push r15
+
+    mov rbp, rsp
+    sub rsp, 40
+    and rsp, ~0xF
+
+    call virtio_gpu_irq_handler_c
+
+    mov rsp, rbp
+
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rbp
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rbx
+    pop rax
+    iretq
+
 global timer_handler_asm
 extern timer_handler_c
 
@@ -157,6 +202,48 @@ sched_yield_asm:
     sub rsp, 32
     call sched_yield_c
     mov rsp, rax
+
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rbp
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rbx
+    pop rax
+    iretq
+
+global resched_ipi_handler_asm
+extern resched_ipi_handler_c
+
+resched_ipi_handler_asm:
+    push rax
+    push rbx
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push rbp
+    push r8
+    push r9
+    push r10
+    push r11
+    push r12
+    push r13
+    push r14
+    push r15
+
+    mov rcx, rsp                ; ms_abi arg1 = текущий rsp
+    sub rsp, 32                 ; shadow space (стек выровнен по 16)
+    call resched_ipi_handler_c  ; rax = новый rsp
+    mov rsp, rax                ; переключаемся на стек выбранной задачи
 
     pop r15
     pop r14
@@ -433,7 +520,7 @@ exception_common:
     hlt
     jmp .hang
 
-; SMP Трамплин для пробуждения AP-ядер (копируется по физическому адресу 0x8000)
+; AP trampoline (copied to 0x8000)
 global ap_trampoline_start
 global ap_trampoline_end
 global ap_trampoline_data
@@ -466,7 +553,7 @@ ap_pm32:
     mov fs, ax
     mov gs, ax
 
-    ; Включаем PAE + SSE (CR4.PAE = bit 5, OSFXSR = bit 9, OSXMMEXCPT = bit 10)
+    ; PAE + SSE
     mov eax, cr4
     or eax, (1 << 5) | (1 << 9) | (1 << 10)
     mov cr4, eax
@@ -482,7 +569,7 @@ ap_pm32:
     or eax, (1 << 8)
     wrmsr
 
-    ; Включаем Paging, FPU/SSE (MP, NE) и кэш (сбрасываем CD, NW, EM)
+    ; paging + FPU/SSE, cache on
     mov eax, cr0
     and eax, 0x9FFFFFFB
     or eax, 0x80000023

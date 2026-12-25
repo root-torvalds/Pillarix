@@ -2,7 +2,10 @@ use core::marker::PhantomData;
 use core::mem::size_of;
 use core::sync::atomic::{AtomicU8, Ordering};
 
-use crate::ffi::{free, malloc, user_ptr_ok, user_ptr_ok_write};
+use core::ffi::c_void;
+use crate::ffi::{
+    copy_from_user_safe, copy_to_user_safe, free, malloc, user_ptr_ok, user_ptr_ok_write,
+};
 
 pub(crate) const PAGE_SIZE: usize = 4096;
 pub(crate) const USER_ADDR_LIMIT: u64 = 0x0000_8000_0000_0000;
@@ -138,14 +141,10 @@ pub(crate) fn copy_bytes_to_user(uptr: u64, src: &[u8]) -> bool {
         return true;
     }
     let len = src.len() as u64;
-    if !is_user_range(uptr, len) || unsafe { user_ptr_ok_write(uptr, len) } == 0 {
+    if !is_user_range(uptr, len) {
         return false;
     }
-    let _smap = SmapGuard::new();
-    unsafe {
-        core::ptr::copy_nonoverlapping(src.as_ptr(), uptr as *mut u8, src.len());
-    }
-    true
+    unsafe { copy_to_user_safe(uptr, src.as_ptr() as *const c_void, len) == 0 }
 }
 
 pub(crate) fn copy_bytes_from_user(uptr: u64, dst: &mut [u8]) -> bool {
@@ -153,14 +152,10 @@ pub(crate) fn copy_bytes_from_user(uptr: u64, dst: &mut [u8]) -> bool {
         return true;
     }
     let len = dst.len() as u64;
-    if !is_user_range(uptr, len) || unsafe { user_ptr_ok(uptr, len) } == 0 {
+    if !is_user_range(uptr, len) {
         return false;
     }
-    let _smap = SmapGuard::new();
-    unsafe {
-        core::ptr::copy_nonoverlapping(uptr as *const u8, dst.as_mut_ptr(), dst.len());
-    }
-    true
+    unsafe { copy_from_user_safe(dst.as_mut_ptr() as *mut c_void, uptr, len) == 0 }
 }
 
 pub(crate) const USER_BOUNCE_STACK_LEN: usize = 4096;
@@ -241,7 +236,7 @@ pub(crate) fn copy_user_bytes_in<R>(
         return Some(f(&[]));
     }
     let len_usize = usize::try_from(len).ok()?;
-    if !user_range_readable(uptr, len) {
+    if !is_user_range(uptr, len) {
         return None;
     }
     if len_usize <= USER_BOUNCE_STACK_LEN {
@@ -260,24 +255,33 @@ pub(crate) fn copy_user_bytes_in<R>(
     }
 }
 
+/// Read NUL-terminated user string one page per lock.
 pub(crate) fn copy_user_cstr<'a>(uptr: u64, dst: &'a mut [u8]) -> Option<&'a str> {
     if uptr == 0 || uptr >= USER_ADDR_LIMIT || dst.is_empty() {
         return None;
     }
     let max = dst.len() - 1;
     let mut i = 0usize;
-    let _smap = SmapGuard::new();
     while i < max {
         let addr = uptr.checked_add(i as u64)?;
-        if addr >= USER_ADDR_LIMIT || unsafe { user_ptr_ok(addr, 1) } == 0 {
+        if addr >= USER_ADDR_LIMIT {
             return None;
         }
-        let b = unsafe { *(addr as *const u8) };
-        dst[i] = b;
-        if b == 0 {
-            return core::str::from_utf8(&dst[..i]).ok();
+        let page_rem = PAGE_SIZE - ((addr as usize) & (PAGE_SIZE - 1));
+        let limit_rem = USER_ADDR_LIMIT - addr;
+        let chunk = (max - i)
+            .min(page_rem)
+            .min(usize::try_from(limit_rem).unwrap_or(usize::MAX));
+        if chunk == 0 {
+            return None;
         }
-        i += 1;
+        if unsafe { copy_from_user_safe(dst[i..].as_mut_ptr() as *mut c_void, addr, chunk as u64) } != 0 {
+            return None;
+        }
+        if let Some(pos) = dst[i..i + chunk].iter().position(|&b| b == 0) {
+            return core::str::from_utf8(&dst[..i + pos]).ok();
+        }
+        i += chunk;
     }
     None
 }
@@ -288,26 +292,33 @@ pub(crate) fn copy_user_cstr_truncate(uptr: u64, dst: &mut [u8]) -> usize {
     }
     let max = dst.len() - 1;
     let mut len = 0usize;
-    let _smap = SmapGuard::new();
     while len < max {
         let Some(addr) = uptr.checked_add(len as u64) else {
             break;
         };
-        if addr >= USER_ADDR_LIMIT || unsafe { user_ptr_ok(addr, 1) } == 0 {
+        if addr >= USER_ADDR_LIMIT {
             break;
         }
-        let b = unsafe { *(addr as *const u8) };
-        dst[len] = b;
-        if b == 0 {
-            return len;
+        let page_rem = PAGE_SIZE - ((addr as usize) & (PAGE_SIZE - 1));
+        let limit_rem = USER_ADDR_LIMIT - addr;
+        let chunk = (max - len)
+            .min(page_rem)
+            .min(usize::try_from(limit_rem).unwrap_or(usize::MAX));
+        if chunk == 0 {
+            break;
         }
-        len += 1;
+        if unsafe { copy_from_user_safe(dst[len..].as_mut_ptr() as *mut c_void, addr, chunk as u64) } != 0 {
+            break;
+        }
+        if let Some(pos) = dst[len..len + chunk].iter().position(|&b| b == 0) {
+            return len + pos;
+        }
+        len += chunk;
     }
     dst[len] = 0;
     len
 }
 
-/// RAII-обёртка над выровненным по странице выделением в ядерной куче.
 pub(crate) struct PageAlignedAlloc {
     raw: *mut u8,
     aligned: usize,

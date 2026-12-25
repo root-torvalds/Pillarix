@@ -57,6 +57,7 @@ private:
     QElapsedTimer m_titleClickTimer;
     ClientWindow* m_lastTitleClickWin = nullptr;
     bool m_altDown = false;
+    bool m_virglActive = false;
     QTimer* m_spinTimer = nullptr;
     QElapsedTimer m_spinClock;
     qreal m_spinTimeSec = 0.0;

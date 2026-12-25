@@ -100,10 +100,10 @@ void init_kernel(BootInfo *info) {
     boot_log(270, "[KERNEL] Parsing ACPI MADT...");
     init_scheduler();
     boot_log(300, "[KERNEL] Initializing Scheduler...");
+    init_lapic_timer(0);
+    boot_log(330, "[KERNEL] Calibrating LAPIC timer (1000 Hz)...");
     init_smp();
-    boot_log(330, "[KERNEL] Starting SMP cores...");
-    init_lapic_timer(10000000);
-    boot_log(360, "[KERNEL] Initializing LAPIC timer...");
+    boot_log(360, "[KERNEL] Starting SMP cores...");
     init_ioapic();
     boot_log(390, "[KERNEL] Initializing I/O APIC...");
     init_mouse();

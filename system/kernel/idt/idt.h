@@ -2,7 +2,9 @@
 
 #include <stdint.h>
 
-#define TLB_SHOOTDOWN_VECTOR 0xF0
+#define VIRTIO_GPU_IRQ_VECTOR 0x2E
+#define TLB_SHOOTDOWN_VECTOR  0xF0
+#define IPI_RESCHED_VECTOR    0xF1
 
 struct IDTPointer {
     uint16_t limit;

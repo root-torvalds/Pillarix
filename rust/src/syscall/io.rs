@@ -4,7 +4,7 @@ use core::mem::size_of;
 use crate::ffi::{
     ahci_read_sector, ahci_write_sector, free, inb, inl, insw, inw, kbd_head, kbd_lock,
     kbd_ring_buffer, kbd_tail, mouse_buttons, mouse_click_event, mouse_left_clicks,
-    mouse_pop_event, mouse_wheel, mouse_x, mouse_y, outb, outl, outsw, outw,
+    input_wait, mouse_pop_event, mouse_wheel, mouse_x, mouse_y, outb, outl, outsw, outw,
     rs_spin_lock_irqsave, rs_spin_unlock_irqrestore, sched_current_tgid, user_ptr_ok, user_ptr_ok_write,
     virtio_dma_register, virtio_hybrid_enum, virtio_hybrid_kick, virtio_hybrid_open,
     virtio_hybrid_read_cfg, virtio_hybrid_ready, virtio_hybrid_setup_queue, vm_map_mmio_user,
@@ -13,7 +13,10 @@ use crate::ffi::{
 
 use super::errno::{EFAULT, EINVAL, EIO};
 use crate::posix::current_is_root;
-use super::uaccess::{alloc_page_aligned_zeroed, copy_from_user, write_to_user, SmapGuard};
+use super::uaccess::{
+    alloc_page_aligned_zeroed, copy_bytes_from_user, copy_bytes_to_user, copy_from_user,
+    write_to_user, SmapGuard, USER_BOUNCE_STACK_LEN,
+};
 
 const KBD_BUFFER_SIZE: i32 = 256;
 const MMIO_MAX_LEN: u64 = 64 * 1024 * 1024;
@@ -122,6 +125,10 @@ pub(crate) fn get_scancode(blocking: u64) -> i64 {
     }
 }
 
+pub(crate) fn wait_input(timeout_ms: u64) -> i64 {
+    unsafe { input_wait(timeout_ms) as i64 }
+}
+
 pub(crate) fn io_in(port: u16, width: u64) -> i64 {
     if !current_is_root() { return -1; }
     match width {
@@ -148,18 +155,32 @@ pub(crate) fn io_rep_sw(port: u16, buf_ptr: u64, words: usize, is_in: bool) -> i
     let Some(bytes) = words.checked_mul(2) else {
         return EINVAL;
     };
-    if bytes > 0 && (buf_ptr == 0 || unsafe { (if is_in { user_ptr_ok_write(buf_ptr, bytes as u64) } else { user_ptr_ok(buf_ptr, bytes as u64) }) == 0 }) {
+    if bytes == 0 {
+        return 0;
+    }
+    if buf_ptr == 0 || unsafe { (if is_in { user_ptr_ok_write(buf_ptr, bytes as u64) } else { user_ptr_ok(buf_ptr, bytes as u64) }) == 0 } {
         return EFAULT;
     }
-    if words > 0 {
-        let _smap = SmapGuard::new();
-        unsafe {
-            if is_in {
-                insw(port, buf_ptr as *mut c_void, words);
-            } else {
-                outsw(port, buf_ptr as *const c_void, words);
+    let mut kbuf = [0u8; USER_BOUNCE_STACK_LEN];
+    let mut done_words = 0usize;
+    while done_words < words {
+        let chunk_words = (words - done_words).min(USER_BOUNCE_STACK_LEN / 2);
+        let chunk_bytes = chunk_words * 2;
+        let Some(uptr) = buf_ptr.checked_add((done_words * 2) as u64) else {
+            return EFAULT;
+        };
+        if is_in {
+            unsafe { insw(port, kbuf.as_mut_ptr() as *mut c_void, chunk_words) };
+            if !copy_bytes_to_user(uptr, &kbuf[..chunk_bytes]) {
+                return EFAULT;
             }
+        } else {
+            if !copy_bytes_from_user(uptr, &mut kbuf[..chunk_bytes]) {
+                return EFAULT;
+            }
+            unsafe { outsw(port, kbuf.as_ptr() as *const c_void, chunk_words) };
         }
+        done_words += chunk_words;
     }
     0
 }
@@ -202,18 +223,29 @@ pub(crate) fn virt_to_phys(va: u64) -> i64 {
 
 pub(crate) fn blk_fallback(is_write: bool, lba: u64, buf_ptr: u64) -> i64 {
     if !current_is_root() { return -1; }
-    if buf_ptr == 0 || unsafe { (if !is_write { user_ptr_ok_write(buf_ptr, 512) } else { user_ptr_ok(buf_ptr, 512) }) == 0 } {
+    if buf_ptr == 0 {
         return EFAULT;
     }
-    let _smap = SmapGuard::new();
-    let ok = unsafe {
-        if is_write {
-            ahci_write_sector(lba, buf_ptr as *const u8)
-        } else {
-            ahci_read_sector(lba, buf_ptr as *mut u8)
+    let mut kbuf = [0u8; 512];
+    if is_write {
+        if !copy_bytes_from_user(buf_ptr, &mut kbuf) {
+            return EFAULT;
         }
-    };
-    if ok { 0 } else { EIO }
+        let ok = unsafe { ahci_write_sector(lba, kbuf.as_ptr()) };
+        if ok { 0 } else { EIO }
+    } else {
+        if unsafe { user_ptr_ok_write(buf_ptr, 512) == 0 } {
+            return EFAULT;
+        }
+        let ok = unsafe { ahci_read_sector(lba, kbuf.as_mut_ptr()) };
+        if !ok {
+            return EIO;
+        }
+        if !copy_bytes_to_user(buf_ptr, &kbuf) {
+            return EFAULT;
+        }
+        0
+    }
 }
 
 pub(crate) fn vio_enum(index: u32, out_ptr: u64) -> i64 {
@@ -257,13 +289,13 @@ pub(crate) fn vio_dev_cfg(dev_id: u32, req_ptr: u64) -> i64 {
     let Some(req) = copy_from_user::<VirtioCfgReq>(req_ptr) else {
         return EFAULT;
     };
-    if req.len == 0
-        || req.len > 256
-        || req.buf_va == 0
-        || unsafe { user_ptr_ok_write(req.buf_va, req.len as u64) == 0 }
-    {
+    if req.len == 0 || req.len > 256 || req.buf_va == 0 {
         return EFAULT;
     }
-    let _smap = SmapGuard::new();
-    unsafe { virtio_hybrid_read_cfg(dev_id, req.offset, req.len, req.buf_va as *mut c_void) as i64 }
+    let mut kbuf = [0u8; 256];
+    let rc = unsafe { virtio_hybrid_read_cfg(dev_id, req.offset, req.len, kbuf.as_mut_ptr() as *mut c_void) };
+    if rc == 0 && !copy_bytes_to_user(req.buf_va, &kbuf[..req.len as usize]) {
+        return EFAULT;
+    }
+    rc as i64
 }

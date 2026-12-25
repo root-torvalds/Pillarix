@@ -490,9 +490,7 @@ pub(in crate::posix) fn unix_sock_send_bytes(sid: usize, nonblock: bool, src: &[
             return if written > 0 { written as i64 } else { -EPIPE };
         }
         let before = written;
-        while written < src.len() && psk.push_rx(src[written]) {
-            written += 1;
-        }
+        written += psk.push_rx(&src[written..]);
         let mut wq_buf = [0i32; WAITQ_INLINE_CAP];
         let (wq_len, wq_ov) = if written > before {
             psk.waiters.drain(&mut wq_buf)
@@ -530,12 +528,7 @@ pub(in crate::posix) fn unix_sock_recv_bytes(sid: usize, nonblock: bool, dst: &m
                 return -ENOTCONN;
             }
             if sk.rx_len > 0 {
-                let mut n = 0usize;
-                while n < dst.len() {
-                    let Some(b) = sk.pop_rx() else { break };
-                    dst[n] = b;
-                    n += 1;
-                }
+                let n = sk.pop_rx(dst);
                 sk.waiters.remove(tid);
                 let (wq_n, ov) = sk.waiters.drain(&mut wq_buf);
                 Some((n as i64, wq_n, ov))

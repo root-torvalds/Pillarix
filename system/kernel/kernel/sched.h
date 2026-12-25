@@ -56,7 +56,9 @@ int wq_wake_all(wait_queue_t* wq);
 void init_scheduler(void);
 uint64_t sched_tick(uint64_t current_rsp);
 uint64_t sched_yield_c(uint64_t current_rsp);
+uint64_t sched_resched_ipi(uint64_t current_rsp);
 void sched_yield(void);
+int sched_set_task_prio(int tid, int prio);
 
 int sched_spawn_kthread(const char* name, void (*entry)(uint64_t arg), uint64_t arg);
 int sched_spawn_user(const char* name, uint64_t entry, uint64_t user_rsp,

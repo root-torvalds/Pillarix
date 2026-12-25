@@ -370,24 +370,57 @@ impl UnixSock {
         self.state = UnixSockState::Unbound;
     }
 
-    pub(in crate::posix) fn push_rx(&mut self, b: u8) -> bool {
-        if self.rx_len >= UNIX_BUF_SIZE {
-            return false;
+    pub(in crate::posix) fn push_rx(&mut self, src: &[u8]) -> usize {
+        let avail = UNIX_BUF_SIZE.saturating_sub(self.rx_len);
+        let n = src.len().min(avail);
+        if n == 0 {
+            return 0;
         }
-        self.rx_buf[self.rx_head] = b;
-        self.rx_head = (self.rx_head + 1) % UNIX_BUF_SIZE;
-        self.rx_len += 1;
-        true
+        let first = n.min(UNIX_BUF_SIZE - self.rx_head);
+        let second = n - first;
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                src.as_ptr(),
+                self.rx_buf.as_mut_ptr().add(self.rx_head),
+                first,
+            );
+            if second > 0 {
+                core::ptr::copy_nonoverlapping(
+                    src.as_ptr().add(first),
+                    self.rx_buf.as_mut_ptr(),
+                    second,
+                );
+            }
+        }
+        self.rx_head = (self.rx_head + n) % UNIX_BUF_SIZE;
+        self.rx_len += n;
+        n
     }
 
-    pub(in crate::posix) fn pop_rx(&mut self) -> Option<u8> {
-        if self.rx_len == 0 {
-            return None;
+    pub(in crate::posix) fn pop_rx(&mut self, dst: &mut [u8]) -> usize {
+        let n = dst.len().min(self.rx_len);
+        if n == 0 {
+            return 0;
         }
-        let b = self.rx_buf[self.rx_tail];
-        self.rx_tail = (self.rx_tail + 1) % UNIX_BUF_SIZE;
-        self.rx_len -= 1;
-        Some(b)
+        let first = n.min(UNIX_BUF_SIZE - self.rx_tail);
+        let second = n - first;
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                self.rx_buf.as_ptr().add(self.rx_tail),
+                dst.as_mut_ptr(),
+                first,
+            );
+            if second > 0 {
+                core::ptr::copy_nonoverlapping(
+                    self.rx_buf.as_ptr(),
+                    dst.as_mut_ptr().add(first),
+                    second,
+                );
+            }
+        }
+        self.rx_tail = (self.rx_tail + n) % UNIX_BUF_SIZE;
+        self.rx_len -= n;
+        n
     }
 }
 

@@ -6,25 +6,16 @@
 extern "C" {
 #endif
 
-/* =========================================================================
- * Точные смещения регистров Polaris 10 (GMC 8.1 / DCE 11.2)
- * Источник: официальные заголовки ядра Linux
- *   - drivers/gpu/drm/amd/include/asic_reg/gmc/gmc_8_1_d.h
- *   - drivers/gpu/drm/amd/include/asic_reg/gmc/gmc_8_1_sh_mask.h
- *   - drivers/gpu/drm/amd/include/asic_reg/dce/dce_11_2_d.h
- *   - drivers/gpu/drm/amd/include/asic_reg/dce/dce_11_2_sh_mask.h
- *
- * Ни одного угаданного смещения здесь нет.
- * ========================================================================= */
+/* Polaris 10 (GMC 8.1 / DCE 11.2) offsets from linux amdgpu headers */
 
-/* ---- GMC 8.1: размещение VRAM в GPU MC ---- */
+/* GMC 8.1 */
 #define mmMC_VM_FB_LOCATION                                     0x0809U
 #define MC_VM_FB_LOCATION__FB_BASE_MASK                         0x0000FFFFU
 #define MC_VM_FB_LOCATION__FB_BASE__SHIFT                       0x0U
 #define MC_VM_FB_LOCATION__FB_TOP_MASK                          0xFFFF0000U
 #define MC_VM_FB_LOCATION__FB_TOP__SHIFT                        0x10U
 
-/* ---- DCE 11.2: CRTC (базовый инстанс CRTC0) ---- */
+/* CRTC0 */
 #define mmCRTC_H_TOTAL                                          0x1B80U
 #define mmCRTC_H_BLANK_START_END                                0x1B81U
 #define mmCRTC_H_SYNC_A                                         0x1B82U
@@ -42,7 +33,7 @@ extern "C" {
 #define CRTC_CONTROL__CRTC_MASTER_EN_MASK                       0x1U
 #define CRTC_CONTROL__CRTC_MASTER_EN__SHIFT                     0x0U
 
-/* ---- DCE 11.2: GRPH (primary scanout surface, базовый инстанс) ---- */
+/* GRPH0 */
 #define mmGRPH_ENABLE                                           0x1A00U
 #define mmGRPH_CONTROL                                          0x1A01U
 #define mmGRPH_PRIMARY_SURFACE_ADDRESS                          0x1A04U
@@ -62,7 +53,7 @@ extern "C" {
 #define GRPH_FLIP_CONTROL__GRPH_SURFACE_UPDATE_H_RETRACE_EN_MASK  0x1U
 #define GRPH_FLIP_CONTROL__GRPH_SURFACE_UPDATE_H_RETRACE_EN__SHIFT 0x0U
 
-/* ---- DCE 11.2: аппаратный курсор (базовый инстанс) ---- */
+/* CUR0 */
 #define mmCUR_CONTROL                                           0x1A66U
 #define mmCUR_SURFACE_ADDRESS                                   0x1A67U
 #define mmCUR_SIZE                                              0x1A68U
@@ -76,7 +67,7 @@ extern "C" {
 #define CUR_CONTROL__CURSOR_MODE_MASK                           0x300U
 #define CUR_CONTROL__CURSOR_MODE__SHIFT                         0x8U
 
-/* ---- DCE 11.2: DC I2C / DDC (для чтения EDID по HDMI) ---- */
+/* DC I2C / DDC */
 #define mmDC_I2C_CONTROL                                        0x16D4U
 #define mmDC_I2C_ARBITRATION                                    0x16D5U
 #define mmDC_I2C_SW_STATUS                                      0x16D7U
@@ -103,7 +94,6 @@ extern "C" {
 #define mmDC_I2C_DDCVGA_SPEED                                   0x16F0U
 #define mmDC_I2C_DDCVGA_SETUP                                   0x16F1U
 
-/* DC_I2C_CONTROL */
 #define DC_I2C_CONTROL__DC_I2C_GO_MASK                          0x1U
 #define DC_I2C_CONTROL__DC_I2C_GO__SHIFT                        0x0U
 #define DC_I2C_CONTROL__DC_I2C_SOFT_RESET_MASK                  0x2U
@@ -119,7 +109,6 @@ extern "C" {
 #define DC_I2C_CONTROL__DC_I2C_DBG_REF_SEL_MASK                 0x80000000U
 #define DC_I2C_CONTROL__DC_I2C_DBG_REF_SEL__SHIFT               0x1FU
 
-/* DC_I2C_ARBITRATION */
 #define DC_I2C_ARBITRATION__DC_I2C_SW_PRIORITY_MASK             0x3U
 #define DC_I2C_ARBITRATION__DC_I2C_SW_PRIORITY__SHIFT           0x0U
 #define DC_I2C_ARBITRATION__DC_I2C_REG_RW_CNTL_STATUS_MASK      0xCU
@@ -139,7 +128,6 @@ extern "C" {
 #define DC_I2C_ARBITRATION__DC_I2C_DMCU_DONE_USING_I2C_REG_MASK 0x2000000U
 #define DC_I2C_ARBITRATION__DC_I2C_DMCU_DONE_USING_I2C_REG__SHIFT 0x19U
 
-/* DC_I2C_SW_STATUS */
 #define DC_I2C_SW_STATUS__DC_I2C_SW_STATUS_MASK                 0x3U
 #define DC_I2C_SW_STATUS__DC_I2C_SW_STATUS__SHIFT               0x0U
 #define DC_I2C_SW_STATUS__DC_I2C_SW_DONE_MASK                   0x4U
@@ -165,7 +153,6 @@ extern "C" {
 #define DC_I2C_SW_STATUS__DC_I2C_SW_REQ_MASK                    0x40000U
 #define DC_I2C_SW_STATUS__DC_I2C_SW_REQ__SHIFT                  0x12U
 
-/* DC_I2C_TRANSACTION0 */
 #define DC_I2C_TRANSACTION0__DC_I2C_RW0_MASK                    0x1U
 #define DC_I2C_TRANSACTION0__DC_I2C_RW0__SHIFT                  0x0U
 #define DC_I2C_TRANSACTION0__DC_I2C_STOP_ON_NACK0_MASK          0x100U
@@ -177,7 +164,6 @@ extern "C" {
 #define DC_I2C_TRANSACTION0__DC_I2C_COUNT0_MASK                 0x3FF0000U
 #define DC_I2C_TRANSACTION0__DC_I2C_COUNT0__SHIFT               0x10U
 
-/* DC_I2C_TRANSACTION1 */
 #define DC_I2C_TRANSACTION1__DC_I2C_RW1_MASK                    0x1U
 #define DC_I2C_TRANSACTION1__DC_I2C_RW1__SHIFT                  0x0U
 #define DC_I2C_TRANSACTION1__DC_I2C_STOP_ON_NACK1_MASK          0x100U
@@ -189,7 +175,6 @@ extern "C" {
 #define DC_I2C_TRANSACTION1__DC_I2C_COUNT1_MASK                 0x3FF0000U
 #define DC_I2C_TRANSACTION1__DC_I2C_COUNT1__SHIFT               0x10U
 
-/* DC_I2C_DATA */
 #define DC_I2C_DATA__DC_I2C_DATA_RW_MASK                        0x1U
 #define DC_I2C_DATA__DC_I2C_DATA_RW__SHIFT                      0x0U
 #define DC_I2C_DATA__DC_I2C_DATA_MASK                           0xFF00U
@@ -199,7 +184,7 @@ extern "C" {
 #define DC_I2C_DATA__DC_I2C_INDEX_WRITE_MASK                    0x80000000U
 #define DC_I2C_DATA__DC_I2C_INDEX_WRITE__SHIFT                  0x1FU
 
-/* DC_I2C_DDCn_SPEED (одинаковая битовая раскладка для DDC1..DDC6) */
+/* shared layout for DDC1..DDC6 */
 #define DC_I2C_DDC1_SPEED__DC_I2C_DDC1_THRESHOLD_MASK                   0x3U
 #define DC_I2C_DDC1_SPEED__DC_I2C_DDC1_THRESHOLD__SHIFT                 0x0U
 #define DC_I2C_DDC1_SPEED__DC_I2C_DDC1_DISABLE_FILTER_DURING_STALL_MASK 0x10U
@@ -209,7 +194,7 @@ extern "C" {
 #define DC_I2C_DDC1_SPEED__DC_I2C_DDC1_PRESCALE_MASK                    0xFFFF0000U
 #define DC_I2C_DDC1_SPEED__DC_I2C_DDC1_PRESCALE__SHIFT                  0x10U
 
-/* DC_I2C_DDCn_SETUP (одинаковая битовая раскладка для DDC1..DDC6) */
+/* shared layout for DDC1..DDC6 */
 #define DC_I2C_DDC1_SETUP__DC_I2C_DDC1_DATA_DRIVE_EN_MASK               0x1U
 #define DC_I2C_DDC1_SETUP__DC_I2C_DDC1_DATA_DRIVE_EN__SHIFT             0x0U
 #define DC_I2C_DDC1_SETUP__DC_I2C_DDC1_DATA_DRIVE_SEL_MASK              0x2U
@@ -229,7 +214,6 @@ extern "C" {
 #define DC_I2C_DDC1_SETUP__DC_I2C_DDC1_TIME_LIMIT_MASK                  0xFF000000U
 #define DC_I2C_DDC1_SETUP__DC_I2C_DDC1_TIME_LIMIT__SHIFT                0x18U
 
-/* Снимок состояния одного CRTC (только чтение) */
 typedef struct {
     uint32_t crtc_control;
     uint32_t crtc_status;
@@ -259,7 +243,6 @@ typedef struct {
     uint32_t cur_update;
 } amdgpu_dce_crtc_snapshot_t;
 
-/* Снимок состояния DC I2C / DDC (только чтение) */
 typedef struct {
     uint32_t control;
     uint32_t arbitration;
@@ -270,13 +253,13 @@ typedef struct {
     uint32_t ddcvga_setup;
 } amdgpu_dce_i2c_snapshot_t;
 
-/* Этап 1a: строго READ-ONLY диагностика GMC 8.1 и DCE 11.2 */
+/* read-only dump */
 int amdgpu_dce_probe_readonly(amdgpu_device_t *adev);
 
-/* Этап 1b-1: безопасный поиск монитора и чтение EDID по линиям DDC1..DDC6 */
+/* probe DDC1..6 and read EDID */
 int amdgpu_dce_i2c_probe_edid(amdgpu_device_t *adev);
 
-/* Этап 1c: Scanout + Page Flip по VBlank + аппаратный курсор (только если GOP/CRTC0 уже активен) */
+/* reuses active GOP/CRTC0 only */
 int amdgpu_dce_page_flip(const amdgpu_device_t *adev, uint64_t new_mc_addr);
 int amdgpu_dce_wait_vblank(const amdgpu_device_t *adev, uint32_t timeout_iters);
 int amdgpu_dce_is_active(void);

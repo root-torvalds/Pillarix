@@ -12,6 +12,8 @@
 #define HDA_RIRBWP      0x58
 #define HDA_RIRBCTL     0x5C
 
+#define HDA_POLL_TIMEOUT 100000u
+
 // Буферы CORB и RIRB
 static uint32_t corb_buffer[256] __attribute__((aligned(128)));
 static uint64_t rirb_buffer[256] __attribute__((aligned(128)));
@@ -57,9 +59,13 @@ uint32_t hda_send_verb(volatile uint32_t* hda_regs, uint8_t codec_addr, uint8_t 
 }
 
 // Инициализация очередей CORB и RIRB
-void hda_init_corb_rirb(volatile uint32_t* hda_regs) {
+static int hda_init_corb_rirb_impl(volatile uint32_t* hda_regs) {
     hda_regs[HDA_CORBCTL / 4] = 0;
-    while (hda_regs[HDA_CORBCTL / 4] & 2) { __asm__ volatile("nop"); }
+    uint32_t timeout = HDA_POLL_TIMEOUT;
+    while ((hda_regs[HDA_CORBCTL / 4] & 2) && --timeout) { __asm__ volatile("pause"); }
+    if (timeout == 0) {
+        return -1;
+    }
 
     uint64_t corb_phys = (uint64_t)corb_buffer;
     hda_regs[HDA_CORBLBASE / 4] = (uint32_t)(corb_phys & 0xFFFFFFFF);
@@ -78,6 +84,11 @@ void hda_init_corb_rirb(volatile uint32_t* hda_regs) {
     hda_regs[HDA_RIRBUBASE / 4] = (uint32_t)(rirb_phys >> 32);
 
     hda_regs[HDA_RIRBCTL / 4] = 2;
+    return 0;
+}
+
+void hda_init_corb_rirb(volatile uint32_t* hda_regs) {
+    (void)hda_init_corb_rirb_impl(hda_regs);
 }
 
 // Настройка виджетов кодека
@@ -116,7 +127,11 @@ void hda_start_playback(volatile uint32_t* hda_regs) {
     volatile uint32_t* stream_regs = (volatile uint32_t*)((uint8_t*)hda_regs + 0x80);
 
     stream_regs[0] &= ~1;
-    while (stream_regs[0] & 1) { __asm__ volatile("nop"); }
+    uint32_t timeout = HDA_POLL_TIMEOUT;
+    while ((stream_regs[0] & 1) && --timeout) { __asm__ volatile("pause"); }
+    if (timeout == 0) {
+        return;
+    }
     stream_regs[0] |= 1;
     for (volatile int i = 0; i < 1000; i++) { __asm__ volatile("nop"); }
 
@@ -161,7 +176,9 @@ void init_intel_hda(void) {
                     gctl |= 1;
                     hda_regs[0x08 / 4] = gctl;
 
-                    hda_init_corb_rirb(hda_regs);
+                    if (hda_init_corb_rirb_impl(hda_regs) != 0) {
+                        return;
+                    }
                     hda_init_codec(hda_regs);
                     hda_start_playback(hda_regs);
                     return;

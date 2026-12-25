@@ -17,8 +17,10 @@ extern void dummy_handler_asm(void);
 extern void timer_handler_asm(void);
 extern void sched_yield_asm(void);
 extern void tlb_shootdown_handler_asm(void);
+extern void resched_ipi_handler_asm(void);
 extern void mouse_handler_asm(void);
 extern void keyboard_handler_asm(void);
+extern void virtio_gpu_irq_handler_asm(void);
 extern void syscall_handler_asm(void);
 extern uint8_t exception_stubs[];
 
@@ -42,9 +44,10 @@ void init_idt(void) {
     // Таймер LAPIC (вектор 32) - переключение задач
     set_gate(32, (uint64_t)timer_handler_asm, 0x8E);
 
-    // Клавиатура (вектор 33) и мышь (вектор 0x2C)
+    // Клавиатура (вектор 33), мышь (вектор 0x2C) и VirtIO-GPU (вектор 0x2E)
     set_gate(33, (uint64_t)keyboard_handler_asm, 0x8E);
     set_gate(0x2C, (uint64_t)mouse_handler_asm, 0x8E);
+    set_gate(VIRTIO_GPU_IRQ_VECTOR, (uint64_t)virtio_gpu_irq_handler_asm, 0x8E);
 
     // Исключения CPU (0..31)
     for (int v = 0; v < 32; v++) {
@@ -60,6 +63,9 @@ void init_idt(void) {
 
     // TLB shootdown IPI
     set_gate(TLB_SHOOTDOWN_VECTOR, (uint64_t)tlb_shootdown_handler_asm, 0x8E);
+
+    // Reschedule IPI (мгновенное вытеснение на целевом CPU)
+    set_gate(IPI_RESCHED_VECTOR, (uint64_t)resched_ipi_handler_asm, 0x8E);
 
     load_idt_ap();
 }

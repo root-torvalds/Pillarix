@@ -1,4 +1,4 @@
-use crate::ffi::{free, sched_current_tgid, vm_map_user};
+use crate::ffi::{free, sched_current_tgid, vm_map_va_to_pa_user, vm_unmap_range};
 use crate::posix::{current_is_root, current_uid};
 use crate::sync::IrqSpinlock;
 
@@ -7,6 +7,22 @@ use super::uaccess::alloc_page_aligned_zeroed;
 const SHM_SLOTS: usize = 64;
 const SHM_MAX_SIZE: usize = 16 * 1024 * 1024;
 const SHM_MAX_ATTACHED: usize = 16;
+
+// user VA range for SHM
+const SHM_USER_VA_BASE: u64 = 0x0000_4000_0000_0000;
+const SHM_USER_VA_STRIDE: u64 = SHM_MAX_SIZE as u64;
+
+const EINVAL: i64 = 22;
+const ENOENT: i64 = 2;
+const ENOMEM: i64 = 12;
+const EACCES: i64 = 13;
+const ENOSPC: i64 = 28;
+const EFAULT: i64 = 14;
+
+#[inline]
+const fn shm_slot_user_va(idx: usize) -> u64 {
+    SHM_USER_VA_BASE + (idx as u64) * SHM_USER_VA_STRIDE
+}
 
 #[derive(Copy, Clone)]
 pub(crate) struct ShmHandle {
@@ -43,8 +59,7 @@ struct ShmSlot {
     owner_uid: u32,
     owner_tgid: i32,
     world_shared: bool,
-    // Уникальные tgid сторонних процессов, отобразивших регион через shm_map.
-    // Каждый элемент != -1 удерживает 1 единицу refcount до выхода процесса.
+
     attached_tgids: [i32; SHM_MAX_ATTACHED],
 }
 
@@ -126,6 +141,27 @@ pub(crate) fn shm_acquire_owned(id: i32, tgid: i32) -> Option<ShmHandle> {
     })
 }
 
+pub(crate) fn shm_acquire_handle(handle: ShmHandle) -> Option<ShmHandle> {
+    if !handle.is_valid() || (handle.id as usize) >= SHM_SLOTS {
+        return None;
+    }
+    let mut shm = SHM_LOCK.lock();
+    let slot = &mut shm.slots[handle.id as usize];
+    if !slot.used || slot.generation != handle.generation || slot.refcount == 0 {
+        return None;
+    }
+    let Some(new_rc) = slot.refcount.checked_add(1) else {
+        return None;
+    };
+    slot.refcount = new_rc;
+    Some(ShmHandle {
+        id: handle.id,
+        generation: slot.generation,
+        ptr: slot.aligned_ptr,
+        size: slot.size,
+    })
+}
+
 pub(crate) fn shm_release(handle: ShmHandle) {
     if !handle.is_valid() || (handle.id as usize) >= SHM_SLOTS {
         return;
@@ -189,22 +225,16 @@ pub(crate) fn shm_cleanup_tgid(tgid: i32) {
 
 pub(crate) fn shm_alloc(size: u64, flags: u64) -> i64 {
     if size == 0 || size > SHM_MAX_SIZE as u64 {
-        return -1;
+        return -EINVAL;
     }
     let Some((raw, aligned, sz)) = alloc_page_aligned_zeroed(size as usize) else {
-        return -1;
+        return -ENOMEM;
     };
-
-    // Выполняем vm_map_user вне SHM_LOCK, чтобы не нарушать порядок блокировок (vm_lock не под shm_lock).
-    if unsafe { vm_map_user(aligned as *mut u8, sz as u64, 0) } != 0 {
-        unsafe { free(raw) };
-        return -1;
-    }
 
     let uid = current_uid();
     let tgid = unsafe { sched_current_tgid() };
 
-    let slot_idx = {
+    let slot_res = {
         let mut shm = SHM_LOCK.lock();
         let mut found = None;
         for i in 0..SHM_SLOTS {
@@ -227,65 +257,112 @@ pub(crate) fn shm_alloc(size: u64, flags: u64) -> i64 {
                     world_shared: (flags & 1) != 0,
                     attached_tgids: [-1; SHM_MAX_ATTACHED],
                 };
-                found = Some(i);
+                found = Some((i, generation));
                 break;
             }
         }
         found
     };
 
-    if let Some(i) = slot_idx {
-        i as i64
-    } else {
+    let Some((slot_idx, generation)) = slot_res else {
         unsafe { free(raw) };
-        -1
+        return -ENOSPC;
+    };
+
+    let user_va = shm_slot_user_va(slot_idx);
+    // map outside SHM_LOCK
+    if unsafe { vm_map_va_to_pa_user(user_va, aligned as u64, sz as u64, 0) } != 0 {
+        let should_free = {
+            let mut shm = SHM_LOCK.lock();
+            let slot = &mut shm.slots[slot_idx];
+            if slot.used && slot.generation == generation {
+                *slot = ShmSlot::empty();
+                true
+            } else {
+                false
+            }
+        };
+        unsafe {
+            let _ = vm_unmap_range(user_va, sz as u64);
+            if should_free {
+                free(raw);
+            }
+        }
+        return -ENOMEM;
     }
+
+    slot_idx as i64
 }
 
 pub(crate) fn shm_map(id: u64) -> i64 {
     if id >= SHM_SLOTS as u64 {
-        return 0;
+        return -EINVAL;
     }
     let uid = current_uid();
     let tgid = unsafe { sched_current_tgid() };
     let is_root = current_is_root();
     let idx = id as usize;
 
-    let (generation, ptr, size) = {
+    let (generation, phys_ptr, size) = {
         let mut shm = SHM_LOCK.lock();
         let slot = &mut shm.slots[idx];
         if !slot.used || slot.refcount == 0 {
-            return 0;
+            return -ENOENT;
         }
         if !is_root && !slot.world_shared && slot.owner_uid != uid && slot.owner_tgid != tgid {
-            return 0;
+            return -EACCES;
         }
-        // Не позволяем новым посторонним процессам отображать регион после выхода владельца.
+        // block new mappers once owner exits
         if !slot.owner_alive && !slot_has_attached_tgid(slot, tgid) {
-            return 0;
+            return -ENOENT;
         }
         let Some(new_rc) = slot.refcount.checked_add(1) else {
-            return 0;
+            return -ENOMEM;
         };
-        // Временный pin удерживает backing-память на время vm_map_user вне SHM_LOCK.
+        // keep backing alive while mapping
         slot.refcount = new_rc;
-        (slot.generation, slot.aligned_ptr as *mut u8, slot.size)
+        (slot.generation, slot.aligned_ptr as u64, slot.size)
     };
 
-    let rc = unsafe { vm_map_user(ptr, size as u64, 0) };
+    let user_va = shm_slot_user_va(idx);
+    let rc = unsafe { vm_map_va_to_pa_user(user_va, phys_ptr, size as u64, 0) };
 
+    let mut need_unmap = false;
+    let mut err_ret = 0i64;
     let to_free = {
         let mut shm = SHM_LOCK.lock();
         let slot = &mut shm.slots[idx];
         if slot.used && slot.generation == generation {
-            if rc == 0
-                && tgid >= 0
+            if rc != 0 {
+                err_ret = -ENOMEM;
+                slot.refcount = slot.refcount.saturating_sub(1);
+                if slot.refcount == 0 {
+                    let raw = slot.raw_ptr;
+                    *slot = ShmSlot::empty();
+                    raw
+                } else {
+                    0
+                }
+            } else if tgid >= 0
                 && tgid != slot.owner_tgid
                 && !slot_has_attached_tgid(slot, tgid)
-                && slot_attach_tgid(slot, tgid)
             {
-                // Временный pin конвертируется в ссылку процесса-маппера до shm_cleanup_tgid(tgid).
-                0
+                if slot_attach_tgid(slot, tgid) {
+
+                    0
+                } else {
+
+                    need_unmap = true;
+                    err_ret = -ENOSPC;
+                    slot.refcount = slot.refcount.saturating_sub(1);
+                    if slot.refcount == 0 {
+                        let raw = slot.raw_ptr;
+                        *slot = ShmSlot::empty();
+                        raw
+                    } else {
+                        0
+                    }
+                }
             } else {
                 slot.refcount = slot.refcount.saturating_sub(1);
                 if slot.refcount == 0 {
@@ -297,16 +374,26 @@ pub(crate) fn shm_map(id: u64) -> i64 {
                 }
             }
         } else {
+            need_unmap = rc == 0;
+            err_ret = -ENOENT;
             0
         }
     };
 
+    if need_unmap {
+        unsafe {
+            let _ = vm_unmap_range(user_va, size as u64);
+        }
+    }
     if to_free != 0 {
         unsafe { free(to_free as *mut u8) };
     }
 
-    if rc != 0 {
-        return 0;
+    if err_ret != 0 {
+        return err_ret;
     }
-    ptr as u64 as i64
+    if user_va == 0 || user_va >= 0x0000_8000_0000_0000 {
+        return -EFAULT;
+    }
+    user_va as i64
 }

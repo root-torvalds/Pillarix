@@ -30,12 +30,14 @@ impl<T> IrqSpinlock<T> {
     pub fn lock(&self) -> IrqSpinlockGuard<'_, T> {
         let rflags: u64;
         unsafe {
+            // pushfq/pop работают со стеком, а cli меняет RFLAGS.IF,
+            // поэтому нельзя указывать nomem и preserves_flags:
+            // без options(...) блок также служит барьером для LLVM.
             core::arch::asm!(
                 "pushfq",
                 "pop {}",
                 "cli",
-                out(reg) rflags,
-                options(nomem, preserves_flags)
+                out(reg) rflags
             );
         }
         while self
@@ -71,7 +73,7 @@ impl<T> Drop for IrqSpinlockGuard<'_, T> {
         self.lock.locked.store(false, Ordering::Release);
         if (self.rflags & RFLAGS_IF) != 0 {
             unsafe {
-                core::arch::asm!("sti", options(nomem, nostack));
+                core::arch::asm!("sti", options(nostack));
             }
         }
     }

@@ -3,7 +3,6 @@
 
 extern uint64_t kernel_virtual_to_physical(void *virtual_addr);
 
-/* Вспомогательное выделение 4KB-выровненной DMA-страницы */
 static void *alloc_page_4k_zeroed(uint64_t bytes, uint64_t *out_phys) {
     void *raw = malloc((unsigned long)(bytes + AMDGPU_PAGE_SIZE));
     if (!raw) {
@@ -19,9 +18,7 @@ static void *alloc_page_4k_zeroed(uint64_t bytes, uint64_t *out_phys) {
     return (void *)(uintptr_t)aligned;
 }
 
-/* =========================================================================
- * 1. VRAM Bitmap Allocator (гранулярность 64 КБ, выравнивание до 2 МБ+)
- * ========================================================================= */
+/* VRAM bitmap allocator (64K granularity) */
 
 static inline int vram_bit_get(const amdgpu_vram_alloc_t *va, uint32_t idx) {
     return (va->bitmap[idx >> 3] >> (idx & 7U)) & 1;
@@ -54,7 +51,7 @@ int amdgpu_vram_init(amdgpu_device_t *adev) {
     va->used_blocks  = 0;
     va->next_hint    = 0;
 
-    /* Резервируем первый 1 МБ (VGA/GOP BIOS/legacy fb) чтобы случайно не перезаписать */
+    /* keep first 1M for GOP/legacy fb */
     uint32_t reserve_blocks = (uint32_t)((1ULL * 1024ULL * 1024ULL) / AMDGPU_VRAM_BLOCK_SIZE);
     if (reserve_blocks < va->total_blocks) {
         for (uint32_t i = 0; i < reserve_blocks; i++) {
@@ -88,12 +85,11 @@ int amdgpu_vram_alloc(amdgpu_device_t *adev, uint64_t size, uint64_t align, amdg
     uint32_t need_blocks  = (uint32_t)((size + AMDGPU_VRAM_BLOCK_SIZE - 1ULL) / AMDGPU_VRAM_BLOCK_SIZE);
     if (need_blocks == 0 || need_blocks > va->total_blocks) return -1;
 
-    /* Два прохода next-fit: от next_hint до конца, затем от 0 до next_hint */
+    /* two-pass next-fit */
     for (int pass = 0; pass < 2; pass++) {
         uint32_t start = (pass == 0) ? va->next_hint : 0;
         uint32_t limit = (pass == 0) ? va->total_blocks : va->next_hint;
 
-        /* Выравниваем стартовый индекс */
         uint32_t rem = start % align_blocks;
         if (rem != 0) start += (align_blocks - rem);
 
@@ -157,9 +153,7 @@ void amdgpu_vram_get_stats(const amdgpu_device_t *adev, uint64_t *total_bytes, u
     if (free_bytes)  *free_bytes  = (tot >= usr) ? (tot - usr) : 0;
 }
 
-/* =========================================================================
- * 2. GART (Graphics Address Remapping Table) — таблица 4КБ PTE для DMA
- * ========================================================================= */
+/* GART (4K DMA PTE table) */
 
 int amdgpu_gart_init(amdgpu_device_t *adev, uint64_t gart_size) {
     if (!adev) return -1;
@@ -183,9 +177,8 @@ int amdgpu_gart_init(amdgpu_device_t *adev, uint64_t gart_size) {
     gart->num_gpu_pages = num_pages;
     gart->cpu_table     = table;
     gart->phys_table    = phys;
-    gart->gpu_mc_base   = 0x000000FF00000000ULL; /* Стандартное GART-окно (отдельно от VRAM) */
+    gart->gpu_mc_base   = 0x000000FF00000000ULL;
 
-    /* Также резервируем место под копию таблицы в VRAM (если VRAM-аллокатор активен) */
     if (adev->vram.total_blocks > 0) {
         amdgpu_vram_alloc(adev, pte_bytes, AMDGPU_VRAM_BLOCK_SIZE, &gart->table_bo);
     }
@@ -239,9 +232,7 @@ int amdgpu_gart_unbind(amdgpu_device_t *adev, uint64_t gart_offset, uint64_t siz
     return 0;
 }
 
-/* =========================================================================
- * 3. GPUVM — двухуровневая таблица страниц (PDB -> PTB -> 4KB PTE)
- * ========================================================================= */
+/* 2-level GPUVM (PDB -> PTB -> 4K PTE) */
 
 int amdgpu_vm_init(amdgpu_device_t *adev, amdgpu_vm_t *vm, uint64_t va_base, uint64_t va_size) {
     (void)adev;
@@ -359,6 +350,6 @@ uint64_t amdgpu_vm_translate(const amdgpu_vm_t *vm, uint64_t gpu_va) {
 
 void amdgpu_vm_destroy(amdgpu_vm_t *vm) {
     if (!vm) return;
-    /* Память alloc_page_4k_zeroed не хранит исходный unaligned ptr — для этапа 0 просто сбрасываем структуру */
+    /* unaligned ptr isn't kept, just drop the struct for now */
     memset(vm, 0, sizeof(*vm));
 }

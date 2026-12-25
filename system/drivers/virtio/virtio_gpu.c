@@ -1,6 +1,5 @@
 #include "../../kernel/kernel/kernel.h"
 extern virtio_pci_device_t my_gpu;
-extern int virtio_gpu_configure_cursor_hardware_queue(void);
 
 #ifdef __cplusplus
 extern "C" {

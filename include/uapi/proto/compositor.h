@@ -34,8 +34,7 @@ extern "C" {
 #define PX_WSTATE_MINIMIZED   2
 #define PX_WSTATE_MAXIMIZED   4
 
-/* Типы сообщений протокола композитора (uint16_t PxProtoMsg.type) */
-/* Клиент -> Композитор */
+/* client -> compositor */
 #define PX_C2S_CREATE_WINDOW   1u
 #define PX_C2S_SET_GEOMETRY    2u
 #define PX_C2S_ATTACH_BUFFER   3u  /* передает 1 файловый дескриптор memfd через SCM_RIGHTS */
@@ -44,7 +43,7 @@ extern "C" {
 #define PX_C2S_SET_THEME       6u
 #define PX_C2S_SET_CLIPBOARD   7u
 
-/* Оболочка -> Композитор (только доверенный канал pillarix_shell) */
+/* shell -> compositor (trusted) */
 #define PX_C2S_WIN_ACTION      8u  /* win_id, param = PX_WIN_ACT_* */
 #define PX_C2S_SPAWN_APP       9u  /* text = путь (/apps/GUI/...), param = 0 */
 #define PX_C2S_AUTH_SESSION    10u /* text = "username\npassword" */
@@ -54,7 +53,7 @@ extern "C" {
 #define PX_C2S_SHELL_HELLO     14u /* text = одноразовый hex-токен из argv[1] */
 #define PX_C2S_WINDOW_STATE    15u /* win_id, param = 0 (normal) / 1 (min) / 2 (max) */
 
-/* Композитор -> Клиент / Оболочка */
+/* compositor -> client/shell */
 #define PX_S2C_CREATED         101u
 #define PX_S2C_CONFIGURE       102u
 #define PX_S2C_MOUSE           103u
@@ -69,7 +68,7 @@ extern "C" {
 #define PX_S2C_SHELL_ACK       112u /* param = 1(ok) / 0(denied), flags = authenticated(0/1) */
 #define PX_S2C_OVERLAY_DISMISS 113u /* win_id: клик вне overlay / Esc */
 
-/* Естественно выровненная структура (96 байт, без __attribute__((packed))) */
+/* 96B, naturally aligned */
 typedef struct {
     uint32_t magic;
     uint16_t type;

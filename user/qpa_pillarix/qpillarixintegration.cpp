@@ -24,10 +24,6 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-#ifndef SYS_memfd_create
-#define SYS_memfd_create 319
-#endif
-
 static QPillarixIntegration* g_instance = nullptr;
 
 __attribute__((constructor))
@@ -42,7 +38,7 @@ static void pillarix_force_qpa_env() {
 
 static void qpa_serial(const char* s) {
     while (s && *s) {
-        PillarixSys::syscall3(44, 0x3F8, 1, static_cast<uint64_t>(static_cast<uint8_t>(*s++)));
+        PillarixSys::syscall3(SYS_IO_OUT, 0x3F8, 1, static_cast<uint64_t>(static_cast<uint8_t>(*s++)));
     }
 }
 
@@ -458,9 +454,22 @@ void QPillarixBackingStore::flush(QWindow* window, const QRegion& region, const 
     auto* pw = static_cast<QPillarixWindow*>(window->handle());
     if (!pw || !pw->surfacePtr()) return;
 
-    QRect br = region.boundingRect();
-    if (br.isEmpty()) br = QRect(0, 0, pw->surfaceWidth(), pw->surfaceHeight());
-    pw->commitSurface(br);
+    constexpr int kMaxCommitRects = 8;
+    const QRect surfRect(0, 0, pw->surfaceWidth(), pw->surfaceHeight());
+    QRegion clipped = region.intersected(surfRect);
+    if (clipped.isEmpty()) {
+        pw->commitSurface(surfRect);
+        return;
+    }
+    if (clipped.rectCount() > kMaxCommitRects) {
+        pw->commitSurface(clipped.boundingRect());
+        return;
+    }
+    for (const QRect& r : clipped) {
+        if (!r.isEmpty()) {
+            pw->commitSurface(r);
+        }
+    }
 }
 
 /* QPillarixIntegration */

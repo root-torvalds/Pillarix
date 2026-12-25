@@ -10,7 +10,7 @@ static int g_wm_reg_id = -1;
 
 static void wm_dbg_str(const char* str) {
     while (str && *str) {
-        syscall3(44, 0x3F8, 1, (uint64_t)(uint8_t)*str++);
+        syscall3(SYS_IO_OUT, 0x3F8, 1, (uint64_t)(uint8_t)*str++);
     }
 }
 

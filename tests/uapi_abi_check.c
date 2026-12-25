@@ -8,6 +8,7 @@
 #include "uapi/mm.h"
 #include "uapi/proc.h"
 #include "uapi/proto/compositor.h"
+#include "uapi/proto/keymap.h"
 #include "uapi/syscall.h"
 #include "uapi/types.h"
 
@@ -124,6 +125,13 @@ PX_STATIC_ASSERT(offsetof(PxProtoMsg, w) == 20, "PxProtoMsg.w");
 PX_STATIC_ASSERT(offsetof(PxProtoMsg, h) == 24, "PxProtoMsg.h");
 PX_STATIC_ASSERT(offsetof(PxProtoMsg, param) == 28, "PxProtoMsg.param");
 PX_STATIC_ASSERT(offsetof(PxProtoMsg, text) == 32, "PxProtoMsg.text");
+
+/* proto/keymap.h */
+PX_STATIC_ASSERT(sizeof(px_key_event_t) == 16, "px_key_event_t size");
+PX_STATIC_ASSERT(offsetof(px_key_event_t, scancode) == 0, "px_key_event_t.scancode");
+PX_STATIC_ASSERT(offsetof(px_key_event_t, mods) == 4, "px_key_event_t.mods");
+PX_STATIC_ASSERT(offsetof(px_key_event_t, flags) == 8, "px_key_event_t.flags");
+PX_STATIC_ASSERT(offsetof(px_key_event_t, _pad0) == 12, "px_key_event_t._pad0");
 
 int main(void) {
     return 0;

@@ -70,7 +70,11 @@ unsafe extern "C" {
     pub fn realloc(ptr: *mut u8, size: usize) -> *mut u8;
     pub fn user_ptr_ok(ptr: u64, size: u64) -> i32;
     pub fn user_ptr_ok_write(ptr: u64, size: u64) -> i32;
+    pub fn copy_from_user_safe(kdst: *mut c_void, uptr: u64, len: u64) -> i32;
+    pub fn copy_to_user_safe(uptr: u64, ksrc: *const c_void, len: u64) -> i32;
+    pub fn futex_wake_op_atomic_user(uaddr: u64, fop: u32, oparg: u32, out_old: *mut u32) -> i32;
     pub fn vm_map_user(addr: *mut u8, size: u64, flags: i32) -> i32;
+    pub fn vm_map_va_to_pa_user(va_start: u64, pa_start: u64, len: u64, exec: i32) -> i32;
     pub fn vm_protect_user(addr: u64, len: u64, prot: u64) -> i32;
     pub fn vm_unmap_range(addr: u64, len: u64) -> i32;
     // Порты ввода-вывода, MMIO, DMA, транспорт VirtIO
@@ -109,6 +113,7 @@ unsafe extern "C" {
     pub fn sched_block_current();
     pub fn sched_block_current_until(wake_tick: u64);
     pub fn sched_wake_task(tid: i32) -> i32;
+    pub fn sched_set_task_prio(tid: i32, prio: i32) -> i32;
     pub fn sched_get_total_ticks() -> u64;
     pub fn sched_snapshot_tasks_user(user_out: u64, max_items: i32) -> i32;
     pub fn sched_get_cpu_task_count(cpu: i32) -> i32;
@@ -119,6 +124,7 @@ unsafe extern "C" {
     pub fn px_spawn_async(path: *const u8, args: *const u8) -> i32;
     pub fn px_spawn_async_as(path: *const u8, args: *const u8, uid: u32, gid: u32) -> i32;
     pub fn mouse_pop_event(out_ev: *mut c_void) -> i32;
+    pub fn input_wait(timeout_ms: u64) -> i32;
     pub fn px_wait(tid: i32) -> u64;
     pub fn sys_reset();
     pub fn sys_shutdown();
