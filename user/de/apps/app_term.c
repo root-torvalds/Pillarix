@@ -1,4 +1,5 @@
 #include "app_gfx.h"
+#include "uapi/proto/keymap.h"
 
 #define TERM_MAX_LINES 26
 #define TERM_LINE_LEN  80
@@ -50,32 +51,6 @@ static char     vt_esc_buf[32];
 static int      vt_esc_len = 0;
 static int      vt_used_ansi = 0;
 static char     cap_buf[2048];
-
-static const char sc_norm[128] = {
-    [0x02] = '1',  [0x03] = '2',  [0x04] = '3',  [0x05] = '4',  [0x06] = '5',
-    [0x07] = '6',  [0x08] = '7',  [0x09] = '8',  [0x0A] = '9',  [0x0B] = '0',
-    [0x0C] = '-',  [0x0D] = '=',  [0x29] = '`',  [0x1A] = '[',  [0x1B] = ']',
-    [0x27] = ';',  [0x28] = '\'', [0x33] = ',',  [0x34] = '.',  [0x35] = '/',
-    [0x2B] = '\\', [0x1E] = 'a',  [0x30] = 'b',  [0x2E] = 'c',  [0x20] = 'd',
-    [0x12] = 'e',  [0x21] = 'f',  [0x22] = 'g',  [0x23] = 'h',  [0x17] = 'i',
-    [0x24] = 'j',  [0x25] = 'k',  [0x26] = 'l',  [0x32] = 'm',  [0x31] = 'n',
-    [0x18] = 'o',  [0x19] = 'p',  [0x10] = 'q',  [0x13] = 'r',  [0x1F] = 's',
-    [0x14] = 't',  [0x16] = 'u',  [0x2F] = 'v',  [0x11] = 'w',  [0x2D] = 'x',
-    [0x15] = 'y',  [0x2C] = 'z',  [0x39] = ' '
-};
-
-static const char sc_shft[128] = {
-    [0x02] = '!',  [0x03] = '@',  [0x04] = '#',  [0x05] = '$',  [0x06] = '%',
-    [0x07] = '^',  [0x08] = '&',  [0x09] = '*',  [0x0A] = '(',  [0x0B] = ')',
-    [0x0C] = '_',  [0x0D] = '+',  [0x29] = '~',  [0x1A] = '{',  [0x1B] = '}',
-    [0x27] = ':',  [0x28] = '\"', [0x33] = '<',  [0x34] = '>',  [0x35] = '?',
-    [0x2B] = '|',  [0x1E] = 'A',  [0x30] = 'B',  [0x2E] = 'C',  [0x20] = 'D',
-    [0x12] = 'E',  [0x21] = 'F',  [0x22] = 'G',  [0x23] = 'H',  [0x17] = 'I',
-    [0x24] = 'J',  [0x25] = 'K',  [0x26] = 'L',  [0x32] = 'M',  [0x31] = 'N',
-    [0x18] = 'O',  [0x19] = 'P',  [0x10] = 'Q',  [0x13] = 'R',  [0x1F] = 'S',
-    [0x14] = 'T',  [0x16] = 'U',  [0x2F] = 'V',  [0x11] = 'W',  [0x2D] = 'X',
-    [0x15] = 'Y',  [0x2C] = 'Z',  [0x39] = ' '
-};
 
 static void term_push(const char* text, uint32_t col) {
     if (term_count >= TERM_MAX_LINES) {
@@ -454,7 +429,7 @@ static void pty_send_scancode(int sc) {
     else if (sc == 0x49) { seq[0] = 27; seq[1] = '['; seq[2] = '5'; seq[3] = '~'; len = 4; }
     else if (sc == 0x51) { seq[0] = 27; seq[1] = '['; seq[2] = '6'; seq[3] = '~'; len = 4; }
     else if (sc < 128) {
-        char c = term_shift ? sc_shft[sc] : sc_norm[sc];
+        char c = px_sc_to_ascii(sc, term_shift, 0);
         if (c != 0) {
             if (term_ctrl && c >= 'a' && c <= 'z') c = (char)(c - 'a' + 1);
             else if (term_ctrl && c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 1);
@@ -580,7 +555,7 @@ static void edit_handle_sc(int sc) {
             edit_buf[edit_cur++] = ' '; edit_buf[++edit_len] = '\0';
         }
     } else if (sc < 128) {
-        char c = (edit_lshift || edit_rshift) ? sc_shft[sc] : sc_norm[sc];
+        char c = px_sc_to_ascii(sc, edit_lshift || edit_rshift, 0);
         if (c != 0 && edit_len < EDIT_MAX_SZ) {
             for (int k = edit_len; k > edit_cur; k--) edit_buf[k] = edit_buf[k - 1];
             edit_buf[edit_cur++] = c; edit_buf[++edit_len] = '\0';
@@ -837,7 +812,7 @@ static void handle_scancode(int sc) {
         }
         term_len = 0; term_cur = 0; term_cmd[0] = '\0';
     } else if (sc < 128) {
-        char c = term_shift ? sc_shft[sc] : sc_norm[sc];
+        char c = px_sc_to_ascii(sc, term_shift, 0);
         if (c != 0 && term_len < TERM_CMD_MAX - 2) {
             for (int k = term_len; k > term_cur; k--) term_cmd[k] = term_cmd[k - 1];
             term_cmd[term_cur++] = c; term_cmd[++term_len] = '\0';

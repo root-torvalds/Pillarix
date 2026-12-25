@@ -48,20 +48,7 @@ public:
         if (m_ctrl)  out.mods |= Qt::ControlModifier;
         if (m_alt)   out.mods |= Qt::AltModifier;
 
-        static const char norm[128] = {
-            0, 0, '1','2','3','4','5','6','7','8','9','0','-','=', 0, '\t',
-            'q','w','e','r','t','y','u','i','o','p','[',']', 0, 0,
-            'a','s','d','f','g','h','j','k','l',';','\'','`', 0, '\\',
-            'z','x','c','v','b','n','m',',','.','/', 0, '*', 0, ' '
-        };
-        static const char shft[128] = {
-            0, 0, '!','@','#','$','%','^','&','*','(',')','_','+', 0, '\t',
-            'Q','W','E','R','T','Y','U','I','O','P','{','}', 0, 0,
-            'A','S','D','F','G','H','J','K','L',':','"','~', 0, '|',
-            'Z','X','C','V','B','N','M','<','>','?', 0, '*', 0, ' '
-        };
-
-        if (wasE0) {
+if (wasE0) {
             switch (static_cast<uint32_t>(code)) {
             case PX_SC_E0_LEFT:     out.key = Qt::Key_Left; break;
             case PX_SC_E0_RIGHT:    out.key = Qt::Key_Right; break;
@@ -93,15 +80,14 @@ public:
             out.key = Qt::Key_F11;
         } else if (code == static_cast<int>(PX_SC_F12)) {
             out.key = Qt::Key_F12;
-        } else if (code < 128 && norm[code]) {
-            bool upper = m_shift;
-            if (m_caps && norm[code] >= 'a' && norm[code] <= 'z') {
-                upper = !upper;
-            }
-            char ch = upper ? shft[code] : norm[code];
-            out.key = static_cast<unsigned char>(std::toupper(static_cast<unsigned char>(norm[code])));
-            if (m_ctrl && norm[code] >= 'a' && norm[code] <= 'z') {
-                out.text = QChar(norm[code] - 'a' + 1);
+        } else if (code == 0x37) {
+            out.key = Qt::Key_Asterisk;
+            out.text = QChar('*');
+        } else if (char base = px_sc_to_ascii(static_cast<uint32_t>(code), 0, 0)) {
+            char ch = px_sc_to_ascii(static_cast<uint32_t>(code), m_shift ? 1 : 0, m_caps ? 1 : 0);
+            out.key = static_cast<unsigned char>(std::toupper(static_cast<unsigned char>(base)));
+            if (m_ctrl && base >= 'a' && base <= 'z') {
+                out.text = QChar(base - 'a' + 1);
             } else {
                 out.text = QChar(ch);
             }

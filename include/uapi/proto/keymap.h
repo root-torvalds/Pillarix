@@ -66,6 +66,39 @@ typedef struct {
 
 PX_STATIC_ASSERT(sizeof(px_key_event_t) == 16, "px_key_event_t must be 16 bytes");
 
+
+/* Преобразование make-сканкода PS/2 Set 1 (US QWERTY) в печатный ASCII.
+ * Возвращает 0 для неизвестных сканкодов и break-кодов (>= 0x80).
+ * Клавиша Tab и Numpad '*' обрабатываются вызывающим кодом отдельно. */
+static inline char px_sc_to_ascii(uint32_t sc, int shift, int caps) {
+    static const char norm[128] = {
+        /* 0x00..0x0F */
+        0, 0, '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=', 0, 0,
+        /* 0x10..0x1F */
+        'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '[', ']', 0, 0, 'a', 's',
+        /* 0x20..0x2F */
+        'd', 'f', 'g', 'h', 'j', 'k', 'l', ';', '\'', '`', 0, '\\', 'z', 'x', 'c', 'v',
+        /* 0x30..0x3F */
+        'b', 'n', 'm', ',', '.', '/', 0, 0, 0, ' '
+    };
+    static const char shft[128] = {
+        /* 0x00..0x0F */
+        0, 0, '!', '@', '#', '$', '%', '^', '&', '*', '(', ')', '_', '+', 0, 0,
+        /* 0x10..0x1F */
+        'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', '{', '}', 0, 0, 'A', 'S',
+        /* 0x20..0x2F */
+        'D', 'F', 'G', 'H', 'J', 'K', 'L', ':', '"', '~', 0, '|', 'Z', 'X', 'C', 'V',
+        /* 0x30..0x3F */
+        'B', 'N', 'M', '<', '>', '?', 0, 0, 0, ' '
+    };
+    if (sc >= 128u) return 0;
+    char base = norm[sc];
+    if (!base) return 0;
+    int upper = shift ? 1 : 0;
+    if (caps && base >= 'a' && base <= 'z') upper = !upper;
+    return upper ? shft[sc] : base;
+}
+
 #ifdef __cplusplus
 }
 #endif
